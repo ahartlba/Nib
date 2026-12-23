@@ -1,0 +1,62 @@
+#pragma once
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+#include "document.h"
+#include "json.h"
+#include "python.h"
+#include "process.h"
+
+std::string pathToUri(const std::string& path);
+std::string uriToPath(const std::string& uri);
+
+// One running language server. Everything here runs on the main thread.
+class LspClient : public std::enable_shared_from_this<LspClient> {
+public:
+    using Reply = std::function<void(const Json& result, const std::string& error)>;
+    LspClient(std::string name, std::vector<std::string> argv, std::string root) : name(std::move(name)), argv_(std::move(argv)), root_(std::move(root)) {}
+    ~LspClient();
+    bool start(std::string& error);
+    void shutdown();
+
+    std::string name;
+    bool alive = false, ready = false;
+    Json caps;
+    PythonEnv python;  // set before start for Python servers
+    std::function<void(const std::string& path, int version, std::vector<Json> diags)> onDiagnostics;
+    std::function<void()> onExit, onReady;
+
+    void openDoc(const std::string& path, const std::string& langId, const std::string& text);
+    void changeDoc(const std::string& path, const Change& c);   // queued until flush
+    void flush(const std::string& path);
+    void saveDoc(const std::string& path);
+    void closeDoc(const std::string& path);
+    bool has(const std::string& capability) const;
+    bool isOpen(const std::string& path) const { return docs_.count(path) > 0; }
+    void request(const std::string& method, Json params, Reply reply);
+    void notify(const std::string& method, Json params);
+
+private:
+    void send(const Json& j);
+    void receive(const Json& m);
+    void pullDiagnostics(const std::string& path);
+    std::vector<std::string> argv_;
+    std::string root_;
+    std::shared_ptr<Process> proc_;
+    int nextId_ = 1;
+    std::map<int, Reply> pending_;
+    std::vector<Json> waiting_;
+    struct Open { int version; std::vector<Json> changes; };
+    std::map<std::string, Open> docs_;
+};
+Json lspPos(const Document& d, Pos p);
+Pos fromLspPos(const Document& d, const Json& j);
+Range fromLspRange(const Document& d, const Json& j);
+std::vector<Diagnostic> parseDiagnostics(const Document& d, const std::vector<Json>& list, const std::string& fallbackSource);
+// Splits a byte stream into LSP message bodies.
+struct LspFramer {
+    std::string buffer;
+    std::vector<std::string> feed(const char* p, size_t n);
+};

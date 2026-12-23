@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Drives the real app without a window. Every scenario gets its own project, settings and process.
+
+Usage: ui_tests.py path/to/Nib [--shots DIR] [scenario...]
+"""
+import concurrent.futures, json, os, shutil, subprocess, sys, tempfile, time
+
+CPP = '''#include "mesh.h"
+#include <cstdio>
+
+int twice(int value) {
+    return value * 2;
+}
+
+int main() {
+    Mesh m;
+    int a = twice(21);
+    printf("%d %d\\n", a, twice(2));
+    return 0;
+}
+'''
+MESH = "#pragma once\nstruct Mesh {\n    int size() const { return 3; }\n    int sides = 0;\n};\n"
+PY = '''import os
+from dataclasses import dataclass
+
+
+@dataclass
+class Step:
+    name: str
+    seconds: float
+
+
+def total(steps: list[Step]) -> float:
+    return sum(s.seconds for s in steps)
+
+
+count: int = total([])
+'''
+TEX = r'''\documentclass{article}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb,pgfplots}\pgfplotsset{compat=1.18}
+\newcommand{\R}{\mathbb{R}}
+\begin{document}
+\section{Intro}\label{sec:intro}
+Inline $x^2 + \alpha$ and "quotes". % a note
+\begin{equation}
+  E = mc^2 + \sum_{i=1}^{10} \frac{x_i}{2}
+\end{equation}
+
+
+\bibliography{refs}
+\end{document}
+'''
+PLOTS = r'''% Included by main.tex, whose preamble defines \R
+\begin{align}
+  f \colon \R &\to \R, \label{eq:f} \\
+  x &\mapsto \int_0^x \frac{\sin t}{t} \, dt
+\end{align}
+
+\begin{tikzpicture}
+  \begin{axis}[xlabel=$x$, ylabel=$f(x)$, grid=major]
+    \addplot[blue, thick, domain=-3:3, samples=60] {x^3 - 4*x};
+  \end{axis}
+\end{tikzpicture}
+Broken $x + \nosuch$ here
+\includegraphics{nope}
+'''
+BIB = '''@book{knuth,
+  author = {Donald Knuth},
+  title = "The {TeX}book",
+  year = 1984
+}
+@misc{knuth, note = {again}}
+'''
+LISP = '''(defpackage :shapes (:use :cl))
+(in-package :shapes)
+
+(defun area (width height)
+  (* width height))
+
+(defun report (shape)
+  (let ((unused 1))
+    (area 2)))
+'''
+FILES = {"src/main.cpp": CPP, "src/mesh.h": MESH, "tools/steps.py": PY, "lisp/shapes.lisp": LISP,
+         "compile_flags.txt": "-std=c++20\n", "src/shape.h": "#pragma once\n#include <string>\nnamespace demo {\nclass Shape {\n    std::string name_;\n    int broken = \"x\";\n};\n}\n", "README.md": "# Demo\n\nneedle one\n", "py/.python-version": "3.9\n", "py/m.py": "match 1:\n    case 1:\n        pass\n", "tex/main.tex": TEX.replace("\\bibliography{refs}", "\\input{plots}\n\\bibliography{refs}"), "tex/plots.tex": PLOTS, "tex/refs.bib": BIB, "notes/a.txt": "a needle here\nand a Needle there\n"}
+M, P, L = "src/main.cpp", "tools/steps.py", "lisp/shapes.lisp"
+
+# name: (file to open, extra arguments, steps)
+S = {
+    "typing": ("new.txt", [], [
+        ["text", "hello wor(ld"], ["expect", "text", "hello wor(ld)"], ["key", "cmd+z"], ["key", "cmd+z"], ["expect", "text", ""], ["key", "shift+cmd+z"], ["key", "shift+cmd+z"], ["expect", "text", "hello wor(ld)"],
+        ["key", "cmd+a"], ["text", "b\na\nb"], ["key", "cmd+up"], ["key", "cmd+d"], ["key", "cmd+d"], ["expect", "cursors", 2], ["text", "xy"], ["expect", "text", "xy\na\nxy"], ["key", "escape"], ["expect", "cursors", 1],
+        ["key", "cmd+c"], ["key", "cmd+v"], ["expect", "text", "xy\na\nxy\nxy"], ["key", "shift+cmd+k"], ["key", "alt+up"], ["expect", "text", "xy\nxy\na"], ["key", "cmd+x"], ["expect", "text", "xy\na"],
+        ["key", "cmd+s"], ["expect", "dirty", False], ["key", "ctrl+k"], ["key", "cmd+k"], ["key", "cmd+q"], ["until", "is not a shortcut", 1000]]),
+    "palette": (M, [], [
+        ["key", "cmd+p"], ["until", "steps.py", 5000], ["text", "stepy"], ["shot", "palette"], ["key", "enter"], ["expect", "file", "steps.py"], ["key", "ctrl+-"], ["expect", "file", "main.cpp"], ["key", "ctrl+shift+-"], ["expect", "file", "steps.py"],
+        ["key", "cmd+p"], ["text", "main:4"], ["key", "enter"], ["expect", "line", 4], ["key", "cmd+shift+p"], ["text", "split ed"], ["shot", "commands"], ["key", "enter"], ["expect", "panes", 2], ["expect", "focus", "editor"],
+        ["key", "cmd+w"], ["expect", "panes", 1], ["key", "ctrl+g"], ["text", "8"], ["key", "enter"], ["expect", "line", 8], ["key", "cmd+w"], ["key", "cmd+shift+t"], ["expect", "file", "main.cpp"], ["expect", "line", 8],
+        ["key", "cmd+shift+o"], ["text", "tw"], ["key", "enter"], ["until", "\"line\": 4", 9000]]),
+    "cpp": (M, [], [
+        ["key", "ctrl+g"], ["text", "9"], ["key", "enter"], ["key", "cmd+enter"], ["text", "m."], ["until", "\"sides", 9000], ["text", "si"], ["wait", 300], ["shot", "suggest"], ["key", "tab"], ["text", ";"], ["until", "m.size();", 500], ["key", "cmd+enter"], ["text", "twi"], ["until", "\"twice(int", 9000], ["key", "tab"], ["text", "4);"], ["until", "    twice(4);", 500], ["key", "cmd+shift+k"], ["key", "up"], ["key", "end"],
+        ["key", "cmd+enter"], ["text", "int bad = \"x\";"], ["until", "annot initialize", 9000], ["key", "f8"], ["wait", 250], ["shot", "problem"], ["expect", "line", 11], ["key", "escape"],
+        ["key", "cmd+s"], ["until", "AA", 3000], ["key", "shift+cmd+k"], ["until", "\"problems\": []", 9000]]),
+    "header": ("src/shape.h", [], [["until", "annot initialize", 9000], ["expect", "problems", ["6 clang: Cannot initialize a member subobject of type 'int' with an lvalue of type 'const char[2]'"]]]),
+    "session": (M, [], [["key", "cmd+j"], ["wait", 200], ["key", "cmd+b"], ["wait", 200], ["key", "cmd+b"], ["key", "cmd+j"], ["expect", "focus", "editor"]]),
+    "navigate": (M, [], [
+        ["until", "\"branch\": \"main\"", 5000], ["key", "ctrl+g"], ["text", "10:15"], ["key", "enter"], ["key", "f12"], ["until", "\"line\": 4", 9000], ["key", "ctrl+-"], ["expect", "line", 10],
+        ["key", "cmd+k"], ["key", "cmd+i"], ["until", "int twice", 9000], ["wait", 200], ["shot", "hover"], ["key", "escape"], ["key", "shift+f12"], ["until", "return value", 4000] , ["key", "escape"],
+        ["key", "f2"], ["text", "dbl"], ["key", "enter"], ["until", "dbl(21)", 9000], ["until", "3 changes in 1 file", 1000], ["key", "cmd+z"], ["until", "twice(21)", 1000]]),
+    "python": (P, [], [
+        ["until", "not assignable", 25000], ["until", "imported but unused", 9000], ["key", "cmd+shift+m"], ["wait", 500], ["shot", "python"], ["key", "enter"], ["expect", "line", 1], ["key", "escape"], ["key", "escape"],
+        ["key", "cmd+down"], ["text", "os.path.ex"], ["until", "\"exists\"", 15000], ["key", "enter"], ["until", "os.path.exists", 1000]]),
+    # `match` needs 3.10. The project says 3.9 first, then 3.12 while the file is open.
+    "pyversion": ("py/m.py", [], [["expect", "python", "3.9"], ["until", "require Python 3.10", 15000], ["until", "on Python 3.9", 5000],
+        ["write", "py/.python-version", "3.12\n"], ["until", "\"python\": \"3.12\"", 5000], ["until", "\"problems\": []", 15000], ["wait", 200], ["shot", "pyversion"]]),
+    "lisp": (L, [], [
+        ["until", "never used", 9000], ["until", "called with one argument", 100], ["key", "ctrl+g"], ["text", "9"], ["key", "enter"], ["wait", 400], ["shot", "lisp"],
+        ["key", "ctrl+g"], ["text", "9:6"], ["key", "enter"], ["key", "f12"], ["expect", "line", 4], ["key", "cmd+down"], ["text", "(defun ok ()\n1"], ["until", "(defun ok ()\\n  1)", 500], ["key", "cmd+down"], ["text", "\n(foo"], ["key", "delete"], ["until", "never closed", 9000]]),
+    # The tree shows lisp, notes, py, src, tex, tools as rows 1 to 6 of 26 points each, from y = 78.
+    "filemenu": (M, [], [
+        ["key", "cmd+b"], ["wait", 400], ["choose", "New Folder\u2026"], ["click", 100, 117, "right"], ["until", "New folder in notes", 1000], ["text", "deep"], ["key", "enter"], ["until", "notes/deep\"", 1000],
+        ["choose", "Duplicate"], ["click", 100, 169, "right"], ["until", "notes/a copy.txt", 1000], ["shot", "whitespace-tree"], ["click", 100, 169, "right"], ["until", "notes/a copy 2.txt", 1000],
+        ["choose", "Rename\u2026"], ["click", 100, 143, "right"], ["until", "Rename deep", 1000], ["text", "low"], ["key", "enter"], ["until", "notes/low\"", 1000],
+        ["choose", "Copy Relative Path"], ["click", 100, 117, "right"], ["until", "\"clip\": \"notes\"", 1000],
+        ["choose", "New File\u2026"], ["click", 100, 143, "right"], ["until", "New file, rel", 1000], ["text", "x.txt"], ["key", "enter"], ["until", "\"file\": \"x.txt\"", 1000], ["wait", 200], ["shot", "filemenu"],
+        ["choose", "Nothing"], ["click", 100, 117, "right"], ["wait", 100], ["expect", "file", "x.txt"], ["click", 600, 300, "right"], ["expect", "file", "x.txt"]]),
+    "latex": ("tex/main.tex", [], [
+        ["until", "quotes", 100], ["until", "Use either", 9000], ["key", "ctrl+g"], ["text", "10"], ["key", "enter"], ["text", "\\subs"], ["until", "\"subsection", 9000], ["wait", 200], ["shot", "latex"], ["key", "tab"], ["until", "\\\\subsection", 500], ["expect", "line", 10],
+        ["key", "cmd+a"], ["key", "right"], ["key", "ctrl+g"], ["text", "11"], ["key", "enter"], ["text", "\\ref{sec:"], ["until", "\"sec:intro", 9000], ["key", "tab"], ["until", "\\\\ref{sec:intro}", 500], ["key", "end"], ["text", " \\cite{kn"], ["until", "\"knuth", 9000], ["key", "tab"], ["until", "\\\\cite{knuth}", 500],
+        ["key", "f12"], ["until", "\"file\": \"refs.bib\"", 9000], ["until", "already used", 3000], ["wait", 200], ["shot", "bibtex"]]),
+    "texpreview": ("tex/plots.tex", [], [
+        ["key", "ctrl+g"], ["text", "2:4"], ["key", "enter"], ["key", "cmd+k"], ["key", "cmd+i"], ["until", "\"preview\": \"shown", 15000], ["wait", 100], ["shot", "tex-math"], ["key", "escape"],
+        ["key", "ctrl+g"], ["text", "8:6"], ["key", "enter"], ["key", "cmd+k"], ["key", "cmd+i"], ["until", "\"preview\": \"shown", 15000], ["wait", 100], ["shot", "tex-plot"], ["key", "escape"],
+        ["key", "ctrl+g"], ["text", "12:12"], ["key", "enter"], ["key", "cmd+k"], ["key", "cmd+i"], ["until", "Undefined control sequence", 15000], ["wait", 100], ["shot", "tex-error"], ["key", "escape"],
+        ["key", "ctrl+g"], ["text", "13:4"], ["key", "enter"], ["key", "cmd+k"], ["key", "cmd+i"], ["until", "Cannot find the image nope", 1000], ["key", "escape"],
+        ["key", "cmd+down"], ["text", "\\includegraphics{" + os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs/theme-soot.png")], ["key", "cmd+k"], ["key", "cmd+i"], ["until", "\"preview\": \"shown", 3000], ["wait", 100], ["shot", "tex-image"], ["key", "escape"],
+        ["move", 280, 114], ["wait", 50], ["move", 270, 114], ["until", "\"preview\": \"shown", 15000], ["move", 285, 92], ["wait", 50], ["until", "\"preview\": \"shown", 100], ["move", 900, 600], ["until", "\"preview\": \"\"", 1000],
+        ["dark", 0], ["key", "ctrl+g"], ["text", "2:4"], ["key", "enter"], ["key", "cmd+k"], ["key", "cmd+i"], ["until", "\"preview\": \"shown", 15000], ["wait", 100], ["shot", "tex-light"]]),
+    "texpairs": ("tex/plots.tex", [], [
+        ["key", "cmd+down"], ["text", "\\begin{enu"], ["until", "\"enumerate", 9000], ["key", "tab"], ["until", "begin{enumerate}\\n\\\\end{enumerate}", 1000], ["key", "enter"], ["text", "one"], ["key", "enter"], ["text", "two"], ["until", "item one\\n  \\\\item two\\n\\\\end", 1000]]),
+    # Rows are 21 points high and start at y = 40.
+    "git": (M, [], [
+        ["until", "Ada Lovelace", 5000], ["key", "ctrl+g"], ["text", "4"], ["key", "enter"], ["until", "\"note\": \"Grace Hopper, just now", 1000], ["until", "Double from the left", 100],
+        ["move", 900, 60], ["wait", 50], ["move", 905, 64], ["until", "\"card\": \"Ada Lovelace: init", 3000], ["wait", 250], ["shot", "git-blank"], ["move", 500, 600], ["wait", 40], ["move", 905, 114], ["until", "\"card\": \"Grace Hopper: Double from the left\\n\\nReads better", 3000], ["wait", 250], ["shot", "git-hover"],
+        ["click", 1016, 234], ["until", "History of main.cpp", 3000], ["key", "escape"], ["expect", "card", ""], ["click", 160, 197], ["until", "\"card\": \"not committed|int main() {", 1000], ["key", "escape"], ["expect", "card", ""], ["expect", "line", 4], ["key", "cmd+k"], ["key", "cmd+g"], ["until", "\"view\": \"TMMMMMMF", 3000], ["wait", 300], ["shot", "git-commit"], ["expect", "tabs", 2],
+        ["text", "x"], ["until", "only shows changes", 500], ["expect", "tabs", 2], ["key", "cmd+x"], ["key", "backspace"], ["expect", "dirty", False], ["key", "cmd+s"], ["key", "enter"], ["expect", "file", "main.cpp"],
+        ["key", "cmd+k"], ["key", "cmd+d"], ["until", "main.cpp (changes)", 3000], ["until", "\"view\": \"F ", 100], ["wait", 300], ["shot", "git-diff"], ["key", "alt+f5"], ["key", "ctrl+tab"], ["wait", 200],
+        ["key", "cmd+w"], ["wait", 100], ["key", "cmd+k"], ["key", "cmd+h"], ["until", "History of main.cpp", 3000], ["expect", "palette", ["Double from the left", "init"]], ["wait", 200], ["shot", "git-history"], ["key", "down"], ["key", "enter"], ["until", "\"view\": \"TMMMMF", 3000], ["key", "cmd+w"],
+        ["run", "git.changedFiles"], ["until", "Changes since the last commit", 3000], ["expect", "palette", ["All changes", "README.md", "main.cpp"]], ["wait", 200], ["shot", "git-files"], ["text", "readme"], ["key", "enter"], ["until", "README.md (changes)", 3000], ["until", "\"view\": \"F---", 100], ["key", "enter"], ["until", "no longer exists", 500], ["key", "cmd+w"],
+        ["run", "git.changedFiles"], ["until", "Changes since the last commit", 3000], ["key", "enter"], ["until", "All changes", 3000], ["wait", 200], ["shot", "git-all"]]),
+    "gitscm": (M, [], [
+        ["key", "ctrl+shift+g"], ["expect", "focus", "scmtext"], ["expect", "sidebar", "changes"], ["until", "\"open\": \"D README.md, M src/main.cpp\"", 5000], ["wait", 400], ["shot", "scm"],
+        ["key", "cmd+enter"], ["until", "Write a message", 500], ["key", "down"], ["expect", "focus", "scm"], ["key", "down"], ["key", "down"], ["key", "space"], ["until", "\"staged\": \"M src/main.cpp\"", 4000], ["expect", "open", "D README.md"],
+        ["write", M, "// both\n"], ["until", "\"open\": \"D README.md, M src/main.cpp\"", 6000], ["move", 120, 193], ["wait", 200], ["shot", "scm-staged"],
+        ["click", 60, 193], ["until", "main.cpp (staged)", 3000], ["wait", 200], ["shot", "scm-staged-page"], ["expect", "tabs", 2],
+        ["click", 60, 271], ["until", "main.cpp (not staged)", 3000], ["wait", 200], ["expect", "tabs", 3], ["shot", "scm-open-page"],
+        ["answer", 1], ["key", "cmd+w"], ["key", "cmd+w"], ["click", 60, 271], ["until", "main.cpp (not staged)", 3000], ["key", "ctrl+shift+g"], ["key", "tab"], ["key", "cmd+backspace"], ["wait", 300], ["expect", "open", "D README.md, M src/main.cpp"],
+        ["answer", 0], ["key", "cmd+backspace"], ["until", "\"open\": \"D README.md\"", 4000], ["until", "No changes since", 3000], ["key", "cmd+w"], ["until", "Mesh other", 3000],
+        ["run", "git.unstageAll"], ["until", "\"staged\": \"\"", 4000], ["expect", "open", "D README.md, M src/main.cpp"], ["run", "git.stage"], ["until", "\"staged\": \"M src/main.cpp\"", 4000],
+        ["click", 60, 94], ["text", "Use a second mesh"], ["shot", "scm-message"], ["key", "cmd+enter"], ["until", "\"staged\": \"\"", 5000], ["until", "\"sync\": \"1/0 origin/main\"", 4000], ["expect", "message", ""], ["expect", "open", "D README.md"], ["wait", 200], ["shot", "scm-push"],
+        ["click", 100, 170], ["until", "\"sync\": \"0/0 origin/main\"", 6000],
+        ["write", "new.txt", "n\n"], ["until", "D README.md, ? new.txt", 6000], ["choose", "Discard Changes\u2026"], ["click", 60, 193, "right"], ["until", "\"open\": \"? new.txt\"", 4000],
+        ["key", "ctrl+shift+g"], ["expect", "focus", "editor"], ["key", "ctrl+shift+g"], ["expect", "focus", "scmtext"], ["text", "Add a note"], ["click", 100, 130], ["until", "\"open\": \"\"", 5000], ["until", "1/0 origin/main", 4000],
+        ["run", "workbench.view.explorer"], ["expect", "sidebar", "files"], ["run", "gitlens.showQuickRepoHistory"], ["until", "Use a second mesh", 3000]]),
+    "gittree": (M, ["--light"], [["key", "cmd+b"], ["write", "notes/fresh.txt", "x"], ["until", "? notes/fresh.txt", 6000], ["wait", 300], ["shot", "git-tree"], ["key", "ctrl+shift+g"], ["wait", 300], ["shot", "scm-light"]]),
+    "treescroll": (M, [], [["run", "workbench.view.explorer"], ["wait", 300]] + [["key", "down"]] * 50 + [["wait", 100], ["until", "\"treeTop\": \"7", 500], ["shot", "treescroll"]]),
+    "gitrevert": (M, ["--light"], [
+        ["until", "\"branch\": \"main\"", 5000], ["wait", 500], ["key", "cmd+k"], ["key", "cmd+d"], ["until", "main.cpp (changes)", 3000], ["wait", 300], ["shot", "git-light"], ["key", "ctrl+tab"], ["expect", "file", "main.cpp"],
+        ["key", "ctrl+g"], ["text", "8"], ["key", "enter"], ["key", "cmd+k"], ["key", "cmd+i"], ["until", "|int main() {|    Mesh m;", 3000], ["wait", 200], ["shot", "git-local"], ["key", "escape"], ["key", "cmd+k"], ["key", "cmd+r"], ["until", "int main() {\\n    Mesh m;\\n", 1000],
+        ["key", "cmd+k"], ["key", "cmd+r"], ["until", "no uncommitted change", 500], ["key", "alt+f5"], ["key", "cmd+k"], ["key", "cmd+r"], ["until", "#include <cstdio>", 1000], ["key", "cmd+s"], ["expect", "git", "-" * 15], ["key", "ctrl+tab"], ["until", "No changes since", 1000], ["key", "ctrl+tab"],
+        ["key", "cmd+z"], ["wait", 200], ["key", "cmd+k"], ["key", "cmd+b"], ["wait", 400], ["shot", "git-authors"],
+        ["key", "ctrl+`"], ["wait", 700], ["text", "git -c user.name=Eve -c user.email=e@x commit -qam 'From outside'"], ["key", "enter"], ["wait", 2500], ["key", "ctrl+`"], ["key", "cmd+k"], ["key", "cmd+h"], ["until", "From outside", 3000]]),
+    # The tree takes the left 262 points; src unfolds to main.cpp, mesh.h and shape.h at y = 195, 221 and 247.
+    "grid": (M, [], [
+        ["key", "cmd+b"], ["wait", 400], ["click", 100, 169], ["wait", 200], ["expect", "grid", "*main.cpp"], ["click", 100, 221], ["expect", "grid", "main.cpp,*mesh.h"], ["key", "cmd+w"],
+        ["grab", 100, 221], ["over", 300, 300], ["over", 1100, 400], ["wait", 300], ["shot", "grid-drag"], ["release", 1100, 400], ["expect", "grid", "*main.cpp | *mesh.h"], ["expect", "file", "mesh.h"], ["wait", 50],
+        ["drag", 100, 247, 490, 720], ["expect", "grid", "(*main.cpp / *shape.h) | *mesh.h"], ["wait", 50], ["files", "tools/steps.py", 900, 700], ["expect", "grid", "(*main.cpp / *shape.h) | (*mesh.h / *steps.py)"], ["wait", 400], ["shot", "grid"],
+        ["grab", 100, 247], ["over", 600, 300], ["key", "escape"], ["release", 1100, 400], ["expect", "grid", "(*main.cpp / *shape.h) | (*mesh.h / *steps.py)"],
+        ["key", "cmd+k"], ["key", "cmd+left"], ["expect", "file", "shape.h"], ["key", "cmd+k"], ["key", "cmd+up"], ["expect", "file", "main.cpp"], ["key", "cmd+4"], ["expect", "file", "steps.py"],
+        ["text", "x"], ["expect", "dirty", True], ["key", "ctrl+cmd+left"], ["expect", "grid", "(*main.cpp / *shape.h) | mesh.h,*steps.py"], ["expect", "dirty", True], ["key", "cmd+z"], ["expect", "dirty", False],
+        ["key", "cmd+1"], ["key", "cmd+w"], ["expect", "grid", "*shape.h | mesh.h,*steps.py"], ["key", "cmd+w"], ["expect", "grid", "mesh.h,*steps.py"]]),
+    "gridsession": (M, [], [["key", "cmd+k"], ["key", "cmd+\\"], ["wait", 50], ["open", "src/mesh.h"], ["key", "ctrl+g"], ["text", "3"], ["key", "enter"], ["files", "src/shape.h", 1100, 600], ["wait", 50], ["key", "cmd+2"], ["expect", "grid", "*main.cpp / (main.cpp,*mesh.h | *shape.h)"], ["leave", ""]]),
+    "gridtabs": (M, [], [
+        ["open", "src/mesh.h"], ["open", "src/shape.h"], ["wait", 200], ["expect", "grid", "main.cpp,mesh.h,*shape.h"], ["shot", "grid-tabs"], ["drag", 624, 20, 440, 20], ["wait", 50], ["expect", "grid", "*mesh.h,main.cpp,shape.h"], ["drag", 709, 20, 1100, 400], ["expect", "grid", "mesh.h,*main.cpp | *shape.h"], ["wait", 50],
+        ["key", "cmd+k"], ["key", "cmd+\\"], ["expect", "grid", "mesh.h,*main.cpp | (*shape.h / *shape.h)"], ["wait", 50], ["drag", 590, 300, 300, 300], ["wait", 250], ["shot", "grid-resized"], ["click", 200, 148], ["expect", "file", "main.cpp"], ["click", 420, 148], ["expect", "file", "shape.h"], ["click", 590, 20], ["key", "cmd+f"], ["wait", 200], ["shot", "grid-find"], ["key", "escape"],
+        ["key", "cmd+1"], ["key", "ctrl+cmd+left"], ["expect", "grid", "*main.cpp | *mesh.h | (*shape.h / *shape.h)"]]),
+    "find": (M, [], [
+        ["key", "cmd+f"], ["text", "twice"], ["expect", "find", 3], ["key", "enter"], ["wait", 250], ["shot", "find"], ["key", "escape"], ["key", "alt+cmd+f"], ["text", "twice"], ["key", "tab"], ["text", "thrice"], ["key", "cmd+enter"], ["until", "Replaced 3", 500], ["until", "thrice(21)", 500],
+        ["key", "escape"], ["key", "cmd+shift+f"], ["wait", 500], ["text", "needle"], ["until", "\"hits\": 3", 5000], ["wait", 200], ["shot", "search"], ["key", "alt+cmd+c"], ["until", "\"hits\": 2", 5000], ["key", "down"], ["key", "enter"], ["expect", "file", "a.txt"], ["expect", "line", 1], ["expect", "col", 9]]),
+    "terminal": (M, [], [
+        ["key", "ctrl+`"], ["expect", "focus", "terminal"], ["wait", 700], ["text", "echo $((6*7))-yes; ls"], ["key", "enter"], ["until", "42-yes", 8000], ["until", "README.md", 3000], ["text", "printf '\\033[32mgreen\\033[0m \\033[1;34mblue\\033[0m\\n'"], ["key", "enter"], ["wait", 400], ["shot", "terminal"],
+        ["key", "ctrl+c"], ["key", "ctrl+`"], ["expect", "focus", "editor"], ["key", "ctrl+`"], ["text", "exit"], ["key", "enter"], ["until", "\"focus\": \"editor\"", 5000]]),
+    "layout": (M, ["--light"], [
+        ["key", "cmd+shift+e"], ["expect", "focus", "tree"], ["wait", 400], ["key", "cmd+shift+e"], ["key", "cmd+\\"], ["open", P], ["until", "not assignable", 25000], ["expect", "panes", 2], ["key", "cmd+1"], ["expect", "file", "main.cpp"], ["open", "src/mesh.h"], ["wait", 500], ["shot", "light"],
+        ["key", "cmd+b"], ["key", "ctrl+tab"], ["expect", "file", "main.cpp"], ["size", 620, 460], ["wait", 400], ["shot", "small"]]),
+    "mouse": (M, [], [
+        ["wait", 100], ["click", 400, 148], ["expect", "line", 6], ["click", 400, 148, "alt"], ["click", 400, 211, "alt"], ["expect", "cursors", 2], ["key", "escape"], ["drag", 340, 90, 340, 190], ["key", "backspace"], ["until", "\"dirty\": true", 300], ["scroll", 0, 60], ["wait", 200], ["click", 1100, 720], ["wait", 200], ["state", ""]]),
+    "themes": (M, [], [["key", "ctrl+g"], ["text", "10:15"], ["key", "enter"], ["until", "\"branch\": \"main\"", 5000], ["key", "cmd+b"], ["key", "cmd+enter"], ["text", "int n = \"x\"; // note"], ["key", "ctrl+`"], ["until", "annot initialize", 9000], ["wait", 500], ["text", "ls"], ["key", "enter"], ["key", "cmd+1"],
+        ["key", "cmd+k"], ["key", "cmd+t"], ["text", "soot"], ["key", "enter"], ["until", "\"theme\": \"Soot\"", 1000], ["wait", 250], ["shot", "theme-soot"], ["key", "cmd+k"], ["key", "cmd+t"], ["text", "fjord"], ["key", "enter"], ["until", "\"theme\": \"Fjord\"", 1000], ["wait", 250], ["shot", "theme-fjord"], ["key", "cmd+k"], ["key", "cmd+t"], ["text", "peat"], ["key", "enter"], ["until", "\"theme\": \"Peat\"", 1000], ["wait", 250], ["shot", "theme-peat"], ["key", "cmd+k"], ["key", "cmd+t"], ["text", "dark 2026"], ["key", "enter"], ["until", "\"theme\": \"Dark 2026\"", 1000], ["wait", 250], ["shot", "theme-dark-2026"], ["dark", 0], ["key", "cmd+k"], ["key", "cmd+t"], ["text", "light 2026"], ["key", "enter"], ["until", "\"theme\": \"Light 2026\"", 1000], ["wait", 250], ["shot", "theme-light-2026"], ]),
+    "zoom": (M, [], [["move", 500, 300], ["wheel", 1, "ctrl"], ["expect", "fontSize", 14], ["wheel", 1, "ctrl"], ["expect", "fontSize", 15], ["wheel", -1, "ctrl"], ["expect", "fontSize", 14], ["wheel", -1, ""], ["expect", "fontSize", 14],
+        ["wheel", 30, "ctrl", True], ["expect", "fontSize", 15.5], ["pinch", 0.02], ["pinch", 0.02], ["expect", "fontSize", 16], ["pinch", 0.5], ["wait", 200], ["shot", "zoom-big"], ["wait", 500], ["open", "../cfg/settings.json"], ["until", "\\\"editor.fontSize\\\": 24", 1000],
+        ["key", "ctrl+tab"], ["pinch", 9], ["expect", "fontSize", 72], ["wait", 50], ["pinch", -0.95], ["expect", "fontSize", 6], ["wait", 50], ["key", "cmd+0"], ["expect", "fontSize", 13], ["wheel", 1, "ctrl"], ["expect", "fontSize", 14]]),
+    # The clicked line must still be under the pointer after zooming.
+    "anchor": ("new.txt", [], [["clip", "\n".join(f"line {i}" for i in range(1, 401))], ["key", "cmd+v"], ["key", "ctrl+g"], ["text", "200"], ["key", "enter"], ["wait", 500], ["move", 600, 500], ["click", 600, 500], ["key", "end"], ["text", "X"], ["wait", 700],
+        *[["wheel", 1, "ctrl"], ["wait", 40]] * 8, ["expect", "fontSize", 21], ["wait", 300], ["click", 600, 500], ["key", "end"], ["text", "Y"], ["until", "XY\\n", 300], ["wait", 700],
+        *[["wheel", -1, "ctrl"], ["wait", 40]] * 11, ["expect", "fontSize", 10], ["wait", 300], ["click", 600, 500], ["key", "end"], ["text", "Z"], ["until", "XYZ\\n", 300]]),
+    "config": (M, [], [
+        ["key", "cmd+,"], ["expect", "file", "settings.json"], ["wait", 200], ["shot", "settings"], ["key", "cmd+a"], ["text", "{\"editor.fontFamily\": \"IBM Plex Mono\", \"editor.fontSize\": 15, \"theme.mode\": \"light\", \"oops\": 1"], ["key", "cmd+s"], ["until", "unknown setting", 1000], ["key", "ctrl+tab"], ["wait", 300], ["shot", "plex"],
+        ["key", "cmd+k"], ["key", "cmd+t"], ["text", "spr"], ["key", "enter"], ["wait", 200], ["key", "cmd+="], ["wait", 300], ["shot", "zoomed"]]),
+    "fonts": (M, [], [["wait", 200], ["key", "cmd+,"], ["key", "cmd+a"], ["text", "{\"editor.fontFamily\": \"JetBrains Mono\"}"], ["key", "cmd+s"], ["key", "ctrl+tab"], ["key", "cmd+down"], ["text", "// a != b -> c => 漢字 é 👍🏽 \u00fcber"], ["wait", 300], ["shot", "jetbrains"]]),
+    "conflict": ("notes/a.txt", [], [
+        ["text", "mine "], ["answer", 1], ["key", "cmd+w"], ["expect", "tabs", 1], ["answer", 2], ["key", "cmd+w"], ["expect", "tabs", 0], ["wait", 200], ["shot", "welcome"]]),
+}
+
+# Steps for a second start of the same scenario.
+AGAIN = {"gridsession": [["wait", 300], ["expect", "grid", "*main.cpp / (main.cpp,*mesh.h | *shape.h)"], ["expect", "file", "mesh.h"], ["expect", "line", 3]]}
+
+
+def run(nib, name, shots):
+    file, extra, steps = S[name]
+    d = os.path.realpath(tempfile.mkdtemp(prefix="nib-ui-"))
+    try:
+        proj = os.path.join(d, "demo")
+        for f, text in FILES.items():
+            os.makedirs(os.path.dirname(os.path.join(proj, f)), exist_ok=True)
+            with open(os.path.join(proj, f), "w") as h:
+                h.write(text)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", proj]
+        subprocess.run(git + ["init", "-q", "-b", "main"], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "init"], check=True)
+        if name.startswith("git"):
+            # An older commit by someone else, then changes that are not committed.
+            subprocess.run(git + ["commit", "-q", "--amend", "--no-edit", "--author=Ada Lovelace <ada@example.com>", "--date=2024-03-01T10:00:00"], check=True)
+            path = os.path.join(proj, M)
+            with open(path) as h:
+                text = h.read()
+            with open(path, "w") as h:
+                h.write(text.replace("value * 2", "2 * value").replace("    return 0;\n", "    // Report success\n    return 0;\n"))
+            subprocess.run(git + ["commit", "-qam", "Double from the left\n\nReads better next to the formula.", "--author=Grace Hopper <grace@example.com>"], check=True)
+            with open(path) as h:
+                text = h.read()
+            with open(path, "w") as h:
+                h.write(text.replace("    Mesh m;\n", "    Mesh mesh;\n    Mesh other;\n").replace("int main() {", "int main(int argc, char** argv) {").replace("#include <cstdio>\n", ""))
+            os.remove(os.path.join(proj, "README.md"))
+            for k, v in (("user.name", "Eve"), ("user.email", "eve@example.com"), ("commit.gpgsign", "false")):
+                subprocess.run(git + ["config", k, v], check=True)
+        if name == "gitscm":
+            subprocess.run(["git", "init", "-q", "--bare", d + "/remote.git"], check=True)
+            subprocess.run(git + ["remote", "add", "origin", d + "/remote.git"], check=True)
+            subprocess.run(git + ["push", "-q", "-u", "origin", "main"], check=True)
+        if name == "treescroll":
+            for i in range(60):
+                open(os.path.join(proj, f"zz{i:02}.txt"), "w").close()
+        real = []
+        for s in steps:
+            if s[0] == "shot":
+                if not shots:
+                    continue
+                s = ["shot", os.path.join(shots, s[1] + ".png")]
+            if s[0] == "write":
+                s = ["write", os.path.join(proj, s[1]), s[2]]
+            if s[0] == "files":
+                s = ["files", os.path.join(proj, s[1]), *s[2:]]
+            if s[0] == "open":
+                s = ["open", os.path.join(proj, s[1])]
+            real.append(s)
+        script = os.path.join(d, "s.json")
+        with open(script, "w") as h:
+            json.dump(real, h)
+        args = [nib, "--script", script, "--config", d + "/cfg", "--state", d + "/state"] + (extra or ["--dark"]) + [proj, os.path.join(proj, file)]
+        env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
+        began = time.time()
+        r = subprocess.run(args, capture_output=True, text=True, timeout=55, env=env, stdin=subprocess.DEVNULL)
+        if name in AGAIN and r.returncode == 0:
+            # Started once more without files, as from the Dock.
+            with open(script, "w") as h:
+                json.dump(AGAIN[name], h)
+            r = subprocess.run(args[:-2], capture_output=True, text=True, timeout=30, env=env, stdin=subprocess.DEVNULL)
+        return r.returncode == 0 and "script ok" in r.stdout, (r.stdout + r.stderr)[-2500:], time.time() - began
+    except subprocess.TimeoutExpired as e:
+        return False, "timed out\n" + str(e.stdout)[-1500:], 55
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def main():
+    a = sys.argv[1:]
+    nib, shots = a.pop(0), None
+    if a and a[0] == "--shots":
+        shots = os.path.abspath(a[1])
+        os.makedirs(shots, exist_ok=True)
+        a = a[2:]
+    names = a or list(S)
+    bad = 0
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for name, (ok, out, took) in zip(names, pool.map(lambda n: run(nib, n, shots), names)):
+            print(("ok    " if ok else "FAIL  ") + f"{name:10} {took:5.1f} s")
+            if not ok or name in os.environ.get("NIB_VERBOSE", "").split(","):
+                bad += not ok
+                print(out)
+    sys.exit(1 if bad else 0)
+
+
+main()

@@ -1,0 +1,77 @@
+#pragma once
+#include <sys/types.h>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+struct TermCell {
+    std::string ch;            // empty means blank
+    int fg = -1, bg = -1;      // -1 default, 0..255 palette, 0x1000000 | rgb
+    unsigned char attr = 0;    // Attr bits
+    unsigned char width = 1;   // 0 for the right half of a wide cell
+    enum Attr { Bold = 1, Dim = 2, Italic = 4, Underline = 8, Inverse = 16, Strike = 32 };
+};
+using Row = std::vector<TermCell>;
+
+// Screen state for an xterm compatible terminal.
+class Screen {
+public:
+    Screen(int cols, int rows) { resize(cols, rows); }
+    void feed(const char* p, size_t n);
+    void resize(int cols, int rows);
+    void clearAll();
+    int cols = 0, rows = 0, cx = 0, cy = 0;
+    bool cursorVisible = true, appCursor = false, bracketedPaste = false, altActive = false;
+    std::vector<Row> grid;
+    std::deque<Row> history;
+    std::string title, reply;  // reply holds answers to device queries
+    const Row& lineAt(int i) const { return i < (int)history.size() ? history[i] : grid[i - (int)history.size()]; }
+    int lineTotal() const { return (int)history.size() + rows; }
+
+private:
+    void put(uint32_t cp);
+    void control(unsigned char c);
+    void csi(char final);
+    void osc();
+    void sgr();
+    void scrollUp(int top, int n);
+    void scrollDown(int top, int n);
+    void newlineFeed();
+    void erase(int y, int from, int to);
+    void useAlt(bool on);
+    int arg(size_t i, int def) const { return i < args_.size() && args_[i] > 0 ? args_[i] : def; }
+    TermCell blank() const { TermCell c; c.bg = pen_.bg; return c; }
+
+    enum State { Ground, Esc, Csi, Osc, OscEsc, Charset, Ignore, IgnoreEsc } state_ = Ground;
+    std::vector<int> args_;
+    std::string text_;
+    char prefix_ = 0, inter_ = 0;
+    TermCell pen_;
+    bool wrapNext_ = false, autowrap_ = true, graphics_ = false, insert_ = false;
+    int top_ = 0, bottom_ = 0, sx_ = 0, sy_ = 0;
+    TermCell spen_;
+    std::vector<Row> main_;
+    int mx_ = 0, my_ = 0;
+    uint32_t cp_ = 0;
+    int need_ = 0;
+};
+
+// A shell running on a pseudo terminal.
+class Terminal {
+public:
+    static std::shared_ptr<Terminal> start(const std::string& shell, const std::string& cwd, int cols, int rows, std::string& error);
+    ~Terminal();
+    void write(const std::string& s);
+    void resize(int cols, int rows);
+    Screen screen{80, 24};
+    bool exited = false;
+    std::string name;
+    std::function<void()> onUpdate, onExit;
+
+private:
+    struct Shared;
+    std::shared_ptr<Shared> io_;
+    pid_t pid_ = -1;
+};

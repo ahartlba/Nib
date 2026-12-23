@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.mm linguist-language=Objective-C++
+*.png binary
+*.icns binary
+*.ttf binary
+*.otf binary
+resources/fonts/licenses/* -text

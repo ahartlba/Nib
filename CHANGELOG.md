@@ -1,0 +1,11 @@
+# Changelog
+
+## 0.1.0 (not released yet)
+
+- Editor with a Metal renderer, VS Code's shortcuts, multiple cursors and JSON settings
+- Light and dark themes that follow macOS, and bundled coding fonts
+- Errors, completion and navigation for C, C++ and Python; checks for Common Lisp, LaTeX and BibTeX
+- LaTeX typing help, with previews of formulas, TikZ pictures and tables on hover
+- File tree with file operations, project search, terminal and command palette
+- Editor grid with drag and drop
+- Git: authors of lines, history, changes, and a source control panel to stage, commit, push and pull

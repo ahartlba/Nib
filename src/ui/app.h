@@ -1,0 +1,398 @@
+#pragma once
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+#include "canvas.h"
+#include "config.h"
+#include "editor.h"
+#include "git.h"
+#include "grid.h"
+#include "lsp.h"
+#include "project.h"
+#include "terminal.h"
+#include "texlint.h"
+#include "texpreview.h"
+
+// Services the operating system provides.
+class Platform {
+public:
+    virtual ~Platform() = default;
+    virtual void requestFrame() = 0;
+    virtual void after(int ms, std::function<void()> f) = 0;
+    virtual std::string clipboard() = 0;
+    virtual void setClipboard(const std::string& s) = 0;
+    virtual std::vector<std::string> openDialog() = 0;                    // files or one folder
+    virtual std::string saveDialog(const std::string& dir, const std::string& name) = 0;
+    virtual int confirm(const std::string& title, const std::string& detail, const std::vector<std::string>& buttons) = 0;
+    virtual int menu(const std::vector<std::string>& items) = 0;  // context menu at the pointer; "" is a separator, -1 means dismissed
+    virtual bool dark() = 0;
+    virtual bool reduceMotion() = 0;
+    virtual bool familyExists(const std::string& family) = 0;
+    virtual std::string resource(const std::string& rel) = 0;
+    virtual std::string stateDir() = 0;
+    virtual void reveal(const std::string& path) = 0;
+    virtual bool trash(const std::string& path) = 0;
+    virtual void windowTitle(const std::string& title, const std::string& path, bool edited) = 0;
+    virtual void fullScreen() = 0;
+    // Loads a PDF page or picture for Canvas::image. Empty margins are cut off when trim is set. Returns 0 on failure.
+    virtual int loadImage(const std::string& path, float zoom, bool trim, float& w, float& h) = 0;
+    virtual void dropImage(int id) = 0;
+    virtual void newWindow() = 0;
+    virtual void quit() = 0;
+};
+
+struct Mouse {
+    float x = 0, y = 0;
+    int clicks = 1;
+    bool right = false, shift = false, alt = false, cmd = false, ctrl = false;
+};
+
+struct Pane {
+    std::vector<std::shared_ptr<Editor>> tabs;
+    int active = -1;
+    Box box, code;        // whole pane, and the scrollable text area
+    float textX = 0;      // x of column zero before scrolling
+    float tabScroll = 0;
+    std::vector<Box> tabBoxes;  // as last drawn, for drops
+    Editor* current() const { return active >= 0 && active < (int)tabs.size() ? tabs[active].get() : nullptr; }
+};
+
+bool suggestByte(const Document& d, unsigned char c);  // part of a name that completion can finish
+
+class App {
+public:
+    App(Platform& platform, std::string configDir);
+    ~App();
+    void start(const std::vector<std::string>& paths, bool restore);
+
+    // Input. key() receives candidate spellings of one key press, best first.
+    bool key(const std::vector<std::string>& chords);
+    void insertText(const std::string& text);
+    void setMarked(const std::string& text) { marked_ = text; touch(); }
+    Box caretBox() const { return caret_; }
+    bool wantsHand() const { return hand_; }
+    bool overText() const { return overText_; }
+    void mouseDown(const Mouse& m);
+    void mouseDrag(const Mouse& m);
+    void mouseUp(const Mouse& m);
+    void mouseMove(const Mouse& m);
+    void mouseLeave();
+    // Files dragged in from other apps
+    bool dragOver(const Mouse& m);
+    void dragExit();
+    void dropFiles(const std::vector<std::string>& paths, const Mouse& m);
+    int resizing() const { return resize_; }  // over a pane border: 1 moves sideways, 2 up and down
+    void scroll(float dx, float dy, bool precise);
+    void setFullScreen(bool on) { fullScreen_ = on; touch(); }
+    bool inTitleBar(float x, float y) const;  // empty title area that should drag the window
+
+    bool frame(Canvas& c, double now);  // returns true while something is animating
+    void tick(double now);              // called a few times per second
+    Color background() const { return theme().background; }
+    bool isDark() const { return theme().dark; }
+    void appearanceChanged() { touch(); }
+    void setActive(bool active);
+    bool prepareQuit();
+    void openPath(const std::string& path);
+    void zoomGesture(double factor, double points);  // pinch or Control + wheel
+    void run(const std::string& command);
+    std::string keyFor(const std::string& command) const;  // e.g. "cmd+shift+p"
+    std::string debugState() const;                         // for scripted UI tests
+
+private:
+    struct Command { std::string title; std::function<void()> fn; };
+    struct DocInfo {
+        std::vector<std::shared_ptr<LspClient>> clients;
+        int syncGen = 0, lintGen = 0, gitGen = 0, saveGen = 0;
+        bool conflict = false;
+        std::string repo, gitDir, gitPath, gitKey, blameKey;  // gitKey names the committed version, as commit:path
+        std::string python, pythonKey;  // version the servers check against, and what it was derived from
+    };
+    enum class Focus { Editor, Terminal, Palette, Find, Replace, Search, Tree, Problems, Scm, ScmText };
+    struct Hot { Box box; int layer; std::function<void(const Mouse&)> down; std::function<void(float, float)> wheel; bool hand; std::function<void()> menu = nullptr; };
+
+    // ---- app.cpp: state, files, commands, input
+    void registerCommands();
+    void add(const std::string& id, const std::string& title, std::function<void()> fn) { commands_[id] = {title, std::move(fn)}; }
+    const Theme& theme() const;
+    void touch() { platform_.requestFrame(); }
+    void toast(const std::string& text, bool error = false);
+    void reloadConfig(bool first = false);
+    void applyOptions(Editor& e);
+    std::set<std::string> contexts() const;
+    bool runBinding(const std::string& chord);
+    bool listKey(const std::string& chord);
+    bool terminalKey(const std::string& chord);
+    void afterCommand(bool reveal);
+    void withEditor(const std::function<void(Editor&)>& f);
+    void guarded(Editor& e, const std::function<void(Editor&)>& f);  // pages of changes cannot be edited
+    Editor* target() const;  // the text field or editor that has focus
+    Editor* field() const;
+
+    Pane& pane() { return panes_[activePane_]; }
+    Editor* editor() const { return panes_[activePane_].current(); }
+    std::shared_ptr<Document> findDoc(const std::string& path) const;
+    std::vector<std::shared_ptr<Document>> docs() const;
+    void adopt(const std::shared_ptr<Document>& d);
+    void release(const std::shared_ptr<Document>& d);
+    Editor* show(std::shared_ptr<Document> d, bool activate = true);
+    Editor* openFile(const std::string& path, std::optional<Range> at = {}, bool activate = true);
+    void openFolder(const std::string& path);
+    void newFile(const std::string& lang = "plaintext");
+    bool save(Editor& e, bool as = false);
+    bool confirmClose(Document& d);
+    void closeTab(int pane, int tab, bool ask = true);
+    void selectTab(int pane, int tab);
+    void split(Side side = Side::Right);
+    int addPane(int at, Side side);  // -1 when there is no room
+    void removePane(int i);
+    void placePanes();
+    void takeTab(int pane, int tab);  // removes it, and the pane with its last tab
+    std::shared_ptr<Editor> copyOf(const Editor& e) const;
+    struct Drop { int pane = -1; Side side = Side::Center; int tab = -1; Box mark; };
+    Drop dropAt(float x, float y) const;
+    void drop(const Drop& to, const std::shared_ptr<Editor>& tab, const std::vector<std::string>& paths, bool copy);
+    void focusSide(Side side);
+    void moveTab(int dir);
+    void openBeside(const std::string& path);
+    void grab(const Mouse& m, const std::string& label, std::shared_ptr<Editor> tab, const std::string& path, std::function<void()> click = nullptr);
+    void drawDrag(Canvas& c);
+    void reindex();
+    void saveSession();
+    void restoreSession();
+    void jumpTo(Pos p);
+    void pushPlace();
+    void navigate(int dir);
+    void revealCaret(Editor& e, bool center = false);
+    void updateTitle();
+    void zoom(double delta);
+    void saveZoom();
+    double zoomSize_ = 0;       // exact size during a gesture, before rounding
+    bool zoomPending_ = false, zoomAnchored_ = false;
+    int zoomGen_ = 0;
+    std::string relative(const std::string& path) const;
+
+    // ---- lang.cpp: language servers, linting, git, completion
+    std::vector<std::shared_ptr<LspClient>> clientsFor(Document& d);
+    void attach(const std::shared_ptr<Document>& d);
+    void detach(Document& d);
+    void docChanged(Document* d, const Change& c);
+    void flush(Document& d);
+    void scheduleLint(Document& d);
+    std::shared_ptr<LspClient> provider(Document& d, const std::string& capability);
+    Json docPosition(Document& d, Pos p) const;
+    void suggest(bool manual, const std::string& trigger = "");
+    void askSuggestions(int attempt);
+    bool starting(Document& d);
+    bool waitForServer(const std::string& cap, std::function<void()> again, int left = 125);
+    void filterSuggestions();
+    void acceptSuggestion();
+    void closeSuggest() { sug_.open = false; sug_.seq++; }
+    void definition(Pos p);
+    void references();
+    void rename();
+    struct TexHit { std::string path; TexName name; };
+    std::vector<TexHit> texHits(TexArg kind);  // labels or citation keys of the project, unsaved edits included
+    void applyWorkspaceEdit(const Json& edit);
+    void format(Editor& e, std::function<void()> then);
+    void symbols();
+    void requestHover(Pos p, bool withServer);
+    void nextProblem(int dir);
+
+    // ---- git.cpp
+    void registerGit();
+    void git(const std::string& dir, std::vector<std::string> args, std::function<void(int, std::string)> done, const std::vector<std::string>& env = {});
+    void updateGit(const std::shared_ptr<Document>& d, bool fetch);
+    void markChanges(Document& d);
+    void watchGit();  // notices commits made elsewhere
+    void wantBlame(Document& d);
+    void askBlame(Document* d, const std::string& key, bool plain);
+    const Commit* commitAt(const Document& d, int line, int* orig = nullptr) const;
+    std::string blameNote(const Document& d, int line) const;
+    bool hoverGit(Document& d, int line);
+    void resetHover();
+    std::shared_ptr<Document> findView(const std::string& key) const;
+    void showView(std::shared_ptr<DiffView> v, const std::string& title, const std::string& path, int line, bool activate);
+    void refreshChanges(Document& d);
+    void showChanges(const std::string& path, const std::string& from = "");
+    void withRepo(const std::string& dir, std::function<void(std::string top, std::vector<std::string> env)> f);
+    std::string gitFolder() const;
+    std::string gitTarget() const;
+    void showAllChanges();
+    void changedFiles();
+    void showCommit(const std::string& dir, const std::string& hash, const std::string& path, int line);
+    void history(const std::string& path);  // of the whole repository when empty
+    void openFromView(int line);
+    void revertChange();
+    void nextChange(int dir);
+
+    // ---- scm.cpp: the current changes in the sidebar
+    struct ScmRow { bool title, staged; GitFile file; };
+    struct {
+        bool on = false;  // the sidebar shows this instead of the files
+        bool known = false, repo = false, running = false, again = false;
+        GitChanges now;
+        std::string top, raw, busy;
+        std::shared_ptr<Editor> message;
+        std::vector<ScmRow> rows;
+        std::map<std::string, char> marks;         // changed files and the folders above them
+        std::map<std::string, std::string> shown;  // what the pages of staged and unstaged changes compare
+        int sel = 0;
+        float scroll = 0;
+        double next = 0;
+    } scm_;
+    void registerScm();
+    void refreshScm();
+    void clearScm(bool noRepo);
+    void takeScm(const std::string& top, const std::string& status);
+    void sidePage(const GitFile& g, bool staged, bool activate);
+    void openScm(int row);
+    void gitWrite(const std::string& label, std::vector<std::string> args, const std::string& input, std::function<void()> then, bool literalPaths = true);
+    std::vector<GitFile> scmFiles(int row) const;
+    void stage(std::vector<GitFile> files, bool on, std::function<void()> then = nullptr);
+    void discard(const std::vector<GitFile>& files);
+    void commit();
+    void push();
+    void pull();
+    bool scmKey(const std::string& chord);
+    void scmMenu(int row);
+    void drawScm(Canvas& c);
+    void branchIcon(Canvas& c, Box b, Color col);
+    Color stateColor(char state) const;
+    void closeTabsOf(const std::string& path);
+
+    std::map<std::string, std::string> gitDirs_, bodies_;  // repository state, commit messages
+    bool authors_ = false;
+
+    // ---- palette and panels
+    enum class PMode { Files, Commands, Symbols, Line, Themes, Language, Places, Prompt };
+    struct PItem { std::string label, detail, right; std::vector<int> hits; std::function<void()> run, preview; int score = 0; };
+    void openPalette(PMode m, const std::string& text = "");
+    std::string fileTarget() const;       // what file commands act on: the right-clicked item, the tree's selection or the open file
+    void fileMenu(const std::string& path);
+    void moved(const std::string& from, const std::string& to);
+    void prompt(const std::string& title, const std::string& value, std::function<void(const std::string&)> done);
+    void refreshPalette();
+    void closePalette(bool cancelled);
+    void openFind(bool replace);
+    void updateFind(bool jump);
+    void startSearch();
+    void toggleTerminal();
+    void newTerminal();
+    void closeTerminal(int i);
+    void refreshTree();
+    void activateTree(int row);
+
+    // ---- view.cpp: drawing
+    void layout(Canvas& c);
+    void drawPane(Canvas& c, int index);
+    void drawTabs(Canvas& c, int index);
+    void drawWelcome(Canvas& c, Box b);
+    void drawTree(Canvas& c);
+    void drawTerminal(Canvas& c);
+    void drawProblems(Canvas& c);
+    void drawPalette(Canvas& c);
+    void drawFind(Canvas& c);
+    void drawSearch(Canvas& c);
+    void drawSuggest(Canvas& c);
+    void drawHover(Canvas& c);
+    void drawPill(Canvas& c);
+    void drawToast(Canvas& c);
+    void card(Canvas& c, Box b, float radius, std::function<void(float, float)> wheel = {});
+    void drawField(Canvas& c, Editor& e, Box b, const std::string& placeholder, bool focused, Focus focus);
+    void toggle(Canvas& c, Box b, const std::string& label, bool on, std::function<void()> f);
+    bool hot(Box b, std::function<void(const Mouse&)> down, bool hand = true);  // registers a click target, returns hover
+    void closeIcon(Canvas& c, Box b, Color col);
+    std::string fit(Canvas& c, int font, const std::string& s, float w);
+    void drawHits(Canvas& c, int font, float x, float base, const std::string& s, const std::vector<int>& hits, Color normal, Color strong, float maxW);
+    Pos posAt(const Pane& p, float x, float y) const;
+    double cellAt(const Pane& p, float x) const;
+    int codeFont(Tok kind) const;
+
+    Platform& platform_;
+    Config config_;
+    std::map<std::string, Command> commands_;
+    std::string root_;
+    std::vector<Pane> panes_{1};  // in the reading order of the grid
+    Grid grid_;
+    int resize_ = 0, divider_ = 0;
+    struct { bool on = false, outside = false; float x = 0, y = 0; std::string label, path; std::weak_ptr<Editor> tab; std::function<void()> click; Box mark; } dnd_;
+    int activePane_ = 0, untitled_ = 0;
+    bool fullScreen_ = false;  // no window buttons to keep clear of
+    std::map<Document*, DocInfo> infos_;
+    std::vector<std::pair<std::string, Pos>> closed_;
+    std::vector<std::string> files_, recent_, folders_;
+    bool indexing_ = false;
+
+    struct Place { std::string path; std::weak_ptr<Document> doc; Pos pos; };
+    std::vector<Place> back_, forward_;
+
+    Focus focus_ = Focus::Editor;
+    std::string pending_;  // first half of a two part shortcut
+    std::string marked_;
+
+    std::map<std::string, std::shared_ptr<LspClient>> servers_;
+    std::map<std::string, int> crashes_;
+    std::set<std::string> hinted_;
+    std::string branch_;
+
+    struct {
+        bool open = false, manual = false;
+        PMode mode = PMode::Files;
+        std::shared_ptr<Editor> input;
+        std::string title;
+        std::vector<PItem> all, shown;
+        int sel = 0;
+        float scroll = 0;
+        std::function<void(const std::string&)> done;
+        std::string themeBefore;
+        bool loading = false, enter = false;  // Enter pressed before the list arrived
+    } pal_;
+    struct { bool open = false, replace = false, regexError = false; FindOptions opt; std::shared_ptr<Editor> query, with; std::vector<Range> hits; int rev = -1; Document* doc = nullptr; std::string key; } find_;
+    struct { bool open = false, running = false; FindOptions opt; std::shared_ptr<Editor> query; std::vector<SearchHit> hits; std::shared_ptr<SearchJob> job; int sel = 0; float scroll = 0; int gen = 0; std::string title; } search_;
+    struct SItem { std::string label, insert, detail, filter, sort; int kind = 0, score = 0; std::optional<Range> range; std::vector<Json> extra; std::vector<int> hits; bool word = false; };
+    struct { bool open = false, manual = false; std::vector<SItem> all; std::vector<int> shown; int sel = 0, seq = 0, ask = 0; float scroll = 0; Pos start; bool incomplete = false; std::string trigger; } sug_;
+    struct { bool open = false; std::string text; std::vector<Diagnostic> diags; Pos at; int seq = 0; Box box; TexShot shot; std::string preview; float x = -1; struct { bool on = false, local = false; Commit commit; int orig = 0; std::vector<std::string> old; } git; } hover_;
+    struct Preview { int image = 0; float w = 0, h = 0; bool paper = false, busy = true; std::string error; unsigned used = 0; };
+    std::map<std::string, Preview> previews_;  // by what was compiled
+    unsigned previewClock_ = 0;
+    bool compiling_ = false;
+    std::string compilingKey_;
+    std::function<void()> nextCompile_;        // only the latest request waits
+    bool requestPreview(Pos p);
+    void compilePreview(const std::string& key, const TexShot& shot, TexSetup setup, const std::string& colour, bool plain);
+    TexSetup texSetupFor(Document& d);
+    struct TreeRow { std::string path, name; int depth; bool dir, open; };
+    struct { bool open = false, automatic = false; std::vector<TreeRow> rows; std::set<std::string> expanded; std::string target; int sel = 0; float scroll = 0, anim = 0; } tree_;
+    struct { bool open = false; int sel = 0; float scroll = 0, anim = 0; } problems_;
+    struct TermView { std::shared_ptr<Terminal> t; float scroll = 0; std::optional<std::pair<Pos, Pos>> sel; };
+    struct { bool open = false; std::vector<TermView> tabs; int active = 0; float anim = 0; Box grid; float cell = 8, line = 16; } term_;
+    struct { std::string text; bool error = false; double until = 0; float anim = 0; } toast_;
+
+    // Frame state
+    std::vector<Hot> hots_, lastHots_;
+    int layer_ = 0;
+    Mouse mouse_;
+    bool mouseIn_ = false, hand_ = false, overText_ = false, active_ = true;
+    enum class Drag { None, Text, Word, Line, Column, Scrollbar, Terminal, Field, Item, Divider } drag_ = Drag::None;
+    Pos dragAnchor_;
+    Range dragRange_;
+    double dragCell_ = 0;
+    int dragPane_ = 0;
+    int hoverGen_ = 0;
+    double now_ = 0, last_ = 0, blinkFrom_ = 0, lastFileCheck_ = 0;
+    float dt_ = 0;
+    bool moving_ = false, blinkOn_ = true;
+    bool follow_ = false;  // a list scrolls to its selection, after a key
+    Box caret_, work_;
+    float width_ = 1000, height_ = 700, cell_ = 8, lineH_ = 21, uiScale_ = 1;
+    struct { Document* doc = nullptr; int rev = -1; Pos at; std::optional<Pos> a, b; } bracket_;
+    int fontUi_ = 0, fontUiBold_ = 0, fontSmall_ = 0, fontTitle_ = 0, fontCode_[4] = {}, fontTerm_[4] = {};
+    std::weak_ptr<bool> alive() const { return alive_; }
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+    float approach(float value, float goal, float speed = 16);
+};

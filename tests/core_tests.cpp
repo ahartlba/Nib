@@ -1,0 +1,710 @@
+#include <set>
+#include <cmath>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <chrono>
+#include <cstdio>
+#include <deque>
+#include <mutex>
+#include <random>
+#include <thread>
+#include "config.h"
+#include "editor.h"
+#include "lisplint.h"
+#include "lsp.h"
+#include "git.h"
+#include "grid.h"
+#include "project.h"
+#include "python.h"
+#include "terminal.h"
+#include "texlint.h"
+#include "texpreview.h"
+#include "text.h"
+
+static int fails = 0, checks = 0;
+#define CHECK(c) (checks++, (c) ? void() : (fails++, void(printf("%s:%d FAILED %s\n", __FILE__, __LINE__, #c))))
+template <class A, class B> void eq(const A& a, const B& b, int line) {
+    checks++;
+    if (a == b) return;
+    fails++;
+    printf("line %d FAILED\n  got:  [%s]\n  want: [%s]\n", line, std::string(a).c_str(), std::string(b).c_str());
+}
+#define EQ(a, b) eq(std::string(a), std::string(b), __LINE__)
+
+static std::mutex qm;
+static std::deque<std::function<void()>> queue;
+template <class F> bool pump(F done, int ms) {
+    auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (!done()) {
+        if (std::chrono::steady_clock::now() > end) return false;
+        std::function<void()> f;
+        { std::lock_guard l(qm); if (!queue.empty()) { f = std::move(queue.front()); queue.pop_front(); } }
+        if (f) f(); else usleep(2000);
+    }
+    return true;
+}
+static double msSince(std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); }
+
+// An editor built from text where '|' marks cursors.
+struct Ed {
+    std::unique_ptr<Editor> e;
+    Ed(const std::string& marked, const char* lang = "cpp") {
+        std::string t; std::vector<Cursor> cs; Pos p;
+        for (char c : marked) {
+            if (c == '|') { cs.push_back(Cursor::at(p)); continue; }
+            t += c;
+            if (c == '\n') p = {p.line + 1, 0}; else p.col++;
+        }
+        auto d = std::make_shared<Document>();
+        d->setText(t);
+        d->lang = langById(lang);
+        e = std::make_unique<Editor>(d);
+        if (!cs.empty()) e->cursors = cs;
+        if (std::string(lang) == "commonlisp") e->opt.tabSize = 2;
+    }
+    Editor* operator->() { return e.get(); }
+    std::string show() {
+        std::string out;
+        for (int l = 0; l < e->doc->lineCount(); l++) {
+            if (l) out += '\n';
+            auto& s = e->doc->line(l);
+            for (int c = 0; c <= (int)s.size(); c++) {
+                for (auto& k : e->cursors) { if (k.hasSelection() && k.anchor == Pos{l, c}) out += '^'; if (k.head == Pos{l, c}) out += '|'; }
+                if (c < (int)s.size()) out += s[c];
+            }
+        }
+        return out;
+    }
+};
+
+static void testJson() {
+    std::string err;
+    Json j = Json::parse("// hi\n{ \"a\": [1, 2.5, true, null,], /* x */ \"b\": \"q\\u00e4\\ud83d\\ude00\\n\", }", &err);
+    EQ(err, "");
+    CHECK(j["a"].a.size() == 4 && j["a"].a[1].n == 2.5);
+    EQ(j["b"].s, "qä😀\n");
+    EQ(Json::parse(j.dump()).dump(), j.dump());
+    EQ(Json::parse(j.dump(2)).dump(), j.dump());
+    for (const char* bad : {"{", "{\"a\" 1}", "[1 2]", "\"abc", "tru", "{\"a\":1} x", ""}) { Json::parse(bad, &err); CHECK(!err.empty()); }
+    Json::parse("{\n\n \"a\": }", &err);
+    CHECK(startsWith(err, "line 3"));
+    Json::parse(std::string(100000, '['), &err);
+    CHECK(!err.empty());
+}
+static void testText() {
+    std::string s = "aé漢👨‍👩‍👧e\u0301x";
+    std::vector<size_t> b;
+    for (size_t i = 0; i < s.size(); i = nextGrapheme(s, i)) b.push_back(i);
+    CHECK(b.size() == 6);
+    for (size_t i = s.size(), k = b.size(); k-- > 0;) { i = prevGrapheme(s, i); CHECK(i == b[k]); }
+    CHECK(visualColumn(s, s.size(), 4) == 1 + 1 + 2 + 2 + 1 + 1);
+    CHECK(visualColumn("\ta\tb", 3, 4) == 8);
+    CHECK(byteFromVisual("\tab", 3.2, 4) == 1);
+    CHECK(utf16Length("a😀é") == 4 && byteFromUtf16("a😀é", 3) == 5);
+    std::string junk = "\xff\xc3(\xf0\x9f";
+    size_t n = 0;
+    for (size_t i = 0; i < junk.size(); n++) decodeUtf8(junk, i);
+    CHECK(n == 5);
+    int a, c;
+    CHECK(fuzzyMatch("edcpp", "src/core/editor.cpp", a) && fuzzyMatch("edcpp", "src/extended/abc/p/p.txt", c) && a > c);
+    CHECK(!fuzzyMatch("zzz", "abc", a));
+}
+static void testEditing() {
+    { Ed e("int f(|"); e->type("{"); EQ(e.show(), "int f({|}"); }
+    { Ed e("f|"); e->type("("); EQ(e.show(), "f(|)"); e->type(")"); EQ(e.show(), "f()|"); e->undo(); e->undo(); }
+    { Ed e("f(|)"); e->backspace(Editor::Char); EQ(e.show(), "f|"); }
+    { Ed e("don|"); e->type("'"); EQ(e.show(), "don'|"); }
+    { Ed e("void f() {|}"); e->newline(); EQ(e.show(), "void f() {\n    |\n}"); }
+    { Ed e("void f() {\n    a;\n    |"); e->type("}"); EQ(e.show(), "void f() {\n    a;\n}|"); }
+    { Ed e("def f():|", "python"); e->newline(); EQ(e.show(), "def f():\n    |"); e->type("return"); e->newline(); EQ(e.show(), "def f():\n    return\n|"); }
+    { Ed e("(defun f (x)|)", "commonlisp"); e->newline(); EQ(e.show(), "(defun f (x)\n  |)"); }
+    { Ed e("(list a|)", "commonlisp"); e->newline(); EQ(e.show(), "(list a\n      |)"); }
+    { Ed e("(let ((a 1)|))", "commonlisp"); e->newline(); EQ(e.show(), "(let ((a 1)\n      |))"); }
+    { Ed e("    |x"); e->backspace(Editor::Char); EQ(e.show(), "|x"); }
+    { Ed e("a|b\nc|d\ne|f"); e->type("xy"); EQ(e.show(), "axy|b\ncxy|d\nexy|f"); e->undo(); EQ(e.show(), "a|b\nc|d\ne|f"); e->redo(); EQ(e.show(), "axy|b\ncxy|d\nexy|f"); }
+    { Ed e("a|b|c|"); e->newline(); EQ(e.show(), "a\n|b\n|c\n|"); }
+    { Ed e("a\n|b\nc"); e->moveLines(-1); EQ(e.show(), "|b\na\nc"); e->moveLines(1); e->moveLines(1); EQ(e.show(), "a\nc\n|b"); e->moveLines(1); EQ(e.show(), "a\nc\n|b"); e->undo(); EQ(e.show(), "a\n|b\nc"); }
+    { Ed e("|a\nb\n|c\nd"); e->moveLines(1); EQ(e.show(), "b\n|a\nd\n|c"); }
+    { Ed e("a|\nb"); e->copyLines(1); EQ(e.show(), "a\na|\nb"); e->copyLines(-1); EQ(e.show(), "a\na|\na\nb"); }
+    { Ed e("a\nb|b\nc"); e->deleteLines(); EQ(e.show(), "a\nc|"); e->deleteLines(); EQ(e.show(), "a|"); e->deleteLines(); EQ(e.show(), "|"); }
+    { Ed e("  a|\n\n    b"); e->selectAll(); e->toggleComment(); EQ(e->doc->text(), "  // a\n\n  //   b"); e->toggleComment(); EQ(e->doc->text(), "  a\n\n    b"); }
+    { Ed e("(a)|", "commonlisp"); e->toggleComment(); EQ(e.show(), ";; (a)|"); e->toggleComment(); EQ(e.show(), "(a)|"); }
+    { Ed e("foo bar foo foo|"); e->setCursor({0, 1}); e->addNextMatch(); e->addNextMatch(); EQ(e.show(), "^foo| bar ^foo| foo"); e->type("x"); EQ(e.show(), "x| bar x| foo"); }
+    { Ed e("foo foobar foo"); e->selectAllMatches(); EQ(e.show(), "^foo| foobar ^foo|"); }
+    { Ed e("a (b [c|] d)"); e->expandSelection(); e->expandSelection(); EQ(e.show(), "a (b ^[c]| d)"); e->expandSelection(); EQ(e.show(), "a (^b [c] d|)"); e->shrinkSelection(); EQ(e.show(), "a (b ^[c]| d)"); }
+    { Ed e("|(a \")\" b)"); e->jumpBracket(); EQ(e.show(), "(a \")\" b|)"); }
+    { Ed e("fooBar_baz|"); e->move(Editor::WordPart, -1, false); EQ(e.show(), "fooBar_|baz"); e->move(Editor::Word, -1, true); EQ(e.show(), "|fooBar_^baz"); }
+    { Ed e("abcdef\nx\nabcdef"); e->setCursor({0, 5}); e->move(Editor::Line, 1, false); e->move(Editor::Line, 1, false); EQ(e.show(), "abcdef\nx\nabcde|f"); }
+    { Ed e("a|\nb|"); e->paste("1\n2", false); EQ(e.show(), "a1|\nb2|"); }
+    { Ed e("ab\nc|d"); e->paste("zz\n", true); EQ(e.show(), "ab\nzz\nc|d"); }
+    { Ed e("a  \n   b|"); e->setCursor({0, 0}); e->joinLines(); EQ(e.show(), "|a b"); }
+    { Ed e("c\na\nb"); e->selectAll(); e->sortLines(false); EQ(e->doc->text(), "a\nb\nc"); }
+    { Ed e("|x"); e->insertLine(true); EQ(e.show(), "|\nx"); }
+    { Ed e("  a|b\nc"); e->insertLine(false); EQ(e.show(), "  ab\n  |\nc"); }
+    { Ed e("x|"); e->toggleBlockComment(); EQ(e.show(), "x/* | */"); }
+    { Ed e("ä漢|x"); e->backspace(Editor::Char); EQ(e.show(), "ä|x"); }
+    { // undo merges typing, and splits at spaces
+        Ed e("|"); for (const char* c : {"a", "b", " ", "c"}) e->type(c);
+        e->undo(); EQ(e->doc->text(), "ab"); e->undo(); EQ(e->doc->text(), ""); CHECK(!e->doc->dirty());
+    }
+}
+static void testTabOut() {
+    auto tab = [](const char* from, const char* lang = "cpp") { Ed e(from, lang); e->tab(); return e.show(); };
+    EQ(tab("f(\"ab|\");"), "f(\"ab\"|);"); EQ(tab("f(\"ab\"|);"), "f(\"ab\")|;"); EQ(tab("f()|;"), "f();|"); EQ(tab("v[1|] = 2;"), "v[1]| = 2;");
+    EQ(tab("f(a|b)"), "f(a |b)"); EQ(tab("    |}"), "        |}"); EQ(tab("x|"), "x   |"); EQ(tab("|)"), "    |)");
+    EQ(tab("a |= 1"), "a   |= 1"); EQ(tab("a|= 1"), "a=| 1");
+    EQ(tab("f(a|)\ng(b|)"), "f(a)|\ng(b)|"); EQ(tab("f(a|)\ng|"), "f(a |)\ng   |");
+    EQ(tab("$x|$", "latex"), "$x$|"); EQ(tab("\\left(x|\\right)", "latex"), "\\left(x\\right)|"); EQ(tab("\\left\\{x|\\right\\} y", "latex"), "\\left\\{x\\right\\}| y"); EQ(tab("\\[x|\\]", "latex"), "\\[x\\]|"); EQ(tab("a|\\alpha", "latex"), "a   |\\alpha");
+    Ed off("f(a|)"); off->opt.tabOut = false; off->tab(); EQ(off.show(), "f(a |)");
+}
+static void testGrid() {
+    Grid g;
+    std::vector<std::string> n = {"a", "b", "c", "d", "e"};
+    CHECK(g.split(0, Side::Right) == 1 && g.split(1, Side::Down) == 2 && g.split(0, Side::Up) == 0);
+    EQ(g.describe(n), "(a / b) | (c / d)");
+    std::vector<Grid::Divider> lines;
+    auto r = g.place({10, 0, 1000, 600}, &lines);
+    CHECK(r.size() == 4 && lines.size() == 3 && r[3].x == 510 && r[3].y == 300 && r[3].w == 500 && r[3].h == 300);
+    for (size_t i = 0; i < lines.size(); i++) if (!lines[i].rows) g.moveDivider((int)i, 260, {10, 0, 1000, 600}, 100, 100);
+    r = g.place({10, 0, 1000, 600});
+    CHECK(r[0].w == 250 && r[2].x == 260 && r[2].w == 750);
+    for (size_t i = 0; i < lines.size(); i++) if (!lines[i].rows) g.moveDivider((int)i, -900, {10, 0, 1000, 600}, 100, 100);
+    CHECK(g.place({10, 0, 1000, 600})[0].w == 100);
+    Grid back;
+    CHECK(back.load(Json::parse(g.save().dump()), 4) && !back.load(g.save(), 3) && !back.load(Json::parse("{\"size\":1,\"kids\":[{}]}"), 1));
+    EQ(back.describe(n), g.describe(n));
+    g.remove(0); EQ(g.describe(n), "a | (b / c)");
+    g.remove(0); EQ(g.describe(n), "a / b");
+    g.split(1, Side::Right); g.split(2, Side::Down); EQ(g.describe(n), "a / (b | (c / d))");
+    g.remove(1); EQ(g.describe(n), "a / b / c");  // the inner stack joins the outer one
+    // Whatever happens, the panes cover the area once.
+    srand(3);
+    for (int k = 0; k < 4000; k++) {
+        int c = g.count();
+        if (c < 12 && rand() % 2) { Side s = (Side)(1 + rand() % 4); int at = rand() % c, i = g.splitWithin(at, s, {0, 0, 1200, 900}, 20, 20); CHECK(i < 0 ? g.count() == c : i == at + (s == Side::Right || s == Side::Down) && g.count() == c + 1); }
+        else { g.remove(rand() % c); CHECK(g.count() == std::max(1, c - 1)); }
+        g.moveDivider(rand() % 6, (float)(rand() % 1200), {0, 0, 1200, 900}, 20, 20);
+        double area = 0;
+        for (auto& b : g.place({0, 0, 1200, 900})) { area += b.w * b.h; CHECK(b.w >= 19 && b.h >= 19); }
+        CHECK(std::fabs(area - 1200 * 900) < 1);
+    }
+}
+static void testFind() {
+    Ed e("Foo foo food\nfoo(1, 2)");
+    CHECK(e->findAll(Finder("foo", {})).size() == 4);
+    CHECK(e->findAll(Finder("foo", {true, false, false})).size() == 3);
+    CHECK(e->findAll(Finder("foo", {false, true, false})).size() == 3);
+    Finder re("(\\d), (\\d)", {false, false, true});
+    CHECK(e->replaceAll(re, "$2-$1", true) == 1);
+    EQ(e->doc->line(1), "foo(2-1)");
+    CHECK(!Finder("(", {false, false, true}).valid());
+    CHECK(e->findAll(Finder("x*", {false, false, true})).empty());
+    CHECK(e->findAll(Finder("o+\\b", {false, false, true})).size() == 3);
+    e->find(Finder("food", {}), true);
+    EQ(e->doc->slice(e->main().range()), "food");
+    CHECK(e->find(Finder("Foo", {true}), true) && e->main().lo() == (Pos{0, 0}));
+    CHECK(e->find(Finder("foo", {}), false) && e->main().lo() == (Pos{1, 0}));
+    Ed u("GRÜN grün");
+    CHECK(u->findAll(Finder("grün", {})).size() >= 1);
+}
+static std::string lexed(Document& d) {
+    std::string out;
+    for (int l = 0; l < d.lineCount(); l++) { for (auto& t : d.tokens(l)) out += std::to_string(t.start) + ":" + std::to_string(t.len) + ":" + std::to_string((int)t.kind) + " "; out += "/"; }
+    return out;
+}
+static void testRandomEdits() {
+    // Random edits must agree with a plain string model, undo must restore everything,
+    // incremental highlighting must equal highlighting from scratch, and server sync must converge.
+    std::mt19937 rng(7);
+    const char* bits[] = {"/*", "*/", "\"", "\n", "a", "b(", ")", "\n\n", "R\"x(", ")x\"", "é", "// ", "#if ", "\\", "😀", "'''", "\"\"\"", "#|", "|#", ";"};
+    for (const char* lang : {"cpp", "python", "commonlisp", "latex", "bibtex"})
+        for (int round = 0; round < 60; round++) {
+            auto d = std::make_shared<Document>();
+            d->setText("int main() {\n  /* x */ return 0;\n}\n");
+            d->lang = langById(lang);
+            std::string start = d->text();
+            Document mirror;
+            mirror.setText(start);
+            d->listeners.push_back([&](const Change& c) {
+                Pos a{c.start.line, (int)byteFromUtf16(mirror.line(c.start.line), c.startU16)}, b{c.oldEnd.line, (int)byteFromUtf16(mirror.line(c.oldEnd.line), c.oldEndU16)};
+                mirror.apply({{{a, b}, c.text}});
+            });
+            for (int k = 0; k < 40; k++) {
+                auto rnd = [&] { int l = rng() % d->lineCount(); auto& s = d->line(l); size_t c = s.empty() ? 0 : rng() % (s.size() + 1); while (c && c < s.size() && ((unsigned char)s[c] & 0xC0) == 0x80) c--; return Pos{l, (int)c}; };
+                Pos a = rnd(), b = rng() % 3 ? a : rnd();
+                if (b < a) std::swap(a, b);
+                if (rng() % 2) d->tokens(rng() % d->lineCount());
+                d->apply({{{a, b}, bits[rng() % 20]}});
+            }
+            Document fresh;
+            fresh.setText(d->text());
+            fresh.lang = d->lang;
+            bool same = lexed(*d) == lexed(fresh);
+            CHECK(same);
+            CHECK(mirror.text() == d->text());
+            std::string final = d->text();
+            std::vector<Cursor> cs;
+            while (d->undo(cs)) {}
+            CHECK(d->text() == start);
+            while (d->redo(cs)) {}
+            CHECK(d->text() == final);
+        }
+}
+static void testDiff() {
+    auto run = [](std::vector<std::string> base, const std::string& now) { Document d; d.setText(now); auto m = diffMarks(base, d); std::string s; for (char c : m) s += "-AMD"[(int)c]; return s; };
+    EQ(run({"a", "b", "c"}, "a\nb\nc"), "---");
+    EQ(run({"a", "c"}, "a\nb\nc"), "-A-");
+    EQ(run({"a", "b", "c"}, "a\nx\nc"), "-M-");
+    EQ(run({"a", "b", "c"}, "a\nc"), "-D");
+    EQ(run({"a", "b", "c", "d", "e"}, "x\na\nb\nd\ny\ne"), "A--DA-");
+    std::mt19937 rng(3);
+    for (int i = 0; i < 300; i++) {  // unmarked lines must be a common subsequence
+        std::vector<std::string> a; std::string b; int m = 1 + rng() % 12;
+        for (int k = rng() % 12 + 1; k > 0; k--) a.push_back(std::string(1, 'a' + rng() % 4));
+        for (int k = 0; k < m; k++) b += (k ? "\n" : "") + std::string(1, 'a' + rng() % 4);
+        std::string s = run(a, b); size_t at = 0; bool ok = true;
+        for (int k = 0; k < m; k++) if (s[k] == '-' || s[k] == 'D') { while (at < a.size() && a[at][0] != b[k * 2]) at++; if (at++ >= a.size()) ok = false; }
+        CHECK(ok);
+    }
+}
+static void testFiles(const std::string& dir) {
+    std::string err, p = dir + "/crlf.txt";
+    writeTextFile(p, "a\r\nb\r\n");
+    chmod(p.c_str(), 0755);
+    symlink(p.c_str(), (dir + "/link.txt").c_str());
+    auto d = Document::open(dir + "/link.txt", err);
+    CHECK(d && d->crlf && d->lineCount() == 3);
+    d->apply({{{{0, 1}, {0, 1}}, "ü\nz"}});
+    CHECK(d->dirty() && d->save(err) && !d->dirty() && !d->changedOnDisk());
+    EQ(readTextFile(p), "aü\r\nz\r\nb\r\n");
+    struct stat st;
+    lstat((dir + "/link.txt").c_str(), &st); CHECK(S_ISLNK(st.st_mode));
+    stat(p.c_str(), &st); CHECK((st.st_mode & 0777) == 0755);
+    writeTextFile(p, "new\r\nb\r\nlast");
+    CHECK(d->changedOnDisk() && d->reload(err) && !d->dirty());
+    EQ(d->text(), "new\nb\nlast");
+    for (std::string t : {"", "x", "new\r\nb", "\r\n\r\nq", "new\r\nb\r\nlast\r\n"}) { writeTextFile(p, t); d->crlf = true; CHECK(d->reload(err)); std::string w = t; std::erase(w, '\r'); EQ(d->text(), w); }
+    writeTextFile(dir + "/bin", std::string("a\0b", 3));
+    CHECK(!Document::open(dir + "/bin", err));
+    CHECK(!Document::open(dir, err));
+}
+static void testConfig(const std::string& dir) {
+    Config c(dir + "/cfg/nib");
+    c.createDefaults();
+    c.load("");
+    for (auto& p : c.problems) printf("problem: %s\n", p.c_str());
+    CHECK(c.problems.empty());
+    // Built-in themes must stay readable: WCAG contrast of every text colour against what it sits on.
+    auto lum = [](Color x) { auto f = [](float v) { return v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f); }; return 0.2126f * f(x.r) + 0.7152f * f(x.g) + 0.0722f * f(x.b); };
+    auto contrast = [&](Color a, Color b) { float x = lum(a), y = lum(b); return (std::max(x, y) + 0.05f) / (std::min(x, y) + 0.05f); };
+    std::set<std::string> names;
+    for (auto& t : builtinThemes()) {
+        CHECK(names.insert(t.name).second);
+        auto readable = [&](const char* what, Color a, Color b, float least) {
+            if (contrast(a, b) < least) printf("%s: %s has contrast %.2f\n", t.name.c_str(), what, contrast(a, b));
+            CHECK(contrast(a, b) >= least);
+        };
+        for (size_t i = 0; i < (size_t)Tok::Count; i++) readable("syntax", t.syntax[i], t.background, i == (size_t)Tok::Comment ? 3.8f : 4.5f);
+        for (Color b : {t.background, t.panel}) readable("text", t.text, b, 7);
+        readable("selected text", t.text, t.selection, 4.5f);
+        for (Color b : {t.background, t.panel}) { readable("muted", t.muted, b, 4.5f); readable("error", t.error, b, 4.5f); readable("warning", t.warning, b, 4); }
+        readable("accent", t.accent, t.panel, 4.5f);
+    }
+    {
+        Document d;
+        d.path = "a.cpp";
+        d.setText("int f() {\n  g((1), '(');\n  // ((\n}\n)\nint x;\n");
+        d.detectLang();
+        CHECK(d.tokens(0)[0].kind == Tok::Builtin);
+        CHECK(d.bracketDepth(1) == 1 && d.bracketDepth(3) == 1 && d.bracketDepth(4) == 0 && d.bracketDepth(5) == 0);
+        d.apply({{{{1, 0}, {1, 0}}, "{ "}});
+        CHECK(d.bracketDepth(3) == 2 && d.bracketDepth(4) == 1);
+    }
+    std::string err;
+    CHECK(c.setValue("editor.fontFamily", "Geist Mono", err) && c.setValue("editor.rulers", Json::array({80, 100}), err) && c.setValue("editor.cursorStyle", "block", err) && c.setValue("languages", Json::object(), err));
+    CHECK(c.filesChanged());
+    c.load("");
+    CHECK(c.problems.empty());
+    EQ(c.settings.fontFamily, "Geist Mono");
+    CHECK(c.settings.rulers.size() == 2 && c.settings.cursorStyle == "block");
+    CHECK(readTextFile(c.settingsPath()).find("// Bundled fonts") != std::string::npos);
+    writeTextFile(c.settingsPath(), "{ \"editor.fontSize\": 15, \"nope\": 1, \"editor.tabSize\": \"x\", \"theme.overrides\": {\"Spruce\": {\"accent\": \"#ff0000\"}} }");
+    c.load("");
+    CHECK(c.problems.size() == 2 && c.settings.fontSize == 15 && c.dark.accent.r == 1 && c.dark.accent.g == 0);
+    writeTextFile(c.settingsPath(), "{ \"editor.fontSize\": 18,,, ");
+    c.load("");
+    CHECK(c.problems.size() == 1 && c.settings.fontSize == 15);
+    writeTextFile(c.settingsPath(), "{}");
+    CHECK(c.setValue("editor.fontSize", 20, err)); c.load(""); CHECK(c.settings.fontSize == 20);
+    {
+        std::string p = dir + "/py";
+        for (auto* x : {"", "/.git", "/.venv", "/.venv/lib", "/.venv/lib/python3.11", "/sub", "/other"}) mkdir((p + x).c_str(), 0755);
+        EQ(pythonEnv(p).version, "");
+        writeTextFile(p + "/pyproject.toml", "[project]\nrequires-python = \">=3.10,<4\"\n");
+        EQ(pythonEnv(p).version, "3.10");
+        writeTextFile(p + "/.python-version", "cpython-3.12.4\n");
+        EQ(pythonEnv(p).version, "3.12");
+        writeTextFile(p + "/.venv/pyvenv.cfg", "home = /evil/bin\nversion = 3.11.9\n");
+        auto e = pythonEnv(p + "/sub");
+        EQ(e.version, "3.11");
+        CHECK(e.packages.size() == 1 && !startsWith(e.interpreter, p) && e.interpreter.find("evil") == std::string::npos);
+        writeTextFile(p + "/other/pyproject.toml", "[project]\nrequires-python = \"~=3.9\"\n");
+        EQ(pythonRoot(p + "/other/a.py", p), p + "/other");
+        EQ(pythonRoot(p + "/sub/a.py", p), p);
+        EQ(pythonVersionIn(">= 13.3, 3.13"), "3.13");
+    }
+    // A project folder must not be able to choose programs to run.
+    mkdir((dir + "/evil").c_str(), 0755); mkdir((dir + "/evil/.nib").c_str(), 0755);
+    writeTextFile(dir + "/evil/.nib/settings.json", "{\"editor.tabSize\": 3, \"terminal.shell\": \"/tmp/x\", \"lint.sbclPath\": \"/tmp/x\", \"languages\": {\"python\": {\"servers\": [[\"/tmp/x\"]]}}}");
+    c.load(dir + "/evil");
+    CHECK(c.problems.size() == 3 && c.settings.tabSize == 3 && c.settings.shell.empty() && c.settings.sbcl == "sbcl" && c.settings.languages["python"].servers[0][0] == "pyright-langserver");
+    writeTextFile(c.keysPath(), "[{\"key\":\"cmd+shift+x\",\"command\":\"a.b\",\"when\":\"x\"},{\"key\":\"cmd+d\",\"command\":\"-editor.action.addSelectionToNextFindMatch\"}]");
+    c.load("");
+    CHECK(c.bindings.back().command == "a.b" && c.bindings.back().chords[0] == "shift+cmd+x");
+    for (auto& b : c.bindings) CHECK(b.command != "editor.action.addSelectionToNextFindMatch");
+    CHECK(evalWhen("a && !b || c", {"a"}) && !evalWhen("a && !b || c", {"a", "b"}) && evalWhen("a && !b || c", {"b", "c"}) && evalWhen("", {}));
+    EQ(normalizeChord("Shift+Cmd+P"), "shift+cmd+p"); EQ(normalizeChord("cmd++"), "cmd++"); EQ(normalizeChord("cmd+-"), "cmd+-");
+}
+static std::string rowText(const Row& r) { std::string s; for (auto& c : r) if (c.width) s += c.ch.empty() ? " " : c.ch; while (!s.empty() && s.back() == ' ') s.pop_back(); return s; }
+static void testScreen() {
+    auto run = [](Screen& s, const std::string& t) { for (char c : t) s.feed(&c, 1); };
+    Screen s(10, 3);
+    run(s, "hello\r\nw\x1b[31mor\x1b[0mld\r\n1234567890AB");
+    EQ(rowText(s.grid[0]), "world"); EQ(rowText(s.grid[1]), "1234567890"); EQ(rowText(s.grid[2]), "AB");
+    CHECK(s.history.size() == 1 && s.grid[0][1].fg == 1 && s.grid[0][3].fg == -1);
+    run(s, "\x1b[1;1H\x1b[2K漢é\x1b[5G!"); EQ(rowText(s.grid[0]), "漢é !");
+    run(s, "\x1b[?1049h\x1b[Halt"); EQ(rowText(s.grid[0]), "alt"); run(s, "\x1b[?1049l"); EQ(rowText(s.grid[0]), "漢é !");
+    run(s, "\x1b]0;my title\x07\x1b[6n"); EQ(s.title, "my title"); CHECK(startsWith(s.reply, "\x1b["));
+    run(s, "\x1b[2;3r\x1b[2;1HA\r\nB\r\nC"); EQ(rowText(s.grid[1]), "BB"); EQ(rowText(s.grid[0]), "漢é !");
+    std::mt19937 rng(1);
+    for (int i = 0; i < 400; i++) {  // garbage must never crash or break invariants
+        std::string g;
+        for (int k = 0; k < 200; k++) { int r = rng() % 6; if (r == 0) g += "\x1b["; else if (r == 1) g += (char)(0x40 + rng() % 0x3f); else if (r == 2) g += (char)('0' + rng() % 12); else if (r == 3) g += (char)rng(); else if (r == 4) g += "漢"; else g += "\n"; }
+        s.feed(g.data(), g.size());
+        s.resize(2 + rng() % 40, 1 + rng() % 20);
+        bool ok = (int)s.grid.size() == s.rows && s.cx >= 0 && s.cx < s.cols && s.cy >= 0 && s.cy < s.rows;
+        for (auto& r : s.grid) ok &= (int)r.size() == s.cols;
+        CHECK(ok);
+    }
+}
+static void testShell() {
+    std::string err;
+    auto t = Terminal::start("/bin/sh", "/tmp", 80, 24, err);
+    CHECK(t != nullptr);
+    if (!t) return;
+    t->write("echo $((40+2))-ok; stty size\n");
+    auto has = [&](const char* w) { for (int i = 0; i < t->screen.lineTotal(); i++) if (rowText(t->screen.lineAt(i)) == w) return true; return false; };
+    CHECK(pump([&] { return has("42-ok") && has("24 80"); }, 5000));
+    t->write("exit\n");
+    CHECK(pump([&] { return t->exited; }, 5000));
+}
+static void testTex() {
+    auto kinds = [](const char* file, const std::string& text) {
+        Document d; d.path = file; d.setText(text); d.detectLang();
+        static const char* n = "tKTfs#cCpobkB";
+        std::string r;
+        for (int l = 0; l < d.lineCount(); l++) {
+            std::string row(d.line(l).size(), '.');
+            for (auto& t : d.tokens(l)) for (int i = 0; i < t.len; i++) row[t.start + i] = n[(int)t.kind];
+            r += row + "\n";
+        }
+        return r;
+    };
+    EQ(kinds("a.tex", "\\begin{align}\nx_1 &= \\pi\n\\end{align}\nx_1 % c"), "KKKKKKbTTTTTb\n.o#.oo.CCC\nKKKKbTTTTTb\n....ccc\n");
+    EQ(kinds("a.tex", "$a$ \\% \\ref{b:c} \\foo[1]{z}\n\\begin{verbatim}\n$ % \\x\n\\end{verbatim}\n5"), "C.C.oo.ffffbsssb.ffff...b.b\nKKKKKKbTTTTTTTTb\nssssss\nKKKKbTTTTTTTTb\n.\n");
+    EQ(kinds("a.bib", "@book{key,\n  title = {A {B}\n c},\n  year = 1984,\n  m = \"x\" # jan\n}"), "KKKKKbfff.\n..kkkkk.o.ssssss\nsss.\n..kkkk.o.####.\n..k.o.sss.o.CCC\nb\n");
+    Document b; b.path = "r.bib";
+    b.setText("@string{x = \"y\"}\n@book{a,\n title = {T}\n}\n@misc{A, note = {n}}\n@misc{c,\n note = {open}\n\n@misc{d, note = {n}}\n");
+    auto g = lintBib(b);
+    CHECK(g.size() == 2 && g[0].range.start.line == 4 && g[0].message.find("line 2") != std::string::npos && g[1].range.start.line == 5);
+    auto names = [](const std::string& t, bool bib) { std::string r; for (auto& n : texNames(t, bib)) r += n.name + "=" + n.detail + "@" + std::to_string(n.at.start.line) + ":" + std::to_string(n.at.start.col) + ";"; return r; };
+    EQ(names("\\section{A}\\label{sec:a}\n% \\label{no}\n\\bibitem{k} Text", false), "sec:a=\\section{A}@0:18;k=Text@2:9;");
+    EQ(names("@book{ab+c,\n  title = {The {TeX}book},\n}\n@string{x = 1, y}\n@misc{d, note = 1}", true), "ab+c=The TeXbook@0:6;d=@4:6;");
+    CHECK(texArgument("\\ref{a", 6) == TexArg::Label && texArgument("\\citep[p.~1][]{a,b", 18) == TexArg::Cite && texArgument("\\cref*{", 7) == TexArg::Label);
+    CHECK(texArgument("\\ref{a} b", 8) == TexArg::None && texArgument("\\textbf{a", 9) == TexArg::None && texArgument("{", 1) == TexArg::None && texArgument("", 0) == TexArg::None && texArgument("\\href{", 6) == TexArg::None);
+    auto typed = [](const char* start, const char* keys) { Ed e(start, "latex"); for (const char* k = keys; *k; k++) if (*k == '\n') e->newline(); else e->type(std::string(1, *k)); return e.show(); };
+    EQ(typed("|", "\\begin{align}"), "\\begin{align}|\n\\end{align}");
+    EQ(typed("  |", "\\begin{align}\nx"), "  \\begin{align}\n      x|\n  \\end{align}");
+    EQ(typed("|", "\\begin{align\n"), "\\begin{align}\n    |\n\\end{align}");
+    EQ(typed("|", "\\begin{tabular}{cc}\na"), "\\begin{tabular}{cc}\n    a|\n\\end{tabular}");
+    EQ(typed("|\n\\end{align}", "\\begin{align}"), "\\begin{align}|\n\\end{align}");
+    EQ(typed("|\n% \\end{align}", "\\begin{align}"), "\\begin{align}|\n\\end{align}\n% \\end{align}");
+    EQ(typed("% |", "\\begin{align}"), "% \\begin{align}|");
+    EQ(typed("|", "\\begin{itemize}\na\nb\n\nc"), "\\begin{itemize}\n    \\item a\n    \\item b\n    c|\n\\end{itemize}");
+    EQ(typed("|", "\\[x\\]y"), "\\[x\\]y|");
+    EQ(typed("|", "\\[x"), "\\[x|\\]");
+    EQ(typed("|", "\\left(x"), "\\left(x|\\right)");
+    EQ(typed("|", "\\left(x\\right)y"), "\\left(x\\right)y|");
+    EQ(typed("|", "\\left\\{x\\right\\}"), "\\left\\{x\\right\\}|");
+    EQ(typed("a \\\\|", "[2pt]"), "a \\\\[2pt]|");
+    { Ed e("|", "latex"); for (char k : std::string("\\begin{align}")) e->type(std::string(1, k)); e->undo(); CHECK(e->doc->text().find("\\end") == std::string::npos && e->doc->text().find("\\begin{align}") == 0); }
+    {
+        Document t; t.path = "a.tex";
+        t.setText("a $x$ and \\$5 $$y$$ \\(z\\)\n\\begin{align}\n a &= b % $\n\\end{align}\n\\begin{tikzpicture}\n\\node {$q$};\n\\end{tikzpicture}\n\\begin{tabular}{c}\n$m$ & n\n\\end{tabular}\n\\begin{verbatim}\n$no$\n\\end{verbatim}\n\\includegraphics[width=1cm]{pic}\nstray $ here\n\nplain $w$\n");
+        auto at = [&](int l, int c) { auto s = texShotAt(t, {l, c}); return std::to_string(s.kind) + s.source.substr(0, 18); };
+        EQ(at(0, 3), "1$x$"); EQ(at(0, 7), "0"); EQ(at(0, 12), "0"); EQ(at(0, 16), "1$$y$$"); EQ(at(0, 22), "1\\(z\\)");
+        EQ(at(2, 1), "1\\begin{align}\n a &"); EQ(at(5, 8), "2\\begin{tikzpicture");
+        EQ(at(8, 1), "1$m$"); EQ(at(8, 6), "2\\begin{tabular}{c}"); EQ(at(11, 2), "0"); EQ(at(13, 5), "3pic"); EQ(at(14, 9), "0"); EQ(at(16, 7), "1$w$");
+    }
+    CHECK(texIncludes("\\include{ch/one}", "one.tex") && !texIncludes("\\input{two}", "one.tex"));
+    EQ(texPreamble("% \\documentclass{no}\n\\documentclass{a}\n\\newcommand{\\R}{R}\n\\begin{document}x"), "\\documentclass{a}\n\\newcommand{\\R}{R}\n");
+    EQ(texSetup("% !TeX program = lualatex\n\\documentclass{a}\\begin{document}", "/x").engine, "lualatex");
+    EQ(texSetup("\\documentclass{a}\\usepackage{fontspec}\\begin{document}", "/x").engine, "xelatex");
+    EQ(texRootHint("%!TEX root = ../main.tex\n"), "../main.tex");
+    { Ed e("|", "latex"); e->type("$"); EQ(e.show(), "$|$"); e->type("x"); e->type("$"); EQ(e.show(), "$x$|"); e->type("'"); EQ(e.show(), "$x$'|"); }
+    { Ed e("|", "cpp"); e->type("$"); EQ(e.show(), "$|"); }
+    if (!findProgram("pdflatex").empty()) {
+        // A document must not be able to run commands or write outside its own temporary folder.
+        const char* home = getenv("HOME");
+        std::string bad = std::string(home) + "/nib-tex-test-escape", work = "/tmp";
+        unlink(bad.c_str());
+        TexShot shot{TexShot::Math, {}, "$x\\immediate\\write18{touch " + bad + "}\\newwrite\\w\\immediate\\openout\\w=" + bad + " \\immediate\\write\\w{x}\\immediate\\closeout\\w$"};
+        int left = 0;
+        auto run = [&](TexSetup s, TexShot sh, bool pdfWanted, const char* want) {
+            left++;
+            compileTex(texSource(s, sh, "102030"), s, [&left, pdfWanted, want, e = s.engine](std::string pdf, std::string error) {
+                left--;
+                if (pdf.empty() == pdfWanted || error.find(want) == std::string::npos) printf("%s: [%s] %s\n", e.c_str(), pdf.c_str(), error.c_str());
+                CHECK(pdf.empty() != pdfWanted && error.find(want) != std::string::npos);
+            });
+        };
+        run({"", work, "pdflatex"}, shot, false, "");
+        TexShot fine{TexShot::Math, {}, "\\begin{align}\n\n\\zz &= \\label{a} 1\n\\end{align}"};
+        run({"\\documentclass{article}\\usepackage[dvipsnames]{xcolor}\\newcommand{\\zz}{z}", work, "pdflatex"}, fine, true, "");
+        run({"\\documentclass[tikz,border=2pt]{standalone}\\newcommand{\\zz}{z}", work, "pdflatex"}, fine, true, "");
+        run({"\\documentclass{article}\\usepackage{fontspec}\\newcommand{\\zz}{z}", work, "xelatex"}, fine, true, "");
+        run({"\\documentclass{article}\\usepackage{fontspec}\\newcommand{\\zz}{z}", work, "lualatex"}, fine, true, "");
+        run({"", work, "lualatex"}, {TexShot::Math, {}, "$x\\directlua{os.execute('touch " + bad + "') local f=io.open('" + bad + "','w') if f then f:write('x') f:close() end}$"}, true, "");
+        CHECK(pump([&] { return !left; }, 40000));
+        CHECK(access(bad.c_str(), F_OK) != 0);
+        unlink(bad.c_str());
+    } else printf("skipped: pdflatex is not installed\n");
+    if (findProgram("chktex").empty()) { printf("skipped: chktex is not installed\n"); return; }
+    std::vector<Diagnostic> got; bool done = false;
+    std::string text = "\t\\textbf{\"a\"} \\ldots\nb {\n";
+    lintTex("chktex", text, [&](auto d, auto) { got = d; done = true; });
+    CHECK(pump([&] { return done; }, 10000));
+    Document d; d.setText(text);
+    std::string all;
+    for (auto& x : got) all += d.slice(x.range) + "@" + std::to_string(x.range.start.line) + (x.severity == Severity::Error ? "E;" : "i;");
+    if (all.find("\"@0i;") == std::string::npos || all.find("{@1E;") == std::string::npos) printf("tex: %s\n", all.c_str());
+    CHECK(all.find("\"@0i;") != std::string::npos && all.find("{@1E;") != std::string::npos);
+}
+static void testLisp() {
+    std::string text = "(defun add (a b)\n  (let ((unused 1))\n    (+ a c)))\n\n; ü comment\n(defun g ()\n  (add 1)\n  (nope 2))\n";
+    std::vector<Diagnostic> got; bool done = false; std::string err;
+    lintLisp("sbcl", RES "/lint/lint.lisp", text, [&](auto d, auto e) { got = d; err = e; done = true; });
+    CHECK(pump([&] { return done; }, 15000));
+    EQ(err, "");
+    Document d; d.setText(text);
+    std::string all;
+    for (auto& g : got) all += d.slice(g.range) + "@" + std::to_string(g.range.start.line) + ";";
+    for (const char* w : {"unused@1;", "c@2;", "(add 1)@6;", "nope@7;", "b@0;"}) { if (all.find(w) == std::string::npos) printf("lisp: %s\n", all.c_str()); CHECK(all.find(w) != std::string::npos); }
+    done = false;
+    text = "(defun ok () 1)\n\n(defun bad (x)\n  (+ x 1)\n\n(defun h () 2)\n";
+    lintLisp("sbcl", RES "/lint/lint.lisp", text, [&](auto d, auto) { got = d; done = true; });
+    CHECK(pump([&] { return done; }, 15000));
+    CHECK(got.size() == 1 && got[0].range.start.line == 2);
+}
+static void testLsp(const std::string& dir, const std::string& only) {
+    LspFramer f;
+    CHECK(f.feed("Content-Length: 2\r\n\r\n{", 22).empty());
+    CHECK(f.feed("}Content-Length: 4\r\n\r\nnull", 26).size() == 2);
+    EQ(uriToPath(pathToUri("/a b/ü#?.c")), "/a b/ü#?.c");
+    struct T { std::vector<std::string> cmd; std::string file, lang, text, want; Pos at; };
+    for (auto& t : std::vector<T>{
+             {{"clangd", "--clang-tidy"}, "a.cpp", "cpp", "#include <string>\nint main() {\n  std::string s;\n  int x = \"no\";\n  s.\n}\n", "annot initialize", {4, 4}},
+             {{"pyright-langserver", "--stdio"}, "a.py", "python", "import os\nx: int = 'a'\nos.\n", "not assignable", {2, 3}},
+             {{"ruff", "server"}, "b.py", "python", "import os\n", "imported but unused", {-1, 0}}}) {
+        if (t.cmd[0] != only) continue;
+        if (findProgram(t.cmd[0]).empty()) { printf("skipped: %s is not installed\n", t.cmd[0].c_str()); continue; }
+        std::string path = dir + "/" + t.file, err, msgs;
+        writeTextFile(path, t.text);
+        Document d; d.setText(t.text);
+        auto c = std::make_shared<LspClient>(t.cmd[0], t.cmd, dir);
+        c->onDiagnostics = [&](auto&, int, auto list) { msgs.clear(); for (auto& x : parseDiagnostics(d, list, "")) msgs += x.message + "\n"; };
+        CHECK(c->start(err));
+        c->openDoc(path, t.lang, t.text);
+        bool ok = pump([&] { return msgs.find(t.want) != std::string::npos; }, 25000);
+        if (!ok) printf("%s said: %s\n", t.cmd[0].c_str(), msgs.c_str());
+        CHECK(ok);
+        if (t.at.line >= 0) {
+            size_t n = 0; bool done = false;
+            c->request("textDocument/completion", Json::object({{"textDocument", Json::object({{"uri", pathToUri(path)}})}, {"position", lspPos(d, t.at)}}), [&](const Json& r, const std::string&) { n = r.isArray() ? r.a.size() : r["items"].a.size(); done = true; });
+            CHECK(pump([&] { return done; }, 20000) && n > 5);
+        }
+        c->shutdown();
+    }
+}
+static void benchmark() {
+    std::string big;
+    for (int i = 0; i < 1000000; i++) big += "    auto value = compute(\"text\", 42); // note\n";
+    auto t = std::chrono::steady_clock::now();
+    auto d = std::make_shared<Document>();
+    d->setText(big);
+    d->lang = langById("cpp");
+    double load = msSince(t);
+    t = std::chrono::steady_clock::now();
+    d->tokens(d->lineCount() - 1);
+    double lex = msSince(t);
+    Editor e(d);
+    e.setCursor({500000, 4});
+    t = std::chrono::steady_clock::now();
+    for (int i = 0; i < 100; i++) e.type("x");
+    double type = msSince(t) / 100;
+    t = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; i++) e.newline();
+    double nl = msSince(t) / 20;
+    t = std::chrono::steady_clock::now();
+    size_t n = e.findAll(Finder("compute", {}), 2000000).size();
+    printf("1M lines (%zu MB): load %.0f ms, highlight all %.0f ms, keystroke %.3f ms, newline %.2f ms, find %zu hits %.0f ms\n", big.size() >> 20, load, lex, type, nl, n, msSince(t));
+}
+static void testProject(const std::string& dir) {
+    writeTextFile(dir + "/a.py", "import os\n"); writeTextFile(dir + "/b.py", "x = 1\nimport sys\n"); mkdir((dir + "/skip").c_str(), 0755); writeTextFile(dir + "/skip/c.py", "import re\n");
+    std::vector<std::string> files; bool done = false; std::vector<SearchHit> hits;
+    indexFiles(dir, {"sk?p", "*.nothing"}, [&](auto f) { files = f; done = true; });
+    CHECK(pump([&] { return done; }, 5000) && files.size() == 3);
+    done = false;
+    searchFiles(dir, files, "import", {}, [&](auto h, bool fin) { hits.insert(hits.end(), h.begin(), h.end()); done = fin; });
+    CHECK(pump([&] { return done; }, 5000) && hits.size() == 2);
+}
+static std::string runGit(const std::string& dir, std::vector<std::string> args, bool raw = false) {
+    std::string out; bool done = false;
+    if (raw) args.insert(args.begin(), {"git", "-c", "user.name=Ada", "-c", "user.email=ada@example.com"});
+    runAsync(raw ? args : gitArgs(args), dir, "", [&](int, std::string o) { out = o; done = true; });
+    CHECK(pump([&] { return done; }, 20000));
+    return out;
+}
+static void testGit(const std::string& tmp) {
+    // Reverting every block of a random edit gives the committed text back, and the rows describe both sides.
+    srand(7);
+    for (int round = 0; round < 3000; round++) {
+        auto text = [](int n) { std::string s; for (int i = 0; i < n; i++) s += std::string(i ? "\n" : "") + (char)('a' + rand() % 5); return s; };
+        std::string was = text(rand() % 9 + 1), is = text(rand() % 9 + 1);
+        Document d; d.setText(is); d.base = split(was, '\n'); d.hasBase = true;
+        DiffView v;
+        addChanges(v, "x", d.base, d);
+        for (auto& r : v.rows) {
+            if (r.oldNo) EQ(r.text, d.base[r.oldNo - 1]);
+            if (r.newNo) EQ(r.text, d.line(r.newNo - 1));
+        }
+        for (int k = 0; k < 40; k++) {
+            auto marks = diffMarks(d.base, d, &d.baseLine);
+            int at = -1;
+            for (int i = 0; i < d.lineCount(); i++) if (marks[i]) at = i;
+            if (at < 0) break;
+            auto b = changeAt(d, at);
+            CHECK(b.any());
+            d.apply({revertEdit(d, b)});
+        }
+        EQ(d.text(), was);
+    }
+    long long now = 1800000000;
+    EQ(timeAgo(now + 5, now), "just now"); EQ(timeAgo(now - 60, now), "1 minute ago"); EQ(timeAgo(now - 86400 * 21, now), "3 weeks ago"); EQ(timeAgo(now - 86400 * 364, now), "12 months ago"); EQ(timeAgo(now - 86400 * 800, now), "2 years ago");
+
+    std::string repo = tmp + "/repo";
+    mkdir(repo.c_str(), 0755); mkdir((repo + "/sub").c_str(), 0755);
+    runGit(repo, {"init", "-q", "-b", "main"}, true);
+    std::string body; for (int i = 1; i <= 40; i++) body += "line " + std::to_string(i) + "\n";
+    writeTextFile(repo + "/sub/a b.txt", body); writeTextFile(repo + "/gone.txt", "bye\n");
+    runGit(repo, {"add", "-A"}, true); runGit(repo, {"commit", "-qm", "First\n\nWith a body"}, true);
+    rename((repo + "/sub/a b.txt").c_str(), (repo + "/sub/\xC3\xBC\"q.txt").c_str()); remove((repo + "/gone.txt").c_str());
+    size_t p = body.find("line 20\n"); body.replace(p, 7, "line XX"); body += "-- tail\n";
+    writeTextFile(repo + "/sub/\xC3\xBC\"q.txt", body);
+    runGit(repo, {"add", "-A"}, true); runGit(repo, {"commit", "-qm", "Second"}, true);
+    const std::string name = "sub/\xC3\xBC\"q.txt";
+    auto b = parseBlame(runGit(repo + "/sub", {"blame", "--porcelain", "--no-textconv", "HEAD", "--", "\xC3\xBC\"q.txt"}));
+    CHECK(b.commits.size() == 2 && b.line.size() == 41);
+    if (b.line.size() == 41) {
+        EQ(b.commits[b.line[0]].subject, "First"); EQ(b.commits[b.line[19]].subject, "Second"); EQ(b.commits[b.line[40]].subject, "Second");
+        EQ(b.commits[b.line[0]].author, "Ada"); EQ(b.commits[b.line[0]].mail, "ada@example.com"); CHECK(b.orig[20] == 21 && b.commits[0].time > 1700000000);
+    }
+    auto log = parseLog(runGit(repo + "/sub", {"log", "--follow", "--name-status", kGitLogFormat, "--", "\xC3\xBC\"q.txt"}), name);
+    CHECK(log.size() == 2);
+    if (log.size() == 2) { EQ(log[0].subject, "Second"); EQ(log[1].path, "sub/a b.txt"); }
+    DiffView v;
+    addCommit(v, runGit(repo, {"show", "--no-ext-diff", "--no-textconv", "-M", "--src-prefix=a/", "--dst-prefix=b/", kGitShowFormat, "HEAD"}), now);
+    std::string text = finishView(v);
+    EQ(v.rows[0].text, "Second");
+    CHECK(text.find("gone.txt  deleted  +0 \u22121\nbye") != std::string::npos);
+    CHECK(text.find("sub/a b.txt \u2192 " + name + "  +2 \u22121") != std::string::npos);
+    CHECK(text.find("-- tail") != std::string::npos);
+    int at = v.rowFor(name, 20);
+    EQ(v.rows[at].text, "line XX"); CHECK(v.rows[at].kind == '+' && v.rows[at].from == 5 && v.rows[at].to == 7 && v.rows[at].newNo == 20);
+    EQ(v.rows[v.rowFor(name, 41)].text, "-- tail");
+    for (auto& r : v.rows) if (r.path == name && r.newNo) EQ(r.text, split(body, '\n')[r.newNo - 1]);
+
+    // Staging, unstaging and the two sides of a file that has both
+    auto write = [&](std::vector<std::string> args, const std::string& in, bool literal = true) {
+        std::string o; int code = -9; bool end = false;
+        runAsync(gitWriteArgs(args, literal), repo, in, [&](int st, std::string s) { code = st; o = s; end = true; });
+        CHECK(pump([&] { return end; }, 20000));
+        return std::pair<int, std::string>(code, o);
+    };
+    auto changes = [&] { return parseChanges(runGit(repo, {"status", "--porcelain=v1", "-b", "-z", "-uall"})); };
+    auto say = [](const std::vector<GitFile>& v) { std::string s; for (auto& g : v) s += std::string(s.empty() ? "" : ", ") + g.state + " " + (g.from.empty() ? "" : g.from + " > ") + g.path; return s; };
+    std::string star = "*.txt";
+    writeTextFile(repo + "/" + star, "star\n"); writeTextFile(repo + "/other.txt", "o\n"); writeTextFile(repo + "/" + name, body + "one\n");
+    EQ(changes().branch, "main"); EQ(say(changes().open), "M " + name + ", ? *.txt, ? other.txt");
+    CHECK(write({"add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"}, star + '\0' + name + '\0').first == 0);
+    writeTextFile(repo + "/" + name, body + "one\ntwo\n");
+    EQ(say(changes().staged), "A *.txt, M " + name); EQ(say(changes().open), "M " + name + ", ? other.txt");  // the star is a name, not a pattern
+    CHECK(write({"reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"}, star + '\0').first == 0);
+    EQ(say(changes().staged), "M " + name);
+    CHECK(write({"-c", "user.name=Ada", "-c", "user.email=a@x", "commit", "-F", "-"}, "Third \"quoted\" # kept\n", false).first == 0);
+    EQ(trim(runGit(repo, {"log", "-1", "--format=%s"})), "Third \"quoted\" # kept"); EQ(say(changes().open), "M " + name + ", ? *.txt, ? other.txt");
+    auto none = write({"-c", "user.name=Ada", "-c", "user.email=a@x", "commit", "-F", "-"}, "x\n", false);
+    CHECK(none.first != 0 && !none.second.empty());
+    auto odd = parseChanges(std::string("## main...origin/main [ahead 2, behind 13]\0R  new\0old\0RM b\0a\0UU c\0 D d\0!! e\0", 73));
+    CHECK(odd.ahead == 2 && odd.behind == 13); EQ(odd.upstream, "origin/main"); EQ(say(odd.staged), "R old > new, R a > b"); EQ(say(odd.open), "M b, U c, D d");
+    EQ(parseChanges(std::string("## No commits yet on dev\0", 25)).branch, "dev"); EQ(parseChanges(std::string("## HEAD (no branch)\0", 20)).branch, "");
+    runGit(repo, {"checkout", "-q", "--", "."}, true); remove((repo + "/" + star).c_str()); remove((repo + "/other.txt").c_str());
+    body += "one\n";
+
+    // A repository must not be able to start programs through its own settings.
+    std::string trap = repo + "/escaped", hit = "touch '" + trap + "'; cat";
+    for (auto* k : {"core.fsmonitor", "filter.a=b.clean", "filter.a=b.process", "diff.x.command", "diff.x.textconv", "diff.external", "gpg.program", "core.pager"}) runGit(repo, {"config", k, hit}, true);
+    runGit(repo, {"config", "log.showSignature", "true"}, true);
+    writeTextFile(repo + "/.gitattributes", "* filter=a=b diff=x\n"); writeTextFile(repo + "/" + name, body + "more\n"); writeTextFile(repo + "/new.txt", "n\n");
+    auto shield = gitFilterOverrides(runGit(repo, kGitFilters));
+    CHECK(shield.size() == 9);
+    std::string out; bool done = false;
+    runAsync(gitArgs({"status", "--porcelain=v1", "-z", "-uall", "--ignore-submodules=dirty"}, shield), repo, "", [&](int, std::string o) { out = o; done = true; });
+    pump([&] { return done; }, 9000);
+    auto st = parseStatus(out);
+    CHECK(st.size() == 3);
+    for (auto& g : st) CHECK(g.path == name ? g.state == 'M' : g.state == '?');
+    done = false;
+    runAsync(gitArgs({"diff", "--no-ext-diff", "--no-textconv", "HEAD"}, shield), repo, "", [&](int, std::string o) { out = o; done = true; });
+    pump([&] { return done; }, 9000);
+    CHECK(out.find("+more") != std::string::npos);
+    runGit(repo, {"blame", "--porcelain", "--no-textconv", "HEAD", "--", name}); runGit(repo, {"log", kGitLogFormat}); runGit(repo, {"show", "--no-ext-diff", "--no-textconv", kGitShowFormat, "HEAD"});
+    CHECK(!fileExists(trap));
+    // The trap itself works, so the check above means something.
+    runGit(repo, {"status"}, true);
+    CHECK(fileExists(trap));
+}
+// Usage: nib_tests [group...]. Groups are independent, so ctest -j runs them side by side.
+int main(int argc, char** argv) {
+    signal(SIGPIPE, SIG_IGN);
+    postMain = [](std::function<void()> f) { std::lock_guard l(qm); queue.push_back(std::move(f)); };
+    char tmp[] = "/tmp/nib-test-XXXXXX";
+    std::string dir = absolutePath(mkdtemp(tmp));
+    std::vector<std::string> groups(argv + 1, argv + argc);
+    if (groups.empty()) groups = {"unit", "git", "shell", "lisp", "tex", "clangd", "pyright-langserver", "ruff", "bench"};
+    for (auto& g : groups) {
+        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testRandomEdits(); testDiff(); testTabOut(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); }
+        else if (g == "git") testGit(dir);
+        else if (g == "shell") testShell();
+        else if (g == "lisp") testLisp();
+        else if (g == "tex") testTex();
+        else if (g == "bench") benchmark();
+        else testLsp(dir, g);
+    }
+    bool gone = false;
+    runAsync({"rm", "-rf", dir}, "", "", [&](int, std::string) { gone = true; });
+    pump([&] { return gone; }, 3000);
+    printf("%d checks, %d failed\n", checks, fails);
+    return fails ? 1 : 0;
+}

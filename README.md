@@ -1,0 +1,163 @@
+# Nib
+
+A small, fast code editor for macOS, written in C++20 with a thin Cocoa and Metal layer. The code fills the window. The file tree, search, problems, terminal and command palette float in only when you call them, on VS Code's shortcuts.
+
+![Dark theme](docs/dark.png)
+![Light theme](docs/light.png)
+
+## Build and run
+
+You need Xcode's command line tools and CMake.
+
+```bash
+cmake -S . -B build && cmake --build build -j8 && open build/Nib.app
+```
+
+To open files from a terminal, link the binary somewhere on your `PATH`; `nib folder`, `nib file.cpp:12:5` and several paths at once all work:
+
+```bash
+ln -s "$PWD/build/Nib.app/Contents/MacOS/Nib" /opt/homebrew/bin/nib
+```
+
+## Languages
+
+| Language | Errors and warnings | Completion, hover, go to definition, rename |
+| --- | --- | --- |
+| C, C++ | clangd | clangd |
+| Python | Pyright and Ruff | Pyright |
+| Common Lisp | SBCL's compiler | Words from open files; go to definition finds `def…` forms in open files |
+| LaTeX | chktex | digestif for commands, environments and packages; Nib finds labels and citation keys across the project. No rename |
+| BibTeX | Repeated keys and entries that never end | Words from open files |
+
+Install the tools with `brew install ruff pyright sbcl`. clangd comes with Xcode, chktex and digestif with a full MacTeX or TeX Live. JSON, JavaScript, TypeScript, Rust, Go, shell, Markdown and others get highlighting only, unless you add a language server under `languages`.
+
+- **C and C++**: clangd reads `compile_commands.json` or `compile_flags.txt` from your project. Without either, headers that contain C++ are treated as C++20.
+- **Lisp**: compiling a Lisp file runs its macros, so SBCL runs in a macOS sandbox with no network and no write access outside a temporary folder.
+- **Python**: Pyright and Ruff check against your project's version, shown in the pill at the bottom right. It comes from `.venv` or `venv`, then `.python-version`, then `requires-python` in `pyproject.toml`. A version set for Pyright or Ruff in the project's own configuration wins. Pyright needs that Python version installed; Nib tells you if it is missing. Packages in the virtual environment are picked up. Nothing from the project is run to find this out.
+- **LaTeX**: chktex marks unmatched braces and environments as errors and typesetting advice as information. Turn single warnings off in `~/.chktexrc`; one inside the project is ignored, because it could make chktex write files. To build a PDF, run `latexmk -pdf main.tex` in the terminal.
+- **Editor grid** ([picture](docs/grid.png)): drag a file from the tree, a tab, or a file from the Finder to an edge of a pane to split it there, or to the middle to open it in that pane. A tab moves; hold `⌥` to leave a copy. Drop on the tab strip to change the order, press Escape to cancel. Drag the line between panes to resize them, double-click it to make them equal. The layout comes back at the next start. Keys: `⌘\` splits right, `⌘K ⌘\` splits down, `⌘1` to `⌘8` and `⌘K` with `⌘` and an arrow choose a pane, `⌃⌘→` and `⌃⌘←` move the tab.
+- **Tab out**: Tab right before a closing bracket, a quote or `: ; , . = >` moves past it, in LaTeX also past `$`, `\)`, `\]` and `\right)`. In the indentation, at the end of a line and with a selection it stays a normal Tab. While suggestions are open, Tab accepts one.
+- **Git** ([hover](docs/git-hover.png), [changes](docs/git-changes.png)): rest the pointer anywhere on a line to see who last changed it, when, and the commit message, with buttons for the whole commit and the file's history. A faint note after the caret's line and the pointer's line says the same in short. On a line you have not committed, or on a click on its coloured bar, the card shows the text before your change and can revert it.
+- **Source control** ([picture](docs/source-control.png)): `⌃⇧G`, or the branch symbol above the file tree, shows what is staged and what is not. Click a file for its changes, `+` stages it, `−` takes it back, the arrow discards its changes after asking (new files go to the Trash). Write a message and press `⌘↩` to commit; with nothing staged, that commits everything. Push and Pull buttons appear when the branch and its remote differ, as far as the last fetch knows (`Git: Fetch` in the command palette looks again). Pull only fast-forwards. Keys in the list: arrows, Enter opens, Space stages, `⌘⌫` discards. Changed files are coloured in the tree, too.
+- **Git pages**: `⌘K ⌘D` compares the file with the last commit (it follows your typing), `⌘K ⌘H` lists the file's history across renames, `⌘K ⌘G` opens the commit of the line, `⌘K ⌘B` puts authors beside the text, `⌘K ⌘R` reverts the change at the caret. On a page of changes, `⌥F5` goes to the next change and Enter or a double-click opens the file there. Looking at a repository never runs programs named in its own git settings. Staging, discarding, committing, pushing and pulling work as in the terminal, hooks and filters included, so use them only in repositories you trust.
+- **LaTeX typing**: finishing `\begin{name}` adds the matching `\end{name}`, and so do an environment picked from the list and Enter inside the braces. `\[`, `\(`, `\{` and `\left(` get their closers. Enter in `itemize` and `enumerate` starts the next `\item`; on an empty item it ends the list. `editor.autoClosingBrackets` turns the added closers off.
+- **LaTeX previews** ([picture](docs/latex-preview.png)): hover over a formula, `tikzpicture`, `tikzcd`, `circuitikz`, `forest` or `tabular` to see it typeset, or over `\includegraphics` to see the picture. `⌘K ⌘I` does the same at the caret. The preamble comes from the document, its `% !TeX root`, or the file that includes it. Nib compiles with pdfLaTeX, or with XeLaTeX or LuaLaTeX if the preamble or `% !TeX program` asks for it, in a sandbox without network, shell commands or write access to your files.
+
+## Shortcuts
+
+The defaults are VS Code's. The ones used most:
+
+| Keys | Action | Keys | Action |
+| --- | --- | --- | --- |
+| `⌘P` | Go to file (`:12` line, `@` symbol, `>` command) | `⇧⌘P` | All commands |
+| `⌘B` / `⇧⌘E` | File tree | `⌃`` ` or `⌘J` | Terminal |
+| `⇧⌘F` | Search in files | `⇧⌘M` | Problems |
+| `⌘F` / `⌥⌘F` | Find / replace | `⌘\` | Split editor |
+| `⌘D` / `⇧⌘L` | Select next / all occurrences | `⌥`-click, `⌥⌘↑↓` | More cursors |
+| `⌥↑↓` / `⇧⌥↑↓` | Move / copy line | `⇧⌘K` | Delete line |
+| `F12` / `⇧F12` | Definition / references | `F2` | Rename symbol |
+| `F8` | Next problem | `⌃Space` | Suggest |
+| `⇧⌥F` | Format | `⌘K ⌘T` | Theme |
+| `⌥F5` | Next git change | `⌘K ⌘S` | Edit shortcuts |
+| `⌃`-wheel or pinch | Text size | `⌘+` `⌘-` `⌘0` | Larger, smaller, reset |
+
+Your own go in `~/.config/nib/keybindings.json`, in VS Code's format, with `when` clauses. A `-` before a command removes a default. On keyboards where a key needs `Shift` or `Option`, both ways work: `⌘/` is `⌘⇧7` on a German layout.
+
+Right-click in the file tree for new files and folders, rename, duplicate, move to Trash, copy path and Reveal in Finder.
+
+## Settings
+
+`⌘,` opens `~/.config/nib/settings.json`. Comments and trailing commas are fine, and changes apply when you save. A project can override most settings in `.nib/settings.json`. It cannot set `terminal.shell`, `lint.sbclPath`, `lint.chktexPath` or language `servers`, because a downloaded project could otherwise start programs on your Mac.
+
+| Setting | Default | Values |
+| --- | --- | --- |
+| `editor.fontFamily` | `"SF Mono"` | Bundled: `JetBrains Mono`, `Commit Mono`, `IBM Plex Mono`, `Geist Mono`; or any installed font |
+| `editor.fontSize` | `13` | 6 to 72; zooming updates it |
+| `editor.lineHeight` | `1.65` | 1 to 3, times the font size |
+| `editor.fontLigatures` | `true` | |
+| `editor.tabSize` | `4` | 1 to 16 |
+| `editor.insertSpaces` | `true` | |
+| `editor.detectIndentation` | `true` | Follow the file's own style |
+| `editor.formatOnSave` | `false` | |
+| `editor.centeredLayout` | `true` | Centre the code in wide windows |
+| `editor.centeredColumns` | `110` | 40 to 400 |
+| `editor.lineNumbers` | `"on"` | `"relative"`, `"off"` |
+| `editor.rulers` | `[]` | Columns, such as `[80, 120]` |
+| `editor.cursorStyle` | `"line"` | `"block"`, `"underline"` |
+| `editor.cursorBlinking` | `true` | |
+| `editor.renderWhitespace` | `true` | `false`, or `"selection"` for selected text only |
+| `editor.renderLineHighlight` | `true` | |
+| `editor.indentGuides` | `true` | |
+| `editor.smoothScrolling` | `true` | |
+| `editor.autoClosingBrackets` | `true` | |
+| `editor.tabOut` | `true` | Tab moves past closing brackets, quotes and punctuation |
+| `editor.autoIndent` | `true` | |
+| `editor.quickSuggestions` | `true` | Suggest while typing |
+| `editor.wordBasedSuggestions` | `true` | |
+| `ui.fontFamily`, `ui.fontSize` | `"System"`, `13` | Panels and tabs |
+| `terminal.fontFamily`, `terminal.fontSize` | editor font, `12` | |
+| `terminal.shell` | your login shell | |
+| `files.autoSave` | `"off"` | `"afterDelay"`, `"onFocusChange"` |
+| `files.autoSaveDelay` | `1000` | Milliseconds |
+| `files.trimTrailingWhitespace` | `false` | |
+| `files.insertFinalNewline` | `false` | |
+| `files.exclude` | `.git`, `node_modules`, `__pycache__`, `.venv`, `.cache`, `.DS_Store` | Names such as `"dist"` or `"*.o"`, hidden from the tree, search and `⌘P`. Files ignored by git stay out of search and `⌘P` anyway |
+| `theme.mode` | `"system"` | `"light"`, `"dark"` |
+| `theme.light`, `theme.dark` | `"Lichen"`, `"Spruce"` | Any theme name; the ones listed under Themes are built in |
+| `theme.overrides` | `{}` | Colours by theme name |
+| `lint.enabled`, `lint.delay` | `true`, `500` | Milliseconds |
+| `latex.hoverPreview` | `true` | Typeset formulas, drawings and tables on hover |
+| `lint.sbclPath`, `lint.chktexPath` | `"sbcl"`, `"chktex"` | |
+| `git.enabled` | `true` | Everything git, change marks beside the line numbers included |
+| `git.blameLine` | `true` | Who last changed the line, as a note after it |
+| `git.blameHover` | `true` | The same on hover, with the full message |
+| `languages` | | Per language `tabSize`, `insertSpaces`, `formatOnSave`, `servers` |
+
+## Themes
+
+`⌘K ⌘T` lists every theme and previews each one as you move through the list.
+
+| Theme | Kind | Look |
+| --- | --- | --- |
+| Spruce | dark, default | Deep green with apricot |
+| [Soot](docs/theme-soot.png) | dark | Neutral near-black with lime |
+| [Fjord](docs/theme-fjord.png) | dark | Deep blue with sky blue |
+| [Peat](docs/theme-peat.png) | dark | Warm brown with ochre and brick |
+| Lichen | light, default | Pale green-grey with rust |
+| [Dark 2026](docs/theme-dark-2026.png) | dark | VS Code's 2026 default, with coloured bracket pairs |
+| [Light 2026](docs/theme-light-2026.png) | light | Its light counterpart |
+
+### Your own
+
+Put a JSON file in `~/.config/nib/themes/`. Colours you leave out come from the built-in theme of the same `type`.
+
+```json
+{
+  "name": "Harbour",
+  "type": "dark",
+  "background": "#10161d",
+  "accent": "#7cc4ff",
+  "syntax": { "keyword": "#7cc4ff", "string": "#b5d99c" }
+}
+```
+
+- Interface: `background` `panel` `border` `text` `muted` `faint` `accent` `selection` `currentLine` `match` `shadow` `error` `warning` `info` `added` `modified` `deleted`, and optionally `cursor` (otherwise `accent`)
+- `brackets`: a list of colours, used in turn by nesting depth. Without it all brackets look alike
+- `syntax`: `plain` `keyword` `type` `function` `string` `number` `comment` `constant` `preprocessor` `operator` `bracket` `key` `builtin` (`int`, `char` and so on; otherwise `type`)
+- `terminal`: a list of 16 ANSI colours
+
+## Not there yet
+
+Word wrap, code folding, quick fixes (`⌘.`), signature help while typing arguments, replace across files, a debugger, and extensions.
+
+## Tests
+
+```bash
+cd build && ctest -j6
+```
+
+`tests/core_tests.cpp` covers the engine and talks to the real language servers. `tests/ui_tests.py` drives the whole app without a window. Add `-DNIB_SANITIZE=ON` to the CMake call to run both under the address and undefined behaviour sanitizers.
+
+## Licence
+
+Nib is under the [MIT License](LICENSE). The bundled fonts are under the SIL Open Font License; the texts are in `resources/fonts/licenses`. SF Mono is not bundled: it is read from macOS.
