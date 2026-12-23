@@ -290,6 +290,7 @@ MAC_ONLY = {"lisp", "latex", "texpreview"}
 # Steps that differ, by scenario: what is there, what takes its place.
 INSTEAD = {
     "typing": [(["key", "ctrl+k"], [])],
+    "terminalmove": [(["text", "echo $((6*7))-yes"], [["text", "echo \"$(6*7)-yes\""]]), (["text", "echo $((2+3))-right"], [["text", "echo \"$(2+3)-right\""]]), (["text", "echo $((3+4))-below"], [["text", "echo \"$(3+4)-below\""]])],
     "terminal": [(["text", "echo $((6*7))-yes; ls"], [["text", "echo \"$(6*7)-yes\"; ls"]]), (["text", "printf '\\033[32mgreen\\033[0m \\033[1;34mblue\\033[0m\\n'"], [["text", "Write-Host green -ForegroundColor Green"]])],
     "texpairs": [(["text", "\\begin{enu"], [["text", "\\begin{enumerate}"]]), (["until", "\"enumerate", 9000], []), (["key", "tab"], [])],  # the list of names comes with TeX
     "gitrevert": [(["wait", 2500], [["wait", 9000]])],
