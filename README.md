@@ -86,7 +86,7 @@ Right-click in the file tree for new files and folders, rename, duplicate, move 
 | `editor.insertSpaces` | `true` | |
 | `editor.detectIndentation` | `true` | Follow the file's own style |
 | `editor.formatOnSave` | `false` | |
-| `editor.centeredLayout` | `true` | Centre the code in wide windows |
+| `editor.centeredLayout` | `true` | Centre the code in wide windows, and the cells of notebooks |
 | `editor.centeredColumns` | `110` | 40 to 400 |
 | `editor.lineNumbers` | `"on"` | `"relative"`, `"off"` |
 | `editor.rulers` | `[]` | Columns, such as `[80, 120]` |

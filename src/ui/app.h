@@ -78,6 +78,7 @@ struct Pane {
     int active = -1;
     Box box, code;        // whole pane, and the scrollable text area
     float textX = 0;      // x of column zero before scrolling
+    float cellEnd = 0;    // right edge of the cells of a notebook
     float tabScroll = 0;
     std::vector<Box> tabBoxes;  // as last drawn, for drops
     Editor* current() const { return active >= 0 && active < (int)tabs.size() ? tabs[active].get() : nullptr; }

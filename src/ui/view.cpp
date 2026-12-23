@@ -382,6 +382,16 @@ void App::drawPane(Canvas& c, int pi) {
     float left = s.centered && p.box.w >= work_.w - 1 && p.box.w > full ? (p.box.w - full) / 2 : 6;
     p.textX = std::round(p.box.x + left + gutter);
     float right = p.box.right() - 12;
+    if (note) {
+        // Cells sit in the middle, with room for their numbers on the left and as much on the right.
+        const float side = 64, pad = 14;
+        float wide = p.box.w - 2 * side, most = s.centeredColumns * cell_ + 2 * pad;
+        bool middle = s.centered && wide > 420;
+        float margin = middle ? side + std::max(0.f, wide - most) / 2 : side;
+        p.textX = std::round(p.box.x + margin) + pad;
+        p.cellEnd = middle ? std::round(p.box.right() - margin) : p.box.right() - pad;
+        right = p.cellEnd + 2;
+    }
 
     if (note) {
         if (Notebook::marker(d.line(e->main().head.line))) e->normalize();  // the text was replaced
@@ -1456,7 +1466,7 @@ void App::mouseDrag(const Mouse& m) {
     }
     // Keep scrolling while the pointer is outside the text.
     if (m.y < p.code.y) e->targetY -= lineH_; else if (m.y > p.code.bottom()) e->targetY += lineH_;
-    float wide = p.box.right() - 16;
+    float wide = e->doc->notebook ? p.cellEnd : p.box.right() - 16;
     if (m.x > wide) e->targetX += cell_ * 2; else if (m.x < p.textX) e->targetX = std::max(0.0, e->targetX - cell_ * 2);
 }
 void App::mouseUp(const Mouse& m) {

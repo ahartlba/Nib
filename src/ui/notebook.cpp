@@ -615,7 +615,7 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
     auto& n = noteOf(d);
     auto& cells = d.cells();
     auto& s = config_.settings;
-    float width = std::max(80.f, p.box.right() - 24 - p.textX);
+    float width = std::max(80.f, p.cellEnd - 10 - p.textX);
     auto m = c.metrics(fontCode_[0]);
     float lh = std::round((float)s.fontSize * 1.45f);
     auto flow = [&] { return Flow{c, s, width, 0, std::max(8, int(width / cell_)), cell_, lh, std::round((lh + m.ascent - m.descent) / 2), fontCode_, {}, nullptr}; };
@@ -852,7 +852,7 @@ void App::drawCells(Canvas& c, int pi, double sy) {
     bool blocked = drag_ != Drag::None;
     for (auto& h : lastHots_) if (h.layer > 0 && h.box.has(mouse_.x, mouse_.y)) blocked = true;
     bool inside = mouseIn_ && !blocked && p.code.has(mouse_.x, mouse_.y);
-    float left = p.textX - 14, right = p.box.right() - 14;
+    float left = p.textX - 14, right = p.cellEnd;
     auto screen = [&](double y) { return p.code.y + (float)(y - sy); };
     auto clipped = [&](Box b) { float a = std::max(b.y, p.code.y), z = std::min(b.bottom(), p.code.bottom()); return Box{b.x, a, b.w, std::max(0.f, z - a)}; };
     auto pick = [this, pi](int i, bool edit) {

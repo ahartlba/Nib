@@ -599,9 +599,8 @@ void App::navigate(int dir) {
     from = keepFrom; to = keepTo;
 }
 void App::revealCaret(Editor& e, bool center) {
-    float view = 0, wide = 0, tx = 0;
-    for (auto& p : panes_) for (auto& t : p.tabs) if (t.get() == &e) { view = p.code.h; wide = p.code.right() - p.textX; tx = p.textX; }
-    (void)tx;
+    float view = 0, wide = 0;
+    for (auto& p : panes_) for (auto& t : p.tabs) if (t.get() == &e) { view = p.code.h; wide = (e.doc->notebook ? p.cellEnd + 14 : p.code.right()) - p.textX; }
     if (center) e.note.command = false;  // a place in the text was asked for
     if (e.doc->notebook) {  // how far down it is, is known once the cells are laid out
         double x = visualColumn(e.doc->line(e.main().head.line), e.main().head.col, e.opt.tabSize) * (double)cell_, room = (wide > 0 ? wide : width_ - 120) - 24;
