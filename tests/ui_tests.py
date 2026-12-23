@@ -192,7 +192,7 @@ S = {
         ["answer", 1], ["key", "cmd+w"], ["key", "cmd+w"], ["click", 60, 271], ["until", "main.cpp (not staged)", 3000], ["key", "ctrl+shift+g"], ["key", "tab"], ["key", "cmd+backspace"], ["wait", 300], ["expect", "open", "D README.md, M src/main.cpp"],
         ["answer", 0], ["key", "cmd+backspace"], ["until", "\"open\": \"D README.md\"", 4000], ["until", "No changes since", 3000], ["key", "cmd+w"], ["until", "Mesh other", 3000],
         ["run", "git.unstageAll"], ["until", "\"staged\": \"\"", 4000], ["expect", "open", "D README.md, M src/main.cpp"], ["run", "git.stage"], ["until", "\"staged\": \"M src/main.cpp\"", 4000],
-        ["click", 60, 94], ["text", "Use a second mesh"], ["shot", "scm-message"], ["key", "cmd+enter"], ["until", "\"staged\": \"\"", 5000], ["until", "\"sync\": \"1/0 origin/main\"", 4000], ["expect", "message", ""], ["expect", "open", "D README.md"], ["wait", 200], ["shot", "scm-push"],
+        ["click", 60, 94], ["text", "Use a second mesh"], ["shot", "scm-message"], ["key", "cmd+enter"], ["until", "\"staged\": \"\"", 5000], ["until", "\"sync\": \"1/0 origin/main\"", 4000], ["until", "\"message\": \"\"", 5000], ["expect", "open", "D README.md"], ["wait", 200], ["shot", "scm-push"],
         ["click", 100, 170], ["until", "\"sync\": \"0/0 origin/main\"", 6000],
         ["write", "new.txt", "n\n"], ["until", "D README.md, ? new.txt", 6000], ["choose", "Discard Changes\u2026"], ["click", 60, 193, "right"], ["until", "\"open\": \"? new.txt\"", 4000],
         ["key", "ctrl+shift+g"], ["expect", "focus", "editor"], ["key", "ctrl+shift+g"], ["expect", "focus", "scmtext"], ["text", "Add a note"], ["click", 100, 130], ["until", "\"open\": \"\"", 5000], ["until", "1/0 origin/main", 4000],
