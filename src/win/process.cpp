@@ -57,7 +57,7 @@ static bool isAssignment(const std::string& s) {
     return std::all_of(s.begin(), s.begin() + eq, [](unsigned char c) { return isalnum(c) || c == '_'; });
 }
 // The way programs take their command line apart again.
-static std::string quoted(const std::string& a) {
+static std::string asArgument(const std::string& a) {
     if (!a.empty() && a.find_first_of(" \t\n\v\"") == std::string::npos) return a;
     std::string r = "\"";
     size_t slashes = 0;
@@ -89,8 +89,8 @@ bool Launch::prepare(const std::vector<std::string>& given, std::string& error, 
         program = wide(variable(L"SystemRoot")) + L"\\System32\\cmd.exe";
         line = L"cmd.exe /d /s /c \"" + wide(l) + L"\"";
     } else {
-        std::string l = quoted(utf8(path(prog)));
-        for (size_t i = 1; i < argv.size(); i++) l += " " + quoted(argv[i]);
+        std::string l = asArgument(utf8(path(prog)));
+        for (size_t i = 1; i < argv.size(); i++) l += " " + asArgument(argv[i]);
         program = path(prog);
         line = wide(l);
     }
