@@ -20,6 +20,16 @@ static std::string fileSize(long long n) {
     return b;
 }
 
+void LoadedPicture::judge(const std::vector<uint32_t>& pixels) {
+    double light = 0, solid = 0;
+    for (uint32_t v : pixels) {
+        uint32_t al = v >> 24;
+        if (al < 250) opaque = false;
+        solid += al;
+        light += 0.2126 * ((v >> 16) & 255) + 0.7152 * ((v >> 8) & 255) + 0.0722 * (v & 255);
+    }
+    pale = solid > 0 && light / solid > 0.6;
+}
 // Loads what a tab is about to show. An SVG is drawn again when its text or its size on screen changes.
 void App::wantPicture(const std::shared_ptr<Document>& d, float pixels) {
     auto& v = pictures_[d.get()];
@@ -58,6 +68,12 @@ void App::trimPictures() {  // photos are large, so hidden ones are read again w
         for (auto& p : panes_) shown |= p.current() && p.current()->doc.get() == d && p.current()->pic.on;
         if (!shown) { platform_.dropImage(v.image); v.image = 0; }
     }
+}
+void App::imagesLost() {
+    for (auto& [d, v] : pictures_) v.image = 0;
+    previews_.clear();
+    resetHover();
+    touch();
 }
 void App::zoomPicture(int pi, double factor, float x, float y) {
     auto& p = panes_[pi];

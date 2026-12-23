@@ -1,7 +1,7 @@
 #include "python.h"
 #include <algorithm>
 #include "config.h"
-#include "process.h"
+#include "programs.h"
 #include "project.h"
 #include "system.h"
 #include "text.h"
@@ -30,7 +30,7 @@ std::string pythonRoot(const std::string& file, const std::string& workspace) {
     std::string top = !workspace.empty() && startsWith(file, workspace + "/") ? workspace : dirName(file);
     for (std::string d = dirName(file); d.size() >= top.size(); d = dirName(d)) {
         for (auto* m : {"/pyrightconfig.json", "/pyproject.toml", "/.venv/pyvenv.cfg", "/venv/pyvenv.cfg", "/.python-version", "/setup.py", "/setup.cfg"}) if (fileExists(d + m)) return d;
-        if (d.size() <= 1) break;
+        if (sys::isRoot(d)) break;
     }
     return top;
 }
@@ -43,21 +43,24 @@ static std::string value(const std::string& text, const std::string& key) {
     return "";
 }
 static std::string interpreterFor(const std::string& v, const std::string& project) {
-    std::string exe = "python" + v;
-    for (auto& d : sys::pythonFolders(v)) if (!findProgram(d + "/" + exe).empty()) return d + "/" + exe;
-    std::string p = findProgram(exe);
-    // Not one from the project itself, nor a shim that decides by the current folder.
-    return p.empty() || startsWith(p, project + "/") || p.find("/shims/") != std::string::npos || p.find("/.venv/") != std::string::npos || p.find("/venv/") != std::string::npos ? "" : p;
+    for (auto& c : sys::pythonPrograms(v)) {
+        std::string p = findProgram(c);
+        // Not one from the project itself, nor a shim that decides by the current folder.
+        if (p.empty() || startsWith(p, project + "/") || p.find("/shims/") != std::string::npos || p.find("/.venv/") != std::string::npos || p.find("/venv/") != std::string::npos) continue;
+        return sys::isAbsolute(c) ? c : p;
+    }
+    return "";
 }
 PythonEnv pythonEnv(const std::string& root) {
     PythonEnv e;
     std::string pin, pinFile, need, needFile, home = sys::home();
-    for (std::string d = root; d.size() > 1 && d != home; d = dirName(d)) {
+    for (std::string d = root; !sys::isRoot(d) && d != home; d = dirName(d)) {
         if (e.packages.empty()) for (auto* v : {"/.venv", "/venv"}) {
             if (!fileExists(d + v + "/pyvenv.cfg")) continue;
             std::string cfg = readTextFile(d + v + "/pyvenv.cfg"), ver = value(cfg, "version_info");
             if (ver.empty()) ver = value(cfg, "version");
             for (auto& n : names(d + v + "/lib")) if (startsWith(n, "python")) { e.packages.push_back(d + v + "/lib/" + n + "/site-packages"); if (ver.empty()) ver = n; }
+            if (e.packages.empty() && dirExists(d + v + "/Lib/site-packages")) e.packages.push_back(d + v + "/Lib/site-packages");  // Windows
             e.version = pythonVersionIn(ver);
             e.source = d + v + "/pyvenv.cfg";
             break;

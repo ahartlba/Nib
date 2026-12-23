@@ -7,7 +7,7 @@
 #include "document.h"
 #include "json.h"
 #include "python.h"
-#include "process.h"
+#include "programs.h"
 
 std::string pathToUri(const std::string& path);
 std::string uriToPath(const std::string& uri);

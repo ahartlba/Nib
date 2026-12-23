@@ -6,6 +6,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "system.h"
 #include "json.h"
 #include "syntax.h"
 
@@ -39,7 +40,7 @@ struct LangSettings {
 };
 
 struct Settings {
-    std::string fontFamily = "SF Mono", uiFontFamily = "System", terminalFontFamily;
+    std::string fontFamily = sys::kWindows ? "JetBrains Mono" : "SF Mono", uiFontFamily = "System", terminalFontFamily;
     double fontSize = 13, lineHeight = 1.65, uiFontSize = 13, terminalFontSize = 12;
     bool ligatures = true, insertSpaces = true, detectIndentation = true, centered = true, smoothScrolling = true;
     bool tabOut = true, autoClose = true, autoIndent = true, currentLine = true, indentGuides = true, cursorBlink = true, wordCompletion = true, quickSuggestions = true;
@@ -67,7 +68,7 @@ struct Binding {
 };
 std::string normalizeChord(const std::string& s);
 bool evalWhen(const std::string& expr, const std::set<std::string>& ctx);
-std::vector<Binding> defaultBindings();
+std::vector<Binding> defaultBindings(bool windows = sys::kWindows);
 
 class Config {
 public:

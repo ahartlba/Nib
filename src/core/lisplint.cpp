@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <cstring>
 #include "config.h"
-#include "process.h"
+#include "programs.h"
 #include "system.h"
 #include "text.h"
 
@@ -126,7 +126,7 @@ std::vector<Diagnostic> parseLispReport(const std::string& report, const std::st
 void lintLisp(const std::string& sbcl, const std::string& script, const std::string& text, std::function<void(std::vector<Diagnostic>, std::string)> done) {
     std::string prog = findProgram(sbcl);
     if (prog.empty()) return done({}, "SBCL is not installed. " + sys::installHint("sbcl"));
-    if (sys::confined({prog}, {}).empty()) return done({}, "Lisp files are not checked: this system cannot keep their macros from changing files");
+    if (!sys::canConfine()) return done({}, "Lisp files are not checked: this system cannot keep their macros from changing files");
     std::string where = sys::tempFolder("nib-lint");
     if (where.empty()) return done({}, "could not create a temporary folder");
     writeTextFile(where + "/buffer.lisp", text);

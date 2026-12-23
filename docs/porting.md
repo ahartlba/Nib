@@ -9,7 +9,7 @@ Nib runs on macOS only so far. This page says where the system-specific parts ar
 | Editing, search, highlighting, git, language servers, terminal screen | `src/core` | unchanged |
 | Everything drawn in the window, commands, shortcuts | `src/ui` | unchanged, apart from the shortcut table and the names in `words.h` |
 | Files, folders, regular expressions, confinement, tool locations | `src/core/system.h` | implement `sys::` (macOS: `src/posix/system.cpp`) |
-| Starting programs | `src/core/process.h` | implement (macOS: `src/posix/process.cpp`) |
+| Starting programs | `src/core/programs.h` | implement (macOS: `src/posix/process.cpp`) |
 | The shell behind the terminal | `Terminal` in `src/core/terminal.h` | implement (macOS: `src/posix/terminal.cpp`) |
 | Window, input, menus, dialogs, clipboard, pictures | `Platform` in `src/ui/app.h` | implement (macOS: `src/mac/main.mm`) |
 | Drawing and fonts | `Canvas` in `src/ui/canvas.h` | implement (macOS: `src/mac/renderer.mm`) |

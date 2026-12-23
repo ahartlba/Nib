@@ -5,7 +5,9 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include "../ui/app.h"
-#include "process.h"
+#include "../ui/menus.h"
+#include "../ui/script.h"
+#include "programs.h"
 #import <ImageIO/ImageIO.h>
 #import "renderer.h"
 #include "text.h"
@@ -129,14 +131,7 @@ static void readPicture(const PictureRequest& q, LoadedPicture& p, std::vector<u
     CGContextRelease(cg);
     CGColorSpaceRelease(cs);
     if (pic) CGImageRelease(pic);
-    double light = 0, solid = 0;
-    for (uint32_t v : px) {
-        uint32_t al = v >> 24;
-        if (al < 250) p.opaque = false;
-        solid += al;
-        light += 0.2126 * ((v >> 16) & 255) + 0.7152 * ((v >> 8) & 255) + 0.0722 * (v & 255);
-    }
-    p.pale = solid > 0 && light / solid > 0.6;
+    p.judge(px);
 }
 
 class MacPlatform final : public Platform {
@@ -160,7 +155,7 @@ public:
         [NSPasteboard.generalPasteboard clearContents];
         [NSPasteboard.generalPasteboard setString:ns(s) forType:NSPasteboardTypeString];
     }
-    std::vector<std::string> openDialog() override {
+    std::vector<std::string> openDialog(bool) override {
         if (headless) return {};
         NSOpenPanel* p = [NSOpenPanel openPanel];
         p.canChooseDirectories = p.canChooseFiles = p.allowsMultipleSelection = YES;
@@ -517,10 +512,7 @@ static void wheel(App* app, NSEvent* e) {
     std::unique_ptr<App> _app;
     NSTimer* _timer;
     std::vector<std::string> _early;
-    Json _steps;
-    size_t _step;
-    double _waitUntil;
-    std::string _waitFor;
+    std::unique_ptr<Script> _script;
 }
 static void makeDirs(const std::string& p) { [NSFileManager.defaultManager createDirectoryAtPath:ns(p) withIntermediateDirectories:YES attributes:nil error:nil]; }
 
@@ -637,12 +629,7 @@ static void makeDirs(const std::string& p) { [NSFileManager.defaultManager creat
     others.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
     [a addItem:NSMenuItem.separatorItem];
     [a addItemWithTitle:@"Quit Nib" action:@selector(terminate:) keyEquivalent:@"q"];
-    [self menu:@"File" items:{{"New File", "workbench.action.files.newUntitledFile"}, {"New Window", "workbench.action.newWindow"}, {"", ""}, {"Open\u2026", "workbench.action.files.openFileFolder"}, {"Open Recent Folder\u2026", "workbench.action.openRecent"}, {"", ""}, {"Save", "workbench.action.files.save"}, {"Save As\u2026", "workbench.action.files.saveAs"}, {"Save All", "workbench.action.files.saveAll"}, {"", ""}, {"Close Tab", "workbench.action.closeActiveEditor"}, {"Close Window", "workbench.action.closeWindow"}} in:bar];
-    [self menu:@"Edit" items:{{"Undo", "undo"}, {"Redo", "redo"}, {"", ""}, {"Cut", "editor.action.clipboardCutAction"}, {"Copy", "editor.action.clipboardCopyAction"}, {"Paste", "editor.action.clipboardPasteAction"}, {"", ""}, {"Find", "actions.find"}, {"Replace", "editor.action.startFindReplaceAction"}, {"Search in Files", "workbench.action.findInFiles"}, {"", ""}, {"Toggle Line Comment", "editor.action.commentLine"}, {"Toggle Block Comment", "editor.action.blockComment"}, {"Format Document", "editor.action.formatDocument"}} in:bar];
-    [self menu:@"Selection" items:{{"Select All", "editor.action.selectAll"}, {"Expand Selection", "editor.action.smartSelect.expand"}, {"Shrink Selection", "editor.action.smartSelect.shrink"}, {"", ""}, {"Copy Line Up", "editor.action.copyLinesUpAction"}, {"Copy Line Down", "editor.action.copyLinesDownAction"}, {"Move Line Up", "editor.action.moveLinesUpAction"}, {"Move Line Down", "editor.action.moveLinesDownAction"}, {"", ""}, {"Add Cursor Above", "editor.action.insertCursorAbove"}, {"Add Cursor Below", "editor.action.insertCursorBelow"}, {"Add Next Occurrence", "editor.action.addSelectionToNextFindMatch"}, {"Select All Occurrences", "editor.action.selectHighlights"}} in:bar];
-    [self menu:@"View" items:{{"Command Palette\u2026", "workbench.action.showCommands"}, {"", ""}, {"File Tree", "workbench.action.toggleSidebarVisibility"}, {"Problems", "workbench.actions.view.problems"}, {"Terminal", "workbench.action.terminal.toggleTerminal"}, {"New Terminal", "workbench.action.terminal.new"}, {"", ""}, {"Split Right", "workbench.action.splitEditor"}, {"Split Down", "workbench.action.splitEditorDown"}, {"Make Panes Equal", "workbench.action.evenEditorWidths"}, {"", ""}, {"Larger Text", "workbench.action.zoomIn"}, {"Smaller Text", "workbench.action.zoomOut"}, {"Reset Text Size", "workbench.action.zoomReset"}, {"", ""}, {"Full Screen", "workbench.action.toggleFullScreen"}} in:bar];
-    [self menu:@"Go" items:{{"Go to File\u2026", "workbench.action.quickOpen"}, {"Go to Symbol\u2026", "workbench.action.gotoSymbol"}, {"Go to Line\u2026", "workbench.action.gotoLine"}, {"", ""}, {"Back", "workbench.action.navigateBack"}, {"Forward", "workbench.action.navigateForward"}, {"", ""}, {"Go to Definition", "editor.action.revealDefinition"}, {"Find All References", "editor.action.goToReferences"}, {"Rename Symbol", "editor.action.rename"}, {"", ""}, {"Next Problem", "editor.action.marker.nextInFiles"}} in:bar];
-    [self menu:@"Git" items:{{"Source Control", "workbench.view.scm"}, {"Go to Changed File\u2026", "git.changedFiles"}, {"", ""}, {"Commit", "git.commit"}, {"Push", "git.push"}, {"Pull", "git.pull"}, {"", ""}, {"Show Changes in This File", "git.openChange"}, {"Show All Changes", "git.openAllChanges"}, {"", ""}, {"File History\u2026", "gitlens.showQuickFileHistory"}, {"Recent Commits\u2026", "gitlens.showQuickRepoHistory"}, {"Show Commit of This Line", "gitlens.showQuickCommitDetails"}, {"", ""}, {"Next Change", "workbench.action.editor.nextChange"}, {"Previous Change", "workbench.action.editor.previousChange"}, {"Revert Change at Caret", "git.revertSelectedRanges"}, {"", ""}, {"Authors Beside the Text", "gitlens.toggleFileBlame"}, {"Note After the Line", "gitlens.toggleLineBlame"}} in:bar];
+    for (auto& g : appMenus()) [self menu:ns(g.title) items:g.items in:bar];
     NSMenu* w = [self menu:@"Window" items:{} in:bar];
     [w addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
     [w addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
@@ -650,76 +637,26 @@ static void makeDirs(const std::string& p) { [NSFileManager.defaultManager creat
     NSApp.mainMenu = bar;
 }
 
-// ---------------------------------------------------------------- scripted UI tests
-// nib --script steps.json runs without a window. Steps:
-//   ["key", "cmd+p"]  ["text", "abc"]  ["run", "command.id"]  ["wait", 200]  ["shot", "file.png"]
-//   ["until", "text that must appear in the state", 5000]  ["click", x, y, "shift+alt", clicks]
-//   ["drag", x0, y0, x1, y1, "shift+alt"]  ["move", x, y]  ["wheel", n, "ctrl", precise]  ["pinch", 0.1]  ["scroll", dx, dy]  ["state", "file.json"]
-//   ["expect", "key", "value"]  ["dark", 1]  ["size", w, h]  ["answer", 0]
 - (void)runScript {
-    std::string err;
-    _steps = Json::parse(readTextFile(_options.script), &err);
-    if (!err.empty()) { fprintf(stderr, "%s\n", err.c_str()); exit(2); }
-    _step = 0;
     __weak NibDelegate* weak = self;
+    Renderer* r = _renderer.get();
+    MacPlatform* p = _platform.get();
+    App* a = _app.get();
+    _script = std::make_unique<Script>(*a, ScriptHost{_options.w, _options.h, p->forcedDark, p->answer, p->choice, p->clip,
+        [r](float w, float h, const Renderer::Draw& d) { r->rehearse(w, h, 2, d); },
+        [r, a](const std::string& f, float w, float h, const Renderer::Draw& d) { return r->snapshot(f, w, h, 2, a->background(), d); },
+        [a](int n, bool ctrl, bool precise) {  // a real event, as the window gets it
+            CGEventRef c = CGEventCreateScrollWheelEvent(nil, precise ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine, 1, n);
+            CGEventSetFlags(c, ctrl ? kCGEventFlagMaskControl : (CGEventFlags)0);
+            wheel(a, [NSEvent eventWithCGEvent:c]);
+            CFRelease(c);
+        }});
+    if (!_script->load(_options.script)) exit(2);
     [NSTimer scheduledTimerWithTimeInterval:1.0 / 120 repeats:YES block:^(NSTimer* t) { [weak pumpScript]; }];
 }
 - (void)pumpScript {
-    static int fails = 0;
-    static double nextTick = 0;
-    double now = clockNow();
-    if (now > nextTick) { _app->tick(now); nextTick = now + 0.25; }
-    App* a = _app.get();
-    auto draw = [a](Canvas& c) { a->frame(c, clockNow()); };
-    _renderer->rehearse(_options.w, _options.h, 2, draw);
-    if (!_waitFor.empty()) {
-        if (_app->debugState().find(_waitFor) != std::string::npos) { _waitFor.clear(); _waitUntil = 0; }
-        else if (now < _waitUntil) return;
-        else { printf("TIMEOUT waiting for: %s\n%s\n", _waitFor.c_str(), _app->debugState().c_str()); fails++; _waitFor.clear(); }
-    } else if (now < _waitUntil) return;
-    if (_step >= _steps.a.size()) { printf("%s\n", fails ? "SCRIPT FAILED" : "script ok"); fflush(stdout); _app.reset(); exit(fails ? 1 : 0); }
-    auto s = _steps.a[_step++].a;
-    s.resize(8);
-    std::string op = s[0].str(), v = s[1].str();
-    auto mods = [](Mouse m, const std::string& t) { m.shift = t.find("shift") != t.npos; m.alt = t.find("alt") != t.npos; m.cmd = t.find("cmd") != t.npos; m.right = t.find("right") != t.npos; return m; };
-    if (op == "key") {
-        std::string k = normalizeChord(v);
-        if (!_app->key({k})) { if (k == "space") _app->insertText(" "); else if (nextGrapheme(k, 0) == k.size()) _app->insertText(v); else { printf("UNHANDLED key %s\n", k.c_str()); fails++; } }
-    } else if (op == "text") { for (size_t i = 0; i < v.size();) { size_t n = nextGrapheme(v, i); std::string g = v.substr(i, n - i); if (g == "\n") _app->key({"enter"}); else _app->insertText(g); i = n; } }
-    else if (op == "run") _app->run(v);
-    else if (op == "open") _app->openPath(v);
-    else if (op == "write") writeTextFile(v, s[2].str());
-    else if (op == "wait") _waitUntil = now + s[1].num() / 1000;
-    else if (op == "until") { _waitFor = v; _waitUntil = now + s[2].num(8000) / 1000; }
-    else if (op == "shot") { if (!_renderer->snapshot(v, _options.w, _options.h, 2, _app->background(), draw)) { printf("cannot write %s\n", v.c_str()); fails++; } }
-    else if (op == "dark") _platform->forcedDark = s[1].integer();
-    else if (op == "size") { _options.w = s[1].num(); _options.h = s[2].num(); }
-    else if (op == "answer") _platform->answer = s[1].integer();
-    else if (op == "choose") _platform->choice = v;
-    else if (op == "clip") _platform->clip = v;
-    else if (op == "leave") _app->prepareQuit();  // saves the session, for the "again" run of a scenario
-    else if (op == "state") { if (v.empty()) printf("%s\n", _app->debugState().c_str()); else writeTextFile(v, _app->debugState()); }
-    else if (op == "expect") {
-        Json st = Json::parse(_app->debugState());
-        std::string got = st[v].isString() ? st[v].s : st[v].dump(), want = s[2].isString() ? s[2].s : s[2].dump();
-        if (got != want) { printf("step %zu: %s is [%s], expected [%s]\n", _step, v.c_str(), got.c_str(), want.c_str()); fails++; }
-    } else if (op == "click" || op == "drag" || op == "move") {
-        Mouse m; m.x = s[1].num(); m.y = s[2].num();
-        if (op == "move") _app->mouseMove(m);
-        else if (op == "click") { m = mods(m, s[3].str()); m.clicks = s[4].integer(1); _app->mouseMove(m); _app->mouseDown(m); _app->mouseUp(m); }
-        else { m = mods(m, s[5].str()); _app->mouseDown(m); m.x = s[3].num(); m.y = s[4].num(); _app->mouseDrag(m); _app->mouseUp(m); }
-    } else if (op == "grab" || op == "over" || op == "release") {  // a drag in steps
-        Mouse m; m.x = s[1].num(); m.y = s[2].num();
-        if (op == "grab") { _app->mouseMove(m); _app->mouseDown(m); } else if (op == "over") _app->mouseDrag(m); else _app->mouseUp(mods(m, s[3].str()));
-    } else if (op == "files") { Mouse m; m.x = s[2].num(); m.y = s[3].num(); _app->dragOver(m); _app->dropFiles({v}, m);  // as from the Finder
-    } else if (op == "scroll") _app->scroll(s[1].num(), s[2].num(), true);
-    else if (op == "wheel") {  // ["wheel", notches or points, "ctrl", precise]: a real event, as the window gets it
-        CGEventRef c = CGEventCreateScrollWheelEvent(nil, s[3].boolean() ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine, 1, s[1].integer());
-        CGEventSetFlags(c, s[2].str() == "ctrl" ? kCGEventFlagMaskControl : (CGEventFlags)0);
-        wheel(a, [NSEvent eventWithCGEvent:c]);
-        CFRelease(c);
-    } else if (op == "pinch") _app->zoomGesture(1 + s[1].num(), 0);
-    else { printf("unknown step %s\n", op.c_str()); fails++; }
+    int code = _script->step(clockNow());
+    if (code >= 0) { _app.reset(); exit(code); }
 }
 @end
 

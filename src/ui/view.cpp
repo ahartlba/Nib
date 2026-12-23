@@ -68,7 +68,23 @@ void App::closeIcon(Canvas& c, Box b, Color col) {
     c.line(cx - r, cy - r, cx + r, cy + r, col);
     c.line(cx + r, cy - r, cx - r, cy + r, col);
 }
-static std::string keyLabel(const std::string& chord) {
+std::string keyLabel(const std::string& chord) {
+    if (sys::kWindows) {  // written out: Ctrl+Shift+P
+        std::string out;
+        for (auto& part : split(chord, ' ')) {
+            if (!out.empty()) out += "  ";
+            for (size_t b = 0; b < part.size();) {
+                size_t e = part.find('+', b + 1);
+                std::string k = part.substr(b, e == std::string::npos ? e : e - b);
+                static const std::map<std::string, std::string> names = {{"left", "\u2190"}, {"right", "\u2192"}, {"up", "\u2191"}, {"down", "\u2193"}, {"escape", "Esc"}, {"delete", "Del"}, {"insert", "Ins"}, {"pageup", "PgUp"}, {"pagedown", "PgDn"}};
+                if (auto it = names.find(k); it != names.end()) k = it->second; else if (!k.empty()) k[0] = (char)toupper((unsigned char)k[0]);
+                out += (b ? "+" : "") + k;
+                if (e == std::string::npos) break;
+                b = e + 1;
+            }
+        }
+        return out;
+    }
     static const std::map<std::string, std::string> names = {{"left", "\u2190"}, {"right", "\u2192"}, {"up", "\u2191"}, {"down", "\u2193"}, {"enter", "\u21A9"}, {"backspace", "\u232B"}, {"delete", "\u2326"}, {"escape", "esc"}, {"space", "space"}, {"tab", "\u21E5"}, {"pageup", "\u21DE"}, {"pagedown", "\u21DF"}};
     std::string out;
     for (auto& part : split(chord, ' ')) {
@@ -208,6 +224,12 @@ bool App::frame(Canvas& c, double now) {
     if (tree_.anim > 0) { if (scm_.on) drawScm(c); else drawTree(c); }
     if (problems_.anim > 0) drawProblems(c);
     if (term_.anim > 0) drawTerminal(c);
+    if (sys::kWindows) {  // the menus, which macOS shows at the top of the screen
+        Box b{12, 6, 30, 28};
+        bool over = hot(b, [this](const Mouse&) { run("workbench.action.showMenu"); });
+        if (over) c.rect(b, theme().currentLine, 7);
+        for (int i = -1; i <= 1; i++) c.line(b.x + 9, b.y + 14 + i * 4.5f, b.right() - 9, b.y + 14 + i * 4.5f, over ? theme().text : theme().muted);
+    }
     drawPill(c);
     if (find_.open && editor() && !editor()->pic.on) drawFind(c);
     if (sug_.open && !sug_.shown.empty() && focus_ == Focus::Editor) drawSuggest(c);
@@ -238,8 +260,9 @@ void App::drawTabs(Canvas& c, int pi) {
     auto& p = panes_[pi];
     auto& t = theme();
     bool on = pi == activePane_;
-    float lead = p.box.y == 0 && p.box.x <= work_.x && tree_.anim < 1 && !fullScreen_ ? 84 * (1 - tree_.anim) : 0;
-    Box strip{p.box.x + std::max(lead, 12.f), p.box.y, p.box.w - std::max(lead, 12.f) - 12, kTitle};
+    float lead = p.box.y == 0 && p.box.x <= work_.x && tree_.anim < 1 && (!fullScreen_ || sys::kWindows) ? leftButtons_ * (1 - tree_.anim) : 0;
+    float trail = p.box.y == 0 && p.box.right() >= work_.right() - 1 && !fullScreen_ ? rightButtons_ : 0;
+    Box strip{p.box.x + std::max(lead, 12.f), p.box.y, std::max(0.f, p.box.w - std::max(lead, 12.f) - std::max(trail, 12.f)), kTitle};
     std::vector<std::string> names;
     std::vector<float> w;
     float total = 0;
@@ -294,8 +317,9 @@ void App::drawWelcome(Canvas& c, Box b) {
     c.text(fontTitle_, x, y, "Nib", t.text);
     c.rect({x + c.measure(fontTitle_, "Nib") + 5, y - 22, 3, 25}, t.accent);
     y += 44;
-    std::vector<std::pair<std::string, std::string>> rows = {{"Open file or folder", "workbench.action.files.openFileFolder"}, {"Go to file", "workbench.action.quickOpen"}, {"All commands", "workbench.action.showCommands"}, {"New file", "workbench.action.files.newUntitledFile"}, {"Settings", "workbench.action.openSettings"}};
-    if (!folders_.empty()) rows.insert(rows.begin() + 1, {"Recent folders", "workbench.action.openRecent"});
+    std::vector<std::pair<std::string, std::string>> rows = {{sys::kWindows ? "Open file" : "Open file or folder", "workbench.action.files.openFileFolder"}, {"Go to file", "workbench.action.quickOpen"}, {"All commands", "workbench.action.showCommands"}, {"New file", "workbench.action.files.newUntitledFile"}, {"Settings", "workbench.action.openSettings"}};
+    if (sys::kWindows) rows.insert(rows.begin() + 1, {"Open folder", "workbench.action.files.openFolder"});
+    if (!folders_.empty()) rows.insert(rows.begin() + 1 + sys::kWindows, {"Recent folders", "workbench.action.openRecent"});
     for (auto& [label, id] : rows) {
         Box r{x - 12, y - 19, 324, 30};
         bool over = hot(r, [this, id = id](const Mouse&) { run(id); });

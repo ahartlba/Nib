@@ -4,7 +4,7 @@
 #include <filesystem>
 #include <set>
 #include "config.h"
-#include "process.h"
+#include "programs.h"
 #include "project.h"
 #include "system.h"
 #include "text.h"
@@ -181,7 +181,7 @@ std::string texSource(const TexSetup& s, const TexShot& shot, const std::string&
 void compileTex(const std::string& source, const TexSetup& s, std::function<void(std::string, std::string)> done) {
     std::string prog = findProgram(s.engine);
     if (prog.empty()) return done("", s.engine + " is not installed. " + sys::installHint("latex"));
-    if (sys::confined({prog}, {}).empty()) return done("", "No preview: this system cannot keep LaTeX from changing files");
+    if (!sys::canConfine()) return done("", "No preview: this system cannot keep LaTeX from changing files");
     std::string where = sys::tempFolder("nib-tex");
     if (where.empty()) return done("", "Could not create a temporary folder");
     writeTextFile(where + "/p.tex", source);

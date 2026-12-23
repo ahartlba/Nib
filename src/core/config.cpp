@@ -187,7 +187,7 @@ static Binding keyBinding(const std::string& keys, const std::string& cmd, const
     for (auto& k : split(trim(keys), ' ')) if (!k.empty()) b.chords.push_back(normalizeChord(k));
     return b;
 }
-std::vector<Binding> defaultBindings() {
+static std::vector<Binding> macBindings() {
     const char *E = "editorTextFocus", *I = "inputFocus && !editorTextFocus", *T = "terminalFocus";
     return {
         // General
@@ -271,6 +271,89 @@ std::vector<Binding> defaultBindings() {
     };
 }
 
+// VS Code's own shortcuts for Windows.
+static std::vector<Binding> windowsBindings() {
+    const char *E = "editorTextFocus", *I = "inputFocus && !editorTextFocus", *T = "terminalFocus";
+    std::vector<Binding> b = {
+        // General
+        keyBinding("ctrl+shift+p", "workbench.action.showCommands"), keyBinding("f1", "workbench.action.showCommands"),
+        keyBinding("ctrl+p", "workbench.action.quickOpen"), keyBinding("ctrl+shift+o", "workbench.action.gotoSymbol"),
+        keyBinding("ctrl+g", "workbench.action.gotoLine"), keyBinding("ctrl+,", "workbench.action.openSettings"),
+        keyBinding("ctrl+k ctrl+s", "workbench.action.openGlobalKeybindings"), keyBinding("ctrl+k ctrl+t", "workbench.action.selectTheme"),
+        keyBinding("ctrl+k m", "workbench.action.editor.changeLanguageMode"),
+        keyBinding("ctrl+shift+n", "workbench.action.newWindow"), keyBinding("ctrl+shift+w", "workbench.action.closeWindow"), keyBinding("alt+f4", "workbench.action.closeWindow"),
+        keyBinding("f11", "workbench.action.toggleFullScreen"), keyBinding("f10", "workbench.action.showMenu"),
+        keyBinding("ctrl+=", "workbench.action.zoomIn"), keyBinding("ctrl++", "workbench.action.zoomIn"), keyBinding("ctrl+shift+=", "workbench.action.zoomIn"), keyBinding("ctrl+-", "workbench.action.zoomOut"), keyBinding("ctrl+0", "workbench.action.zoomReset"),
+        // Files
+        keyBinding("ctrl+n", "workbench.action.files.newUntitledFile"), keyBinding("ctrl+o", "workbench.action.files.openFileFolder"), keyBinding("ctrl+k ctrl+o", "workbench.action.files.openFolder"),
+        keyBinding("ctrl+s", "workbench.action.files.save"), keyBinding("ctrl+shift+s", "workbench.action.files.saveAs"), keyBinding("ctrl+k s", "workbench.action.files.saveAll"),
+        keyBinding("ctrl+w", "workbench.action.closeActiveEditor"), keyBinding("ctrl+f4", "workbench.action.closeActiveEditor"), keyBinding("ctrl+k ctrl+w", "workbench.action.closeAllEditors"), keyBinding("ctrl+shift+t", "workbench.action.reopenClosedEditor"),
+        keyBinding("ctrl+k p", "copyFilePath"), keyBinding("shift+alt+c", "copyFilePath"), keyBinding("ctrl+shift+v", "picture.toggleSource", "svgIsOpen"), keyBinding("ctrl+k v", "picture.showBeside", "svgIsOpen"), keyBinding("ctrl+k r", "revealFileInOS"), keyBinding("shift+alt+r", "revealFileInOS"),
+        // Tabs and splits
+        keyBinding("ctrl+tab", "workbench.action.nextEditor"), keyBinding("ctrl+shift+tab", "workbench.action.previousEditor"),
+        keyBinding("ctrl+pagedown", "workbench.action.nextEditor"), keyBinding("ctrl+pageup", "workbench.action.previousEditor"),
+        keyBinding("ctrl+\\", "workbench.action.splitEditor"), keyBinding("ctrl+k ctrl+\\", "workbench.action.splitEditorDown"),
+        keyBinding("ctrl+alt+right", "workbench.action.moveEditorToNextGroup"), keyBinding("ctrl+alt+left", "workbench.action.moveEditorToPreviousGroup"),
+        keyBinding("ctrl+k ctrl+up", "workbench.action.focusAboveGroup"), keyBinding("ctrl+k ctrl+down", "workbench.action.focusBelowGroup"),
+        keyBinding("ctrl+k ctrl+left", "workbench.action.focusLeftGroup"), keyBinding("ctrl+k ctrl+right", "workbench.action.focusRightGroup"),
+        // Panels
+        keyBinding("ctrl+b", "workbench.action.toggleSidebarVisibility"), keyBinding("ctrl+shift+e", "workbench.view.explorer"), keyBinding("ctrl+shift+g", "workbench.view.scm"),
+        keyBinding("ctrl+shift+f", "workbench.action.findInFiles"), keyBinding("ctrl+shift+m", "workbench.actions.view.problems"),
+        keyBinding("ctrl+`", "workbench.action.terminal.toggleTerminal"), keyBinding("ctrl+j", "workbench.action.terminal.toggleTerminal"), keyBinding("ctrl+shift+`", "workbench.action.terminal.new"),
+        // Without a selection Ctrl+C goes to the shell and interrupts.
+        keyBinding("ctrl+c", "workbench.action.terminal.copySelection", "terminalFocus && terminalTextSelected"), keyBinding("ctrl+shift+c", "workbench.action.terminal.copySelection", T), keyBinding("ctrl+insert", "workbench.action.terminal.copySelection", T),
+        keyBinding("ctrl+v", "workbench.action.terminal.paste", T), keyBinding("ctrl+shift+v", "workbench.action.terminal.paste", T), keyBinding("shift+insert", "workbench.action.terminal.paste", T),
+        keyBinding("ctrl+pagedown", "workbench.action.terminal.focusNext", T), keyBinding("ctrl+pageup", "workbench.action.terminal.focusPrevious", T),
+        // Cursor movement
+        keyBinding("left", "cursorLeft", E), keyBinding("right", "cursorRight", E), keyBinding("up", "cursorUp", E), keyBinding("down", "cursorDown", E),
+        keyBinding("shift+left", "cursorLeftSelect", E), keyBinding("shift+right", "cursorRightSelect", E), keyBinding("shift+up", "cursorUpSelect", E), keyBinding("shift+down", "cursorDownSelect", E),
+        keyBinding("ctrl+left", "cursorWordLeft", E), keyBinding("ctrl+right", "cursorWordRight", E), keyBinding("ctrl+shift+left", "cursorWordLeftSelect", E), keyBinding("ctrl+shift+right", "cursorWordRightSelect", E),
+        keyBinding("home", "cursorHome", E), keyBinding("end", "cursorEnd", E), keyBinding("shift+home", "cursorHomeSelect", E), keyBinding("shift+end", "cursorEndSelect", E),
+        keyBinding("ctrl+home", "cursorTop", E), keyBinding("ctrl+end", "cursorBottom", E), keyBinding("ctrl+shift+home", "cursorTopSelect", E), keyBinding("ctrl+shift+end", "cursorBottomSelect", E),
+        keyBinding("pageup", "cursorPageUp", E), keyBinding("pagedown", "cursorPageDown", E), keyBinding("shift+pageup", "cursorPageUpSelect", E), keyBinding("shift+pagedown", "cursorPageDownSelect", E),
+        keyBinding("ctrl+up", "scrollLineUp", E), keyBinding("ctrl+down", "scrollLineDown", E), keyBinding("alt+pageup", "scrollPageUp", E), keyBinding("alt+pagedown", "scrollPageDown", E),
+        // Editing
+        keyBinding("ctrl+z", "undo", E), keyBinding("ctrl+y", "redo", E), keyBinding("ctrl+shift+z", "redo", E),
+        keyBinding("ctrl+x", "editor.action.clipboardCutAction", E), keyBinding("shift+delete", "editor.action.clipboardCutAction", E), keyBinding("ctrl+c", "editor.action.clipboardCopyAction", E), keyBinding("ctrl+insert", "editor.action.clipboardCopyAction", E), keyBinding("ctrl+v", "editor.action.clipboardPasteAction", E), keyBinding("shift+insert", "editor.action.clipboardPasteAction", E),
+        keyBinding("ctrl+a", "editor.action.selectAll", E), keyBinding("enter", "lineBreakInsert", E), keyBinding("shift+enter", "lineBreakInsert", E), keyBinding("tab", "tab", E), keyBinding("shift+tab", "outdent", E),
+        keyBinding("backspace", "deleteLeft", E), keyBinding("shift+backspace", "deleteLeft", E), keyBinding("delete", "deleteRight", E), keyBinding("ctrl+backspace", "deleteWordLeft", E), keyBinding("ctrl+delete", "deleteWordRight", E),
+        keyBinding("ctrl+enter", "editor.action.insertLineAfter", E), keyBinding("ctrl+shift+enter", "editor.action.insertLineBefore", E), keyBinding("ctrl+shift+k", "editor.action.deleteLines", E),
+        keyBinding("alt+up", "editor.action.moveLinesUpAction", E), keyBinding("alt+down", "editor.action.moveLinesDownAction", E), keyBinding("shift+alt+up", "editor.action.copyLinesUpAction", E), keyBinding("shift+alt+down", "editor.action.copyLinesDownAction", E),
+        keyBinding("ctrl+]", "editor.action.indentLines", E), keyBinding("ctrl+[", "editor.action.outdentLines", E),
+        keyBinding("ctrl+/", "editor.action.commentLine", E), keyBinding("shift+alt+a", "editor.action.blockComment", E), keyBinding("ctrl+k ctrl+c", "editor.action.addCommentLine", E), keyBinding("ctrl+k ctrl+u", "editor.action.removeCommentLine", E),
+        keyBinding("ctrl+k ctrl+x", "editor.action.trimTrailingWhitespace", E),
+        // Selections and multiple cursors
+        keyBinding("ctrl+d", "editor.action.addSelectionToNextFindMatch", E), keyBinding("ctrl+shift+l", "editor.action.selectHighlights", E), keyBinding("ctrl+f2", "editor.action.changeAll", E), keyBinding("ctrl+l", "expandLineSelection", E), keyBinding("ctrl+u", "cursorUndo", E),
+        keyBinding("ctrl+alt+up", "editor.action.insertCursorAbove", E), keyBinding("ctrl+alt+down", "editor.action.insertCursorBelow", E), keyBinding("shift+alt+i", "editor.action.insertCursorAtEndOfEachLineSelected", E),
+        keyBinding("shift+alt+right", "editor.action.smartSelect.expand", E), keyBinding("shift+alt+left", "editor.action.smartSelect.shrink", E),
+        keyBinding("ctrl+shift+\\", "editor.action.jumpToBracket", E), keyBinding("escape", "cancelSelection", E),
+        // Find
+        keyBinding("ctrl+f", "actions.find"), keyBinding("ctrl+h", "editor.action.startFindReplaceAction"), keyBinding("f3", "editor.action.nextMatchFindAction"), keyBinding("shift+f3", "editor.action.previousMatchFindAction"), keyBinding("ctrl+f3", "editor.action.findWithSelection", E),
+        keyBinding("enter", "editor.action.nextMatchFindAction", "findInputFocus"), keyBinding("shift+enter", "editor.action.previousMatchFindAction", "findInputFocus"), keyBinding("enter", "editor.action.replaceOne", "replaceInputFocus"), keyBinding("ctrl+alt+enter", "editor.action.replaceAll", "replaceInputFocus || findInputFocus"), keyBinding("ctrl+enter", "editor.action.replaceAll", "replaceInputFocus"),
+        keyBinding("alt+enter", "editor.action.selectAllMatches", "findInputFocus"), keyBinding("alt+c", "toggleFindCaseSensitive", I), keyBinding("alt+w", "toggleFindWholeWord", I), keyBinding("alt+r", "toggleFindRegex", I),
+        // Language features
+        keyBinding("ctrl+space", "editor.action.triggerSuggest", E), keyBinding("ctrl+i", "editor.action.triggerSuggest", E),
+        keyBinding("f12", "editor.action.revealDefinition", E), keyBinding("shift+f12", "editor.action.goToReferences", E), keyBinding("ctrl+k ctrl+i", "editor.action.showHover", E), keyBinding("f2", "editor.action.rename", E),
+        keyBinding("shift+alt+f", "editor.action.formatDocument", E), keyBinding("f8", "editor.action.marker.nextInFiles"), keyBinding("shift+f8", "editor.action.marker.prevInFiles"),
+        keyBinding("alt+left", "workbench.action.navigateBack"), keyBinding("alt+right", "workbench.action.navigateForward"),
+        keyBinding("alt+f5", "workbench.action.editor.nextChange", E), keyBinding("shift+alt+f5", "workbench.action.editor.previousChange", E),
+        keyBinding("ctrl+k ctrl+r", "git.revertSelectedRanges", E), keyBinding("ctrl+k ctrl+d", "git.openChange", E), keyBinding("ctrl+k ctrl+h", "gitlens.showQuickFileHistory", E), keyBinding("ctrl+k ctrl+g", "gitlens.showQuickCommitDetails", E), keyBinding("ctrl+k ctrl+b", "gitlens.toggleFileBlame", E),
+        // Popups
+        keyBinding("escape", "closeOverlay", "overlayVisible"),
+        keyBinding("tab", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("enter", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"),
+        keyBinding("down", "selectNextSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("up", "selectPrevSuggestion", "suggestWidgetVisible && editorTextFocus"),
+        keyBinding("pagedown", "selectNextPageSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("pageup", "selectPrevPageSuggestion", "suggestWidgetVisible && editorTextFocus"),
+        keyBinding("escape", "hideSuggestWidget", "suggestWidgetVisible && editorTextFocus"),
+    };
+    for (int i = 1; i <= 9; i++) {
+        std::string n = std::to_string(i);
+        if (i < 9) b.push_back(keyBinding("ctrl+" + n, "workbench.action.focusGroup" + n));
+        b.push_back(keyBinding("alt+" + n, "workbench.action.openEditorAtIndex" + n));
+    }
+    return b;
+}
+std::vector<Binding> defaultBindings(bool windows) { return windows ? windowsBindings() : macBindings(); }
+
 // ---------------------------------------------------------------- loading
 
 Config::Config(std::string dir) : dir_(std::move(dir)) {}
@@ -330,10 +413,17 @@ static const char* kKeysTemplate = R"J(// Your own shortcuts, in the same format
 ]
 )J";
 
+// The templates are written for macOS.
+static std::string local(std::string t) {
+    if (!sys::kWindows) return t;
+    for (auto& [from, to] : std::vector<std::pair<std::string, std::string>>{{"on this Mac", "on this computer"}, {Settings().fontFamily == "SF Mono" ? "" : "SF Mono", Settings().fontFamily}, {"the macOS appearance", "the Windows colour mode"}, {"Cmd+", "Ctrl+"}, {"\"cmd+e\"", "\"ctrl+f3\""}, {"cmd+", "ctrl+"}})
+        for (size_t i = 0; !from.empty() && (i = t.find(from, i)) != std::string::npos; i += to.size()) t.replace(i, from.size(), to);
+    return t;
+}
 void Config::createDefaults() {
     sys::makeFolders(dir_ + "/themes");
-    if (!sys::fileInfo(settingsPath())) writeTextFile(settingsPath(), kSettingsTemplate);
-    if (!sys::fileInfo(keysPath())) writeTextFile(keysPath(), kKeysTemplate);
+    if (!sys::fileInfo(settingsPath())) writeTextFile(settingsPath(), local(kSettingsTemplate));
+    if (!sys::fileInfo(keysPath())) writeTextFile(keysPath(), local(kKeysTemplate));
 }
 static std::vector<std::string> themeFiles(const std::string& dir) {
     std::vector<std::string> r;

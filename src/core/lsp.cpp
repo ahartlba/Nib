@@ -6,9 +6,12 @@
 #include "text.h"
 
 std::string pathToUri(const std::string& p) {
-    std::string r = "file://";
-    for (unsigned char c : p) {
-        if (isalnum(c) || (c < 0x80 && strchr("/-_.~", c))) r += (char)c;
+    // file:///C:/x for a drive, file://server/x for a network folder
+    bool drive = p.size() > 1 && p[1] == ':', share = sys::kWindows && startsWith(p, "//");
+    std::string r = share ? "file:" : drive ? "file:///" : "file://";
+    for (size_t i = 0; i < p.size(); i++) {
+        unsigned char c = p[i];
+        if ((drive && i == 1) || isalnum(c) || (c < 0x80 && strchr("/-_.~", c))) r += (char)c;
         else { char b[4]; snprintf(b, sizeof b, "%%%02X", c); r += b; }
     }
     return r;
@@ -20,6 +23,8 @@ std::string uriToPath(const std::string& u) {
         if (u[i] == '%' && i + 2 < u.size()) { r += (char)strtol(u.substr(i + 1, 2).c_str(), nullptr, 16); i += 2; }
         else r += u[i];
     }
+    if (r.size() > 2 && r[0] == '/' && isalpha((unsigned char)r[1]) && r[2] == ':') { r.erase(0, 1); r[0] = (char)toupper((unsigned char)r[0]); }
+    else if (sys::kWindows && !r.empty() && r[0] != '/') r = "//" + r;
     return r;
 }
 std::vector<std::string> LspFramer::feed(const char* p, size_t n) {

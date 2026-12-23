@@ -10,11 +10,19 @@
 // What Nib needs from the operating system besides a window. One implementation per system: src/posix for macOS.
 // Paths are UTF-8 and use "/" everywhere. Functions that can fail return false and say why in plain words.
 namespace sys {
+#ifdef _WIN32
+constexpr bool kWindows = true;
+#else
+constexpr bool kWindows = false;
+#endif
+
 std::string home();                                   // the user's folder, or ""
 std::string cacheFolder();                            // for files that can be made again
 std::string tempFolder(const std::string& prefix);    // a new private folder, or ""
 std::string realPath(const std::string& path);        // links resolved, or "" if it does not exist
 bool isAbsolute(const std::string& path);
+bool isRoot(const std::string& folder);                // nothing is above it
+std::string typed(const std::string& path);            // a path as people write it here, with "/"
 std::filesystem::path native(const std::string& path);  // for the standard library's file functions
 
 struct FileInfo { bool folder = false, regular = false; long long size = 0, modified = 0; };  // modified in nanoseconds
@@ -52,6 +60,7 @@ int processId();
 
 // The command, set up so that it has no network and writes only inside these folders. Empty if the system cannot do that.
 std::vector<std::string> confined(std::vector<std::string> argv, const std::vector<std::string>& writable);
-std::vector<std::string> pythonFolders(const std::string& version);  // where an interpreter of this version may be
+bool canConfine();
+std::vector<std::string> pythonPrograms(const std::string& version);  // where an interpreter of this version may be, best first
 std::string installHint(const std::string& program);  // how to get it, as a sentence, or ""
 }

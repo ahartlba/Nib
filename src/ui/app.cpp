@@ -962,6 +962,7 @@ std::set<std::string> App::contexts() const {
     on("editorHasSelection", e && e->main().hasSelection());
     on("editorHasMultipleSelections", e && e->cursors.size() > 1);
     on("overlayVisible", focus_ != Focus::Terminal && (focus_ != Focus::Editor || hover_.open || (plain && (find_.open || search_.open || problems_.open))));
+    on("terminalTextSelected", !term_.tabs.empty() && term_.tabs[term_.active].sel && term_.tabs[term_.active].sel->first != term_.tabs[term_.active].sel->second);
     if (e) c.insert("editorLangId=" + e->doc->lang->id);
     return c;
 }
@@ -1019,7 +1020,7 @@ bool App::listKey(const std::string& k) {
     else if (focus_ == Focus::Scm) { sel = &scm_.sel; n = (int)scm_.rows.size(); }
     else if (focus_ == Focus::Problems) { sel = &problems_.sel; for (auto& d : docs()) n += (int)d->allDiagnostics().size(); }
     if (!sel) return false;
-    int step = k == "down" || k == "ctrl+n" ? 1 : k == "up" || k == "ctrl+p" ? -1 : k == "pagedown" ? 10 : k == "pageup" ? -10 : 0;
+    int step = k == "down" || (!sys::kWindows && k == "ctrl+n") ? 1 : k == "up" || (!sys::kWindows && k == "ctrl+p") ? -1 : k == "pagedown" ? 10 : k == "pageup" ? -10 : 0;
     if (step) {
         if (n) *sel = std::abs(step) == 1 ? (*sel + step + n) % n : std::clamp(*sel + step, 0, n - 1);
         if (focus_ == Focus::Palette && *sel < (int)pal_.shown.size() && pal_.shown[*sel].preview) pal_.shown[*sel].preview();
@@ -1038,7 +1039,7 @@ bool App::listKey(const std::string& k) {
         if (k == "space") { activateTree(*sel); if (!r.dir) focus_ = Focus::Tree; return true; }
         if (k == "enter") { activateTree(*sel); return true; }
         if (k == "f2") { run("renameFile"); return true; }
-        if (k == "cmd+backspace") { run("deleteFile"); return true; }
+        if (k == words::kDeleteKey) { run("deleteFile"); return true; }
     }
     if (k != "enter") return false;
     if (focus_ == Focus::Palette) {
@@ -1102,6 +1103,11 @@ bool App::terminalKey(const std::string& k) {
     touch();
     return true;
 }
+// On Windows Ctrl belongs to the shell and to shortcuts alike. Like VS Code, the ones for getting around win.
+static bool skipsShell(const std::string& c) {
+    static const std::set<std::string> ours = {"ctrl+p", "ctrl+b", "ctrl+j", "ctrl+c", "ctrl+v", "ctrl+insert", "shift+insert", "ctrl+pageup", "ctrl+pagedown", "ctrl+,", "ctrl+=", "ctrl+-", "ctrl+0", "f1", "f10", "f11", "alt+f4"};
+    return ours.count(c) || startsWith(c, "ctrl+shift+") || (c.size() == 6 && startsWith(c, "ctrl+") && isdigit((unsigned char)c[5]));
+}
 bool App::key(const std::vector<std::string>& cands) {
     blinkFrom_ = now_; blinkOn_ = true;
     if (!marked_.empty()) return false;
@@ -1116,7 +1122,7 @@ bool App::key(const std::vector<std::string>& cands) {
     if (focus_ == Focus::Terminal) {
         // The shell gets everything except Cmd shortcuts and the terminal toggle.
         for (auto& c : cands)
-            if (c.find("cmd+") != std::string::npos || c == "ctrl+`" || c == "ctrl+shift+`" || c == "ctrl+tab" || c == "ctrl+shift+tab") if (runBinding(c)) return true;
+            if (c.find("cmd+") != std::string::npos || (sys::kWindows && skipsShell(c)) || c == "ctrl+`" || c == "ctrl+shift+`" || c == "ctrl+tab" || c == "ctrl+shift+tab") if (runBinding(c)) return true;
         for (auto& c : cands) if (terminalKey(c)) return true;
         return false;
     }
@@ -1271,7 +1277,8 @@ void App::registerCommands() {
 
     // Files
     add("workbench.action.files.newUntitledFile", "New File", [this] { newFile(); });
-    add("workbench.action.files.openFileFolder", "Open File or Folder\u2026", [this] { for (auto& p : platform_.openDialog()) openPath(p); });
+    add("workbench.action.files.openFileFolder", sys::kWindows ? "Open File\u2026" : "Open File or Folder\u2026", [this] { for (auto& p : platform_.openDialog(false)) openPath(p); });
+    if (sys::kWindows) add("workbench.action.files.openFolder", "Open Folder\u2026", [this] { for (auto& p : platform_.openDialog(true)) openPath(p); });  // there one dialog cannot offer both
     add("workbench.action.openRecent", "Open Recent Folder\u2026", [this] {
         pal_.all.clear();
         for (auto& f : folders_) pal_.all.push_back({f.substr(f.rfind('/') + 1), relative(dirName(f)), "", {}, [this, f] { openFolder(f); }, nullptr});
@@ -1303,7 +1310,7 @@ void App::registerCommands() {
         if (root_.empty()) return newFile();
         std::string dir = treeDir(), rel = dir == root_ ? "" : dir.substr(root_.size() + 1) + "/";
         prompt("New file, relative to the project", rel, [this](const std::string& v) {
-            std::string name = trim(v);
+            std::string name = sys::typed(trim(v));
             if (name.empty() || name.back() == '/') return;
             std::string p = sys::isAbsolute(name) ? name : root_ + "/" + name;
             if (fileExists(p)) return void(openFile(p));
@@ -1318,7 +1325,7 @@ void App::registerCommands() {
         if (root_.empty()) return toast("Open a folder first");
         std::string dir = treeDir();
         prompt("New folder in " + dir.substr(dir.rfind('/') + 1), "", [this, dir](const std::string& v) {
-            std::string name = trim(v), p = dir + "/" + name;
+            std::string name = sys::typed(trim(v)), p = dir + "/" + name;
             if (name.empty() || sys::isAbsolute(name)) return;
             if (fileExists(p)) return toast(name + " already exists", true);
             sys::makeFolders(dirName(p));
@@ -1344,7 +1351,7 @@ void App::registerCommands() {
         std::string from = fileTarget();
         if (from.empty() || from == root_) return;
         prompt("Rename " + from.substr(from.rfind('/') + 1), from.substr(from.rfind('/') + 1), [this, from](const std::string& v) {
-            std::string name = trim(v), to = dirName(from) + "/" + name;
+            std::string name = sys::typed(trim(v)), to = dirName(from) + "/" + name;
             if (name.empty() || name.find('/') != std::string::npos || to == from) return;
             if (fileExists(to) && lower(to) != lower(from)) return toast(name + " already exists", true);
             if (std::string err; !sys::move(from, to, err)) return toast("Cannot rename: " + err, true);
@@ -1371,6 +1378,7 @@ void App::registerCommands() {
     add("workbench.action.openGlobalKeybindings", "Open Keyboard Shortcuts (JSON)", [this] { openFile(config_.keysPath()); });
     add("workbench.action.newWindow", "New Window", [this] { platform_.newWindow(); });
     add("workbench.action.closeWindow", "Close Window", [this] { platform_.quit(); });
+    if (sys::kWindows) add("workbench.action.showMenu", "Show Menu", [this] { if (std::string c = platform_.mainMenu(); !c.empty()) run(c); });
     add("workbench.action.quit", "Quit Nib", [this] { platform_.quit(); });
     add("workbench.action.toggleFullScreen", "Toggle Full Screen", [this] { platform_.fullScreen(); });
     add("workbench.action.zoomIn", "Larger Text", [this] { zoom(1); });
@@ -1401,12 +1409,12 @@ void App::registerCommands() {
 
     // Panels
     add("workbench.action.toggleSidebarVisibility", "Toggle File Tree", [this] {
-        if (root_.empty() && !scm_.on) return run("workbench.action.files.openFileFolder");
+        if (root_.empty() && !scm_.on) return run(words::kOpenFolder);
         tree_.open = !tree_.open;
         if (tree_.open) refreshTree(); else if (focus_ == Focus::Tree || focus_ == Focus::Scm || focus_ == Focus::ScmText) focus_ = Focus::Editor;
     });
     add("workbench.view.explorer", "Focus File Tree", [this] {
-        if (root_.empty()) return run("workbench.action.files.openFileFolder");
+        if (root_.empty()) return run(words::kOpenFolder);
         if (focus_ == Focus::Tree) { focus_ = Focus::Editor; return; }
         tree_.open = true;
         scm_.on = false;
@@ -1449,6 +1457,7 @@ void App::registerCommands() {
             out += (l == a.line ? "" : "\n") + s;
         }
         if (!out.empty()) platform_.setClipboard(out);
+        if (sys::kWindows) v.sel.reset();  // so that Ctrl+C interrupts again
     });
     add("workbench.action.terminal.paste", "", [this] {
         if (term_.tabs.empty()) return;

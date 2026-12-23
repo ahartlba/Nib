@@ -13,7 +13,7 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
-#include "process.h"
+#include "programs.h"
 #include "text.h"
 
 struct Terminal::Shared {

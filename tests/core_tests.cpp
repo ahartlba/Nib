@@ -1,10 +1,9 @@
 #include <set>
 #include <cmath>
-#include <stdlib.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <mutex>
 #include <random>
@@ -16,7 +15,9 @@
 #include "git.h"
 #include "grid.h"
 #include "project.h"
+#include "programs.h"
 #include "python.h"
+#include "system.h"
 #include "terminal.h"
 #include "texlint.h"
 #include "texpreview.h"
@@ -40,7 +41,7 @@ template <class F> bool pump(F done, int ms) {
         if (std::chrono::steady_clock::now() > end) return false;
         std::function<void()> f;
         { std::lock_guard l(qm); if (!queue.empty()) { f = std::move(queue.front()); queue.pop_front(); } }
-        if (f) f(); else usleep(2000);
+        if (f) f(); else std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     return true;
 }
@@ -268,19 +269,32 @@ static void testDiff() {
         CHECK(ok);
     }
 }
+static void makeDir(const std::string& p) { std::string e; sys::makeFolder(p, e); }
 static void testFiles(const std::string& dir) {
     std::string err, p = dir + "/crlf.txt";
     writeTextFile(p, "a\r\nb\r\n");
-    chmod(p.c_str(), 0755);
-    symlink(p.c_str(), (dir + "/link.txt").c_str());
+    namespace fs = std::filesystem;
+    std::error_code no;
+    if (!sys::kWindows) fs::permissions(sys::native(p), fs::perms(0755));
+    fs::create_symlink(sys::native(p), sys::native(dir + "/link.txt"), no);
+    CHECK(!no);
     auto d = Document::open(dir + "/link.txt", err);
     CHECK(d && d->crlf && d->lineCount() == 3);
     d->apply({{{{0, 1}, {0, 1}}, "ü\nz"}});
     CHECK(d->dirty() && d->save(err) && !d->dirty() && !d->changedOnDisk());
     EQ(readTextFile(p), "aü\r\nz\r\nb\r\n");
-    struct stat st;
-    lstat((dir + "/link.txt").c_str(), &st); CHECK(S_ISLNK(st.st_mode));
-    stat(p.c_str(), &st); CHECK((st.st_mode & 0777) == 0755);
+    CHECK(fs::is_symlink(sys::native(dir + "/link.txt")));
+    CHECK(sys::kWindows || (fs::status(sys::native(p)).permissions() & fs::perms(0777)) == fs::perms(0755));
+    {
+        // Moving, copying and the names Windows has trouble with
+        std::string e, deep = dir;
+        for (int i = 0; i < 12; i++) { deep += "/a rather long folder name \xC3\xBC"; makeDir(deep); }
+        CHECK(sys::saveFile(deep + "/x.txt", "deep", e)); EQ(readTextFile(deep + "/x.txt"), "deep");
+        CHECK(sys::duplicate(deep + "/x.txt", deep + "/y.txt", e) && !sys::duplicate(deep + "/x.txt", deep + "/y.txt", e) && !e.empty());
+        CHECK(sys::duplicate(dir + "/a rather long folder name \xC3\xBC", dir + "/copy", e) && sys::entries(dir + "/copy").size() == 1);
+        CHECK(sys::move(deep + "/y.txt", dir + "/z.txt", e) && !fileExists(deep + "/y.txt")); EQ(readTextFile(dir + "/z.txt"), "deep");
+        CHECK(!sys::readFile(dir + "/nothing", deep, e) && !e.empty());
+    }
     writeTextFile(p, "new\r\nb\r\nlast");
     CHECK(d->changedOnDisk() && d->reload(err) && !d->dirty());
     EQ(d->text(), "new\nb\nlast");
@@ -321,6 +335,20 @@ static void testConfig(const std::string& dir) {
         d.apply({{{{1, 0}, {1, 0}}, "{ "}});
         CHECK(d.bracketDepth(3) == 2 && d.bracketDepth(4) == 1);
     }
+    {
+        // The Windows shortcuts: known commands, no Mac keys, and nothing bound twice for the same situation.
+        std::set<std::string> known = {"workbench.action.files.openFolder", "workbench.action.showMenu"}, seen;
+        for (auto& b : defaultBindings(false)) known.insert(b.command);
+        for (auto& b : defaultBindings(true)) {
+            std::string k = b.chords[0] + (b.chords.size() > 1 ? " " + b.chords[1] : "");
+            if (!known.count(b.command)) printf("unknown command %s\n", b.command.c_str());
+            CHECK(known.count(b.command) && k.find("cmd") == std::string::npos);
+            if (!seen.insert(k + "|" + b.when).second) { printf("bound twice: %s\n", k.c_str()); CHECK(false); }
+            CHECK(b.chords.size() > 1 || k != "ctrl+k");
+        }
+    }
+    EQ(dirName("C:/a/b"), "C:/a"); EQ(dirName("C:/a"), "C:/"); EQ(dirName("C:/"), "C:/"); EQ(dirName("/a"), "/"); EQ(dirName("a"), ".");
+    EQ(uriToPath("file:///c%3A/a%20b/x.c"), "C:/a b/x.c"); EQ(pathToUri("C:/a b/x.c"), "file:///C:/a%20b/x.c"); EQ(uriToPath("file:///a/b"), "/a/b");
     std::string err;
     CHECK(c.setValue("editor.fontFamily", "Geist Mono", err) && c.setValue("editor.rulers", Json::array({80, 100}), err) && c.setValue("editor.cursorStyle", "block", err) && c.setValue("languages", Json::object(), err));
     CHECK(c.filesChanged());
@@ -339,7 +367,7 @@ static void testConfig(const std::string& dir) {
     CHECK(c.setValue("editor.fontSize", 20, err)); c.load(""); CHECK(c.settings.fontSize == 20);
     {
         std::string p = dir + "/py";
-        for (auto* x : {"", "/.git", "/.venv", "/.venv/lib", "/.venv/lib/python3.11", "/sub", "/other"}) mkdir((p + x).c_str(), 0755);
+        for (auto* x : {"", "/.git", "/.venv", "/.venv/lib", "/.venv/lib/python3.11", "/sub", "/other"}) makeDir((p + x));
         EQ(pythonEnv(p).version, "");
         writeTextFile(p + "/pyproject.toml", "[project]\nrequires-python = \">=3.10,<4\"\n");
         EQ(pythonEnv(p).version, "3.10");
@@ -355,7 +383,7 @@ static void testConfig(const std::string& dir) {
         EQ(pythonVersionIn(">= 13.3, 3.13"), "3.13");
     }
     // A project folder must not be able to choose programs to run.
-    mkdir((dir + "/evil").c_str(), 0755); mkdir((dir + "/evil/.nib").c_str(), 0755);
+    makeDir((dir + "/evil")); makeDir((dir + "/evil/.nib"));
     writeTextFile(dir + "/evil/.nib/settings.json", "{\"editor.tabSize\": 3, \"terminal.shell\": \"/tmp/x\", \"lint.sbclPath\": \"/tmp/x\", \"languages\": {\"python\": {\"servers\": [[\"/tmp/x\"]]}}}");
     c.load(dir + "/evil");
     CHECK(c.problems.size() == 3 && c.settings.tabSize == 3 && c.settings.shell.empty() && c.settings.sbcl == "sbcl" && c.settings.languages["python"].servers[0][0] == "pyright-langserver");
@@ -388,16 +416,21 @@ static void testScreen() {
         CHECK(ok);
     }
 }
-static void testShell() {
+static void testShell(const std::string& dir) {
     std::string err;
-    auto t = Terminal::start("/bin/sh", "/tmp", 80, 24, err);
+    auto t = Terminal::start(sys::kWindows ? "" : "/bin/sh", dir, 80, 24, err);
     CHECK(t != nullptr);
-    if (!t) return;
-    t->write("echo $((40+2))-ok; stty size\n");
-    auto has = [&](const char* w) { for (int i = 0; i < t->screen.lineTotal(); i++) if (rowText(t->screen.lineAt(i)) == w) return true; return false; };
-    CHECK(pump([&] { return has("42-ok") && has("24 80"); }, 5000));
-    t->write("exit\n");
-    CHECK(pump([&] { return t->exited; }, 5000));
+    if (!t) { printf("%s\n", err.c_str()); return; }
+    t->write(sys::kWindows ? "\"$(40+2)-ok\"; $s = $Host.UI.RawUI.WindowSize; \"$($s.Height) $($s.Width)\"; $PWD.Path\r" : "echo $((40+2))-ok; stty size\n");
+    auto has = [&](const std::string& w) { for (int i = 0; i < t->screen.lineTotal(); i++) if (rowText(t->screen.lineAt(i)) == w) return true; return false; };
+    bool ok = pump([&] { return has("42-ok") && has("24 80"); }, sys::kWindows ? 40000 : 5000);
+    if (!ok) for (int i = 0; i < t->screen.lineTotal(); i++) if (auto r = rowText(t->screen.lineAt(i)); !r.empty()) printf("| %s\n", r.c_str());
+    CHECK(ok);
+    t->resize(100, 30);
+    t->write(sys::kWindows ? "$s = $Host.UI.RawUI.WindowSize; \"$($s.Height) $($s.Width)\"\r" : "stty size\n");
+    CHECK(pump([&] { return has("30 100"); }, 10000));
+    t->write(sys::kWindows ? "exit\r" : "exit\n");
+    CHECK(pump([&] { return t->exited; }, 10000));
 }
 static void testTex() {
     auto kinds = [](const char* file, const std::string& text) {
@@ -454,11 +487,11 @@ static void testTex() {
     EQ(texRootHint("%!TEX root = ../main.tex\n"), "../main.tex");
     { Ed e("|", "latex"); e->type("$"); EQ(e.show(), "$|$"); e->type("x"); e->type("$"); EQ(e.show(), "$x$|"); e->type("'"); EQ(e.show(), "$x$'|"); }
     { Ed e("|", "cpp"); e->type("$"); EQ(e.show(), "$|"); }
-    if (!findProgram("pdflatex").empty()) {
+    if (sys::canConfine() && !findProgram("pdflatex").empty()) {
         // A document must not be able to run commands or write outside its own temporary folder.
-        const char* home = getenv("HOME");
-        std::string bad = std::string(home) + "/nib-tex-test-escape", work = "/tmp";
-        unlink(bad.c_str());
+        std::string home = sys::home();
+        std::string bad = home + "/nib-tex-test-escape", work = "/tmp";
+        sys::removeFile(bad);
         TexShot shot{TexShot::Math, {}, "$x\\immediate\\write18{touch " + bad + "}\\newwrite\\w\\immediate\\openout\\w=" + bad + " \\immediate\\write\\w{x}\\immediate\\closeout\\w$"};
         int left = 0;
         auto run = [&](TexSetup s, TexShot sh, bool pdfWanted, const char* want) {
@@ -477,9 +510,9 @@ static void testTex() {
         run({"\\documentclass{article}\\usepackage{fontspec}\\newcommand{\\zz}{z}", work, "lualatex"}, fine, true, "");
         run({"", work, "lualatex"}, {TexShot::Math, {}, "$x\\directlua{os.execute('touch " + bad + "') local f=io.open('" + bad + "','w') if f then f:write('x') f:close() end}$"}, true, "");
         CHECK(pump([&] { return !left; }, 40000));
-        CHECK(access(bad.c_str(), F_OK) != 0);
-        unlink(bad.c_str());
-    } else printf("skipped: pdflatex is not installed\n");
+        CHECK(!fileExists(bad));
+        sys::removeFile(bad);
+    } else printf("skipped: pdflatex\n");
     if (findProgram("chktex").empty()) { printf("skipped: chktex is not installed\n"); return; }
     std::vector<Diagnostic> got; bool done = false;
     std::string text = "\t\\textbf{\"a\"} \\ldots\nb {\n";
@@ -561,7 +594,7 @@ static void benchmark() {
     printf("1M lines (%zu MB): load %.0f ms, highlight all %.0f ms, keystroke %.3f ms, newline %.2f ms, find %zu hits %.0f ms\n", big.size() >> 20, load, lex, type, nl, n, msSince(t));
 }
 static void testProject(const std::string& dir) {
-    writeTextFile(dir + "/a.py", "import os\n"); writeTextFile(dir + "/b.py", "x = 1\nimport sys\n"); mkdir((dir + "/skip").c_str(), 0755); writeTextFile(dir + "/skip/c.py", "import re\n");
+    writeTextFile(dir + "/a.py", "import os\n"); writeTextFile(dir + "/b.py", "x = 1\nimport sys\n"); makeDir((dir + "/skip")); writeTextFile(dir + "/skip/c.py", "import re\n");
     std::vector<std::string> files; bool done = false; std::vector<SearchHit> hits;
     indexFiles(dir, {"sk?p", "*.nothing"}, [&](auto f) { files = f; done = true; });
     CHECK(pump([&] { return done; }, 5000) && files.size() == 3);
@@ -604,23 +637,24 @@ static void testGit(const std::string& tmp) {
     EQ(timeAgo(now + 5, now), "just now"); EQ(timeAgo(now - 60, now), "1 minute ago"); EQ(timeAgo(now - 86400 * 21, now), "3 weeks ago"); EQ(timeAgo(now - 86400 * 364, now), "12 months ago"); EQ(timeAgo(now - 86400 * 800, now), "2 years ago");
 
     std::string repo = tmp + "/repo";
-    mkdir(repo.c_str(), 0755); mkdir((repo + "/sub").c_str(), 0755);
+    const std::string odd1 = sys::kWindows ? "\xC3\xBC'q.txt" : "\xC3\xBC\"q.txt";  // Windows allows neither " nor * in names
+    makeDir(repo); makeDir((repo + "/sub"));
     runGit(repo, {"init", "-q", "-b", "main"}, true);
     std::string body; for (int i = 1; i <= 40; i++) body += "line " + std::to_string(i) + "\n";
     writeTextFile(repo + "/sub/a b.txt", body); writeTextFile(repo + "/gone.txt", "bye\n");
     runGit(repo, {"add", "-A"}, true); runGit(repo, {"commit", "-qm", "First\n\nWith a body"}, true);
-    rename((repo + "/sub/a b.txt").c_str(), (repo + "/sub/\xC3\xBC\"q.txt").c_str()); remove((repo + "/gone.txt").c_str());
+    std::string e; CHECK(sys::move(repo + "/sub/a b.txt", repo + "/sub/" + odd1, e)); sys::removeFile(repo + "/gone.txt");
     size_t p = body.find("line 20\n"); body.replace(p, 7, "line XX"); body += "-- tail\n";
-    writeTextFile(repo + "/sub/\xC3\xBC\"q.txt", body);
+    writeTextFile(repo + "/sub/" + odd1, body);
     runGit(repo, {"add", "-A"}, true); runGit(repo, {"commit", "-qm", "Second"}, true);
-    const std::string name = "sub/\xC3\xBC\"q.txt";
-    auto b = parseBlame(runGit(repo + "/sub", {"blame", "--porcelain", "--no-textconv", "HEAD", "--", "\xC3\xBC\"q.txt"}));
+    const std::string name = "sub/" + odd1;
+    auto b = parseBlame(runGit(repo + "/sub", {"blame", "--porcelain", "--no-textconv", "HEAD", "--", odd1}));
     CHECK(b.commits.size() == 2 && b.line.size() == 41);
     if (b.line.size() == 41) {
         EQ(b.commits[b.line[0]].subject, "First"); EQ(b.commits[b.line[19]].subject, "Second"); EQ(b.commits[b.line[40]].subject, "Second");
         EQ(b.commits[b.line[0]].author, "Ada"); EQ(b.commits[b.line[0]].mail, "ada@example.com"); CHECK(b.orig[20] == 21 && b.commits[0].time > 1700000000);
     }
-    auto log = parseLog(runGit(repo + "/sub", {"log", "--follow", "--name-status", kGitLogFormat, "--", "\xC3\xBC\"q.txt"}), name);
+    auto log = parseLog(runGit(repo + "/sub", {"log", "--follow", "--name-status", kGitLogFormat, "--", odd1}), name);
     CHECK(log.size() == 2);
     if (log.size() == 2) { EQ(log[0].subject, "Second"); EQ(log[1].path, "sub/a b.txt"); }
     DiffView v;
@@ -644,22 +678,22 @@ static void testGit(const std::string& tmp) {
     };
     auto changes = [&] { return parseChanges(runGit(repo, {"status", "--porcelain=v1", "-b", "-z", "-uall"})); };
     auto say = [](const std::vector<GitFile>& v) { std::string s; for (auto& g : v) s += std::string(s.empty() ? "" : ", ") + g.state + " " + (g.from.empty() ? "" : g.from + " > ") + g.path; return s; };
-    std::string star = "*.txt";
+    std::string star = sys::kWindows ? "[o]ther.txt" : "*.txt";
     writeTextFile(repo + "/" + star, "star\n"); writeTextFile(repo + "/other.txt", "o\n"); writeTextFile(repo + "/" + name, body + "one\n");
-    EQ(changes().branch, "main"); EQ(say(changes().open), "M " + name + ", ? *.txt, ? other.txt");
+    EQ(changes().branch, "main"); EQ(say(changes().open), "M " + name + ", ? " + star + ", ? other.txt");
     CHECK(write({"add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"}, star + '\0' + name + '\0').first == 0);
     writeTextFile(repo + "/" + name, body + "one\ntwo\n");
-    EQ(say(changes().staged), "A *.txt, M " + name); EQ(say(changes().open), "M " + name + ", ? other.txt");  // the star is a name, not a pattern
+    EQ(say(changes().staged), "A " + star + ", M " + name); EQ(say(changes().open), "M " + name + ", ? other.txt");  // the star is a name, not a pattern
     CHECK(write({"reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"}, star + '\0').first == 0);
     EQ(say(changes().staged), "M " + name);
     CHECK(write({"-c", "user.name=Ada", "-c", "user.email=a@x", "commit", "-F", "-"}, "Third \"quoted\" # kept\n", false).first == 0);
-    EQ(trim(runGit(repo, {"log", "-1", "--format=%s"})), "Third \"quoted\" # kept"); EQ(say(changes().open), "M " + name + ", ? *.txt, ? other.txt");
+    EQ(trim(runGit(repo, {"log", "-1", "--format=%s"})), "Third \"quoted\" # kept"); EQ(say(changes().open), "M " + name + ", ? " + star + ", ? other.txt");
     auto none = write({"-c", "user.name=Ada", "-c", "user.email=a@x", "commit", "-F", "-"}, "x\n", false);
     CHECK(none.first != 0 && !none.second.empty());
     auto odd = parseChanges(std::string("## main...origin/main [ahead 2, behind 13]\0R  new\0old\0RM b\0a\0UU c\0 D d\0!! e\0", 73));
     CHECK(odd.ahead == 2 && odd.behind == 13); EQ(odd.upstream, "origin/main"); EQ(say(odd.staged), "R old > new, R a > b"); EQ(say(odd.open), "M b, U c, D d");
     EQ(parseChanges(std::string("## No commits yet on dev\0", 25)).branch, "dev"); EQ(parseChanges(std::string("## HEAD (no branch)\0", 20)).branch, "");
-    runGit(repo, {"checkout", "-q", "--", "."}, true); remove((repo + "/" + star).c_str()); remove((repo + "/other.txt").c_str());
+    runGit(repo, {"checkout", "-q", "--", "."}, true); sys::removeFile(repo + "/" + star); sys::removeFile(repo + "/other.txt");
     body += "one\n";
 
     // A repository must not be able to start programs through its own settings.
@@ -687,24 +721,25 @@ static void testGit(const std::string& tmp) {
 }
 // Usage: nib_tests [group...]. Groups are independent, so ctest -j runs them side by side.
 int main(int argc, char** argv) {
+#ifdef SIGPIPE
     signal(SIGPIPE, SIG_IGN);
+#endif
     postMain = [](std::function<void()> f) { std::lock_guard l(qm); queue.push_back(std::move(f)); };
-    char tmp[] = "/tmp/nib-test-XXXXXX";
-    std::string dir = absolutePath(mkdtemp(tmp));
+    std::string dir = sys::tempFolder("nib-test");
+    if (dir.empty()) { printf("no temporary folder\n"); return 1; }
     std::vector<std::string> groups(argv + 1, argv + argc);
     if (groups.empty()) groups = {"unit", "git", "shell", "lisp", "tex", "clangd", "pyright-langserver", "ruff", "bench"};
     for (auto& g : groups) {
         if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testRandomEdits(); testDiff(); testTabOut(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); }
         else if (g == "git") testGit(dir);
-        else if (g == "shell") testShell();
+        else if (g == "shell") testShell(dir);
         else if (g == "lisp") testLisp();
         else if (g == "tex") testTex();
         else if (g == "bench") benchmark();
         else testLsp(dir, g);
     }
-    bool gone = false;
-    runAsync({"rm", "-rf", dir}, "", "", [&](int, std::string) { gone = true; });
-    pump([&] { return gone; }, 3000);
+    std::error_code ignored;
+    std::filesystem::remove_all(sys::native(dir), ignored);
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

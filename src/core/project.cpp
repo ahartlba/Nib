@@ -4,17 +4,21 @@
 #include <thread>
 #include <unordered_map>
 #include "config.h"
-#include "process.h"
+#include "programs.h"
 #include "system.h"
 #include "text.h"
 
 bool isDir(const std::string& p) { auto f = sys::fileInfo(p); return f && f->folder; }
 bool fileExists(const std::string& p) { return sys::fileInfo(p).has_value(); }
 bool dirExists(const std::string& p) { return isDir(p); }
-std::string dirName(const std::string& p) { size_t s = p.rfind('/'); return s == std::string::npos ? "." : s ? p.substr(0, s) : "/"; }
+std::string dirName(const std::string& p) {
+    size_t s = p.rfind('/');
+    if (s == std::string::npos) return ".";
+    return s && p[s - 1] != ':' ? p.substr(0, s) : p.substr(0, s + 1);  // the top is "/" or "C:/"
+}
 std::string absolutePath(const std::string& p) {
     if (auto r = sys::realPath(p); !r.empty()) return r;
-    if (auto r = sys::realPath(dirName(p)); !r.empty()) return r + "/" + p.substr(p.rfind('/') + 1);
+    if (auto r = sys::realPath(dirName(p)); !r.empty()) return r + (r.back() == '/' ? "" : "/") + p.substr(p.rfind('/') + 1);
     return p;
 }
 bool excluded(const std::string& name, const std::vector<std::string>& patterns) {
@@ -24,7 +28,7 @@ bool excluded(const std::string& name, const std::vector<std::string>& patterns)
 std::vector<FileEntry> listDir(const std::string& path) {
     std::vector<FileEntry> v;
     for (auto& e : sys::entries(path)) {
-        if (e.name == ".git" || e.name == ".DS_Store") continue;
+        if (e.name == ".git" || e.name == ".DS_Store" || (sys::kWindows && lower(e.name) == "desktop.ini")) continue;
         v.push_back({e.name, e.kind == sys::Entry::Folder || (e.kind == sys::Entry::Link && isDir(path + "/" + e.name))});
     }
     std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.dir != b.dir ? a.dir : lower(a.name) < lower(b.name); });

@@ -5,6 +5,8 @@ Usage: ui_tests.py path/to/Nib [--shots DIR] [scenario...]
 """
 import concurrent.futures, json, os, shutil, subprocess, sys, tempfile, time
 
+WINDOWS = os.name == "nt"
+
 CPP = '''#include "mesh.h"
 #include <cstdio>
 
@@ -231,6 +233,37 @@ S = {
 AGAIN = {"picturesvg": [["until", "Q40 0 60", 500], ["expect", "panes", 2], ["key", "cmd+2"], ["until", "120 \u00d7 80", 3000]], "gridsession": [["wait", 300], ["expect", "grid", "*main.cpp / (main.cpp,*mesh.h | *shape.h)"], ["expect", "file", "mesh.h"], ["expect", "line", 3]]}
 
 
+# ---- Windows: the scenarios are written with the Mac's shortcuts.
+KEYS = {"cmd+up": "ctrl+home", "cmd+down": "ctrl+end", "cmd+backspace": "delete", "ctrl+-": "alt+left", "ctrl+shift+-": "alt+right", "alt+cmd+f": "ctrl+h", "alt+cmd+c": "alt+c", "ctrl+cmd+left": "ctrl+alt+left"}
+# Need programs or a sandbox that are not there.
+MAC_ONLY = {"lisp", "latex", "texpreview"}
+# Steps that differ, by scenario: what is there, what takes its place.
+INSTEAD = {
+    "typing": [(["key", "ctrl+k"], [])],
+    "terminal": [(["text", "echo $((6*7))-yes; ls"], [["text", "echo \"$(6*7)-yes\"; ls"]]), (["text", "printf '\\033[32mgreen\\033[0m \\033[1;34mblue\\033[0m\\n'"], [["text", "Write-Host green -ForegroundColor Green"]])],
+    "gitrevert": [(["wait", 2500], [["wait", 9000]])],
+    "picture": [(["open", "pics/full.heic"], []), (["until", "300 \u00d7 200  HEIC", 3000], [])],
+}
+
+
+def for_windows(name, steps):
+    out, chord = [], False
+    for s in steps:
+        for old, new in INSTEAD.get(name, []):
+            if s == old:
+                out += new
+                break
+        else:
+            if s[0] == "key":
+                k = s[1] if chord else KEYS.get(s[1], s[1])
+                s = ["key", k.replace("cmd+", "ctrl+")]
+                chord = s[1] == "ctrl+k" and not chord
+            elif s[0] == "until":
+                s = ["until", s[1], (s[2] if len(s) > 2 else 8000) * 3 + 2000]  # slower machines
+            out.append(s)
+    return out
+
+
 def pictures(proj):
     """Writes a see-through PNG, and the same in other formats."""
     import struct, zlib
@@ -243,25 +276,32 @@ def pictures(proj):
     png(proj + "/pics/ring.png", 600, 400, lambda x, y: (30, 90, 200, 255) if 100 < ((x - 300) ** 2 + (y - 200) ** 2) ** 0.5 < 160 else (0, 0, 0, 0))
     png(proj + "/pics/tiny.png", 8, 8, lambda x, y: (250, 240, 200, 255) if (x + y) % 2 else (0, 0, 0, 0))
     png(proj + "/pics/full.png", 300, 200, lambda x, y: (x * 255 // 300, y * 255 // 200, 120, 255))
-    for kind, ext in (("jpeg", "jpg"), ("gif", "gif"), ("tiff", "tiff"), ("bmp", "bmp"), ("heic", "heic")):
+    if WINDOWS:
+        full = proj.replace("/", "\\") + "\\pics\\full."
+        make = "Add-Type -AssemblyName System.Drawing; $p = [System.Drawing.Image]::FromFile('" + full + "png');" + "".join(f"$p.Save('{full}{ext}', [System.Drawing.Imaging.ImageFormat]::{kind});" for kind, ext in (("Jpeg", "jpg"), ("Gif", "gif"), ("Tiff", "tiff"), ("Bmp", "bmp")))
+        subprocess.run(["powershell", "-NoProfile", "-Command", make], check=True, capture_output=True)
+    for kind, ext in () if WINDOWS else (("jpeg", "jpg"), ("gif", "gif"), ("tiff", "tiff"), ("bmp", "bmp"), ("heic", "heic")):
         subprocess.run(["sips", "-s", "format", kind, proj + "/pics/full.png", "--out", proj + "/pics/full." + ext], check=True, capture_output=True)
     with open(proj + "/pics/broken.png", "w") as f:
         f.write("not a picture")
-    with open(proj + "/pics/plot.svg", "w") as f:
+    with open(proj + "/pics/plot.svg", "w", newline="\n") as f:
         f.write(SVG)
 
 
 def run(nib, name, shots):
     file, extra, steps = S[name]
+    if WINDOWS:
+        steps = for_windows(name, steps)
     d = os.path.realpath(tempfile.mkdtemp(prefix="nib-ui-"))
     try:
         proj = os.path.join(d, "demo")
         for f, text in FILES.items():
             os.makedirs(os.path.dirname(os.path.join(proj, f)), exist_ok=True)
-            with open(os.path.join(proj, f), "w") as h:
+            with open(os.path.join(proj, f), "w", encoding="utf-8", newline="\n") as h:
                 h.write(text)
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", proj]
         subprocess.run(git + ["init", "-q", "-b", "main"], check=True)
+        subprocess.run(git + ["config", "core.autocrlf", "false"], check=True)
         subprocess.run(git + ["add", "-A"], check=True)
         subprocess.run(git + ["commit", "-qm", "init"], check=True)
         if name.startswith("git"):
@@ -270,12 +310,12 @@ def run(nib, name, shots):
             path = os.path.join(proj, M)
             with open(path) as h:
                 text = h.read()
-            with open(path, "w") as h:
+            with open(path, "w", newline="\n") as h:
                 h.write(text.replace("value * 2", "2 * value").replace("    return 0;\n", "    // Report success\n    return 0;\n"))
             subprocess.run(git + ["commit", "-qam", "Double from the left\n\nReads better next to the formula.", "--author=Grace Hopper <grace@example.com>"], check=True)
             with open(path) as h:
                 text = h.read()
-            with open(path, "w") as h:
+            with open(path, "w", newline="\n") as h:
                 h.write(text.replace("    Mesh m;\n", "    Mesh mesh;\n    Mesh other;\n").replace("int main() {", "int main(int argc, char** argv) {").replace("#include <cstdio>\n", ""))
             os.remove(os.path.join(proj, "README.md"))
             for k, v in (("user.name", "Eve"), ("user.email", "eve@example.com"), ("commit.gpgsign", "false")):
@@ -294,13 +334,13 @@ def run(nib, name, shots):
             if s[0] == "shot":
                 if not shots:
                     continue
-                s = ["shot", os.path.join(shots, s[1] + ".png")]
+                s = ["shot", os.path.join(shots, s[1] + ".png").replace("\\", "/")]
             if s[0] == "write":
-                s = ["write", os.path.join(proj, s[1]), s[2]]
+                s = ["write", os.path.join(proj, s[1]).replace("\\", "/"), s[2]]
             if s[0] == "files":
-                s = ["files", os.path.join(proj, s[1]), *s[2:]]
+                s = ["files", os.path.join(proj, s[1]).replace("\\", "/"), *s[2:]]
             if s[0] == "open":
-                s = ["open", os.path.join(proj, s[1])]
+                s = ["open", os.path.join(proj, s[1]).replace("\\", "/")]
             real.append(s)
         script = os.path.join(d, "s.json")
         with open(script, "w") as h:
@@ -308,12 +348,12 @@ def run(nib, name, shots):
         args = [nib, "--script", script, "--config", d + "/cfg", "--state", d + "/state"] + (extra or ["--dark"]) + [proj, os.path.join(proj, file)]
         env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
         began = time.time()
-        r = subprocess.run(args, capture_output=True, text=True, timeout=55, env=env, stdin=subprocess.DEVNULL)
+        r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150 if WINDOWS else 55, env=env, stdin=subprocess.DEVNULL)
         if name in AGAIN and r.returncode == 0:
             # Started once more without files, as from the Dock.
             with open(script, "w") as h:
                 json.dump(AGAIN[name], h)
-            r = subprocess.run(args[:-2], capture_output=True, text=True, timeout=30, env=env, stdin=subprocess.DEVNULL)
+            r = subprocess.run(args[:-2], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60 if WINDOWS else 30, env=env, stdin=subprocess.DEVNULL)
         return r.returncode == 0 and "script ok" in r.stdout, (r.stdout + r.stderr)[-2500:], time.time() - began
     except subprocess.TimeoutExpired as e:
         return False, "timed out\n" + str(e.stdout)[-1500:], 55
@@ -328,7 +368,9 @@ def main():
         shots = os.path.abspath(a[1])
         os.makedirs(shots, exist_ok=True)
         a = a[2:]
-    names = a or list(S)
+    names = a or [n for n in S if not WINDOWS or n not in MAC_ONLY]
+    if WINDOWS:
+        sys.stdout.reconfigure(encoding="utf-8")
     bad = 0
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for name, (ok, out, took) in zip(names, pool.map(lambda n: run(nib, n, shots), names)):

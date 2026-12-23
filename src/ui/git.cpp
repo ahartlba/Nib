@@ -6,7 +6,7 @@
 
 static const std::vector<std::string> kPatch = {"--no-ext-diff", "--no-textconv", "--submodule=short", "-M", "-U3", "--src-prefix=a/", "--dst-prefix=b/"};
 static std::string baseName(const std::string& p) { return p.substr(p.rfind('/') + 1); }
-static std::string existingDir(std::string p) { while (p.size() > 1 && !isDir(p)) p = dirName(p); return p; }
+static std::string existingDir(std::string p) { while (!sys::isRoot(p) && p != "." && !isDir(p)) p = dirName(p); return p; }
 static std::vector<std::string> contentLines(std::string s) {
     if (startsWith(s, "\xEF\xBB\xBF")) s.erase(0, 3);
     auto r = ::split(s, '\n');

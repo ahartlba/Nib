@@ -1,0 +1,33 @@
+#pragma once
+#include <functional>
+#include <string>
+#include "app.h"
+
+// Runs the app without a window, for tests: nib --script steps.json. Steps:
+//   ["key", "cmd+p"]  ["text", "abc"]  ["run", "command.id"]  ["wait", 200]  ["shot", "file.png"]
+//   ["until", "text that must appear in the state", 5000]  ["click", x, y, "shift+alt", clicks]
+//   ["drag", x0, y0, x1, y1, "shift+alt"]  ["move", x, y]  ["wheel", n, "ctrl", precise]  ["pinch", 0.1]  ["scroll", dx, dy]  ["state", "file.json"]
+//   ["expect", "key", "value"]  ["dark", 1]  ["size", w, h]  ["answer", 0]
+struct ScriptHost {
+    float w, h;
+    int &dark, &answer;           // of the platform: canned replies
+    std::string &choice, &clip;
+    std::function<void(float, float, const std::function<void(Canvas&)>&)> rehearse;
+    std::function<bool(const std::string&, float, float, const std::function<void(Canvas&)>&)> shot;
+    std::function<void(int, bool ctrl, bool precise)> wheel;
+};
+class Script {
+public:
+    Script(App& app, ScriptHost host) : app_(app), host_(std::move(host)) {}
+    bool load(const std::string& file);
+    int step(double now);  // to be called about 120 times per second; the exit code once it is done, else -1
+
+private:
+    App& app_;
+    ScriptHost host_;
+    Json steps_;
+    size_t at_ = 0;
+    double waitUntil_ = 0, nextTick_ = 0;
+    std::string waitFor_;
+    int fails_ = 0;
+};

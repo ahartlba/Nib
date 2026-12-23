@@ -25,6 +25,8 @@ std::string tempFolder(const std::string& prefix) {
     return real.empty() ? dir : real;
 }
 bool isAbsolute(const std::string& p) { return !p.empty() && p[0] == '/'; }
+bool isRoot(const std::string& p) { return p.size() <= 1; }
+std::string typed(const std::string& p) { return p; }
 std::filesystem::path native(const std::string& p) { return p; }
 
 std::optional<FileInfo> fileInfo(const std::string& p) {
@@ -139,7 +141,8 @@ std::vector<std::string> confined(std::vector<std::string> argv, const std::vect
     argv.insert(argv.begin(), {"/usr/bin/sandbox-exec", "-p", profile, "/usr/bin/env"});
     return argv;
 }
-std::vector<std::string> pythonFolders(const std::string& v) {
+bool canConfine() { return true; }
+std::vector<std::string> pythonPrograms(const std::string& v) {
     std::vector<std::string> dirs = {"/opt/homebrew/opt/python@" + v + "/bin", "/usr/local/opt/python@" + v + "/bin", "/Library/Frameworks/Python.framework/Versions/" + v + "/bin"};
     for (auto& [base, prefix] : std::vector<std::pair<std::string, std::string>>{{home() + "/.local/share/uv/python", "cpython-" + v}, {home() + "/.pyenv/versions", v}}) {
         std::vector<std::string> found;
@@ -147,6 +150,8 @@ std::vector<std::string> pythonFolders(const std::string& v) {
         std::sort(found.begin(), found.end());
         dirs.insert(dirs.end(), found.begin(), found.end());
     }
+    for (auto& d : dirs) d += "/python" + v;
+    dirs.push_back("python" + v);
     return dirs;
 }
 std::string installHint(const std::string& p) {

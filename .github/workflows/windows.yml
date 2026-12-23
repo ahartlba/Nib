@@ -1,0 +1,44 @@
+name: Windows
+on:
+  push:
+    branches: [main, windows]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: python tests/ci.py Configure cmake -S . -B build -A x64
+      - name: Build
+        run: python tests/ci.py Build cmake --build build --config Release --parallel -- /nologo /v:minimal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nib for Windows
+          path: build/Nib
+      - name: Language servers
+        run: |
+          npm install --global --silent pyright
+          pip install --quiet ruff pillow
+      - name: Engine tests
+        if: ${{ !cancelled() }}
+        run: python tests/ci.py Engine ctest --test-dir build -C Release -E "^ui$" -j 4 --output-on-failure --timeout 180
+      - name: Interface tests
+        if: ${{ !cancelled() }}
+        run: python tests/ci.py Interface python tests/ui_tests.py build/Nib/Nib.exe --shots shots
+      - name: Screenshots
+        if: ${{ !cancelled() }}
+        run: python tests/ci.py --pictures shots/palette.png shots/light.png shots/grid-tabs.png shots/terminal.png shots/jetbrains.png shots/picture-svg.png shots/git-hover.png shots/whitespace-tree.png shots/welcome.png shots/scm.png
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Screenshots
+          path: shots

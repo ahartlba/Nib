@@ -1,7 +1,7 @@
 #include "texlint.h"
 #include <algorithm>
 #include <map>
-#include "process.h"
+#include "programs.h"
 #include "system.h"
 #include "text.h"
 

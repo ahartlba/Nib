@@ -258,7 +258,7 @@ void App::pull() {
 
 bool App::scmKey(const std::string& k) {
     auto& s = scm_;
-    if (k == "cmd+enter") { commit(); return true; }
+    if (k == words::kCommitKey) { commit(); return true; }
     if (focus_ == Focus::ScmText) {
         if (k != "enter" && k != "tab" && k != "down") return false;
         if (!s.rows.empty()) focus_ = Focus::Scm;
@@ -270,7 +270,7 @@ bool App::scmKey(const std::string& k) {
     auto& r = s.rows[s.sel];
     if (k == "space" || (k == "enter" && r.title)) { stage(scmFiles(s.sel), !r.staged); return true; }
     if (k == "enter") { openScm(s.sel); return true; }
-    if (k == "cmd+backspace" && !r.staged) { discard(scmFiles(s.sel)); return true; }
+    if (k == words::kDeleteKey && !r.staged) { discard(scmFiles(s.sel)); return true; }
     return false;
 }
 void App::scmMenu(int i) {
@@ -357,7 +357,7 @@ void App::drawScm(Canvas& c) {
     Box field{b.x + 12, b.y + 38, w - 24, 32};
     c.rect(field, t.background, 8);
     c.frame(field, focus_ == Focus::ScmText ? t.accent.alpha(0.7f) : t.border, 8);
-    drawField(c, *s.message, {field.x + 10, field.y + 4, field.w - 20, field.h - 8}, "Message (\u2318\u21a9 commits)", focus_ == Focus::ScmText, Focus::ScmText);
+    drawField(c, *s.message, {field.x + 10, field.y + 4, field.w - 20, field.h - 8}, words::kCommitHint, focus_ == Focus::ScmText, Focus::ScmText);
     size_t staged = s.now.staged.size(), open = s.now.open.size();
     bool ready = s.busy.empty() && staged + open > 0;
     button({field.x, field.bottom() + 6, field.w, 28}, !s.busy.empty() ? s.busy + "\u2026" : staged ? "Commit " + plural(staged, "Staged File") : open ? "Commit All (" + plural(open, "File") + ")" : "Nothing to Commit",

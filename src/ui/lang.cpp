@@ -71,7 +71,7 @@ static void headerIsCpp(LspClient& c, Document& d) {
     std::vector<Json> cmd = {"clang++", "-xc++-header"};
     std::string cwd = dirName(d.path);
     bool flags = false;
-    for (std::string p = cwd; p.size() > 1; p = dirName(p)) {
+    for (std::string p = cwd; !sys::isRoot(p); p = dirName(p)) {
         if (fileExists(p + "/compile_commands.json") || fileExists(p + "/build/compile_commands.json")) return;
         if (!flags && fileExists(p + "/compile_flags.txt")) {
             flags = true;
@@ -219,7 +219,7 @@ bool App::requestPreview(Pos p) {
     auto* e = editor();
     if (!config_.settings.texPreview || e->doc->lang->family != Lang::Tex || e->doc->lineCount() > 50000) return false;
     TexShot shot = texShotAt(*e->doc, p);
-    if (shot.kind == TexShot::None) return false;
+    if (shot.kind == TexShot::None || (shot.kind != TexShot::Image && !sys::canConfine())) return false;
     hover_.shot = shot;
     TexSetup setup = texSetupFor(*e->doc);
     char colour[8];

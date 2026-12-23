@@ -29,6 +29,7 @@ struct LoadedPicture {
     int frames = 1;
     long long bytes = 0;
     std::string kind, error;
+    void judge(const std::vector<uint32_t>& pixels);  // sets opaque and pale
 };
 bool isPicture(const std::string& path);  // by the name; SVG counts as text
 bool isSvg(const std::string& path);
@@ -41,7 +42,7 @@ public:
     virtual void after(int ms, std::function<void()> f) = 0;
     virtual std::string clipboard() = 0;
     virtual void setClipboard(const std::string& s) = 0;
-    virtual std::vector<std::string> openDialog() = 0;                    // files or one folder
+    virtual std::vector<std::string> openDialog(bool folder) = 0;         // files, or folders where the system asks for them separately
     virtual std::string saveDialog(const std::string& dir, const std::string& name) = 0;
     virtual int confirm(const std::string& title, const std::string& detail, const std::vector<std::string>& buttons) = 0;
     virtual int menu(const std::vector<std::string>& items) = 0;  // context menu at the pointer; "" is a separator, -1 means dismissed
@@ -61,6 +62,7 @@ public:
     virtual void dropImage(int id) = 0;
     virtual void newWindow() = 0;
     virtual void quit() = 0;
+    virtual std::string mainMenu() { return ""; }  // where the menus are not part of the screen: shows them, returns the command
 };
 
 struct Mouse {
@@ -79,6 +81,7 @@ struct Pane {
     Editor* current() const { return active >= 0 && active < (int)tabs.size() ? tabs[active].get() : nullptr; }
 };
 
+std::string keyLabel(const std::string& chord);  // a shortcut as it is shown
 bool suggestByte(const Document& d, unsigned char c);  // part of a name that completion can finish
 
 class App {
@@ -106,6 +109,8 @@ public:
     int resizing() const { return resize_; }  // over a pane border: 1 moves sideways, 2 up and down
     void scroll(float dx, float dy, bool precise);
     void setFullScreen(bool on) { fullScreen_ = on; touch(); }
+    void setWindowButtons(float left, float right) { leftButtons_ = left; rightButtons_ = right; touch(); }  // room the window's own buttons take in the title area
+    void imagesLost();  // the graphics card was reset
     bool inTitleBar(float x, float y) const;  // empty title area that should drag the window
 
     bool frame(Canvas& c, double now);  // returns true while something is animating
@@ -354,6 +359,7 @@ private:
     struct { bool on = false, outside = false; float x = 0, y = 0; std::string label, path; std::weak_ptr<Editor> tab; std::function<void()> click; Box mark; } dnd_;
     int activePane_ = 0, untitled_ = 0;
     bool fullScreen_ = false;  // no window buttons to keep clear of
+    float leftButtons_ = 84, rightButtons_ = 0;
     std::map<Document*, DocInfo> infos_;
     std::vector<std::pair<std::string, Pos>> closed_;
     std::vector<std::string> files_, recent_, folders_;
