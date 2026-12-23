@@ -38,7 +38,7 @@ add_library(nibcore STATIC ${NIB_SYSTEM}
   src/core/syntax.cpp src/core/terminal.cpp src/core/texlint.cpp src/core/texpreview.cpp src/core/text.cpp)
 target_include_directories(nibcore PUBLIC src/core)
 if(WIN32)
-  target_link_libraries(nibcore PUBLIC ole32 shell32 user32)
+  target_link_libraries(nibcore PUBLIC ole32 shell32 user32 advapi32)
 endif()
 
 enable_testing()

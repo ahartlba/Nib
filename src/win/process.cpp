@@ -100,6 +100,8 @@ bool Launch::prepare(const std::vector<std::string>& given, std::string& error, 
         std::erase_if(env, [&](auto& e) { return lower(e.substr(0, name.size())) == name; });
         env.push_back(v);
     };
+    // cmd.exe and others look for programs in the current folder first, which is the project. Not for the terminal, where people type.
+    if (extra.empty()) set("NoDefaultCurrentDirectoryInExePath=1");
     for (auto& v : extra) set(v);
     for (size_t i = 0; i < vars; i++) set(given[i]);
     environment.clear();

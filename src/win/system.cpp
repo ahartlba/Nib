@@ -224,13 +224,24 @@ bool replaceFile(const std::string& from, const std::string& to) {
 bool makeFolder(const std::string& p, std::string& error) { return done(CreateDirectoryW(path(p).c_str(), nullptr), error); }
 void makeFolders(const std::string& p) { std::error_code ignored; std::filesystem::create_directories(native(p), ignored); }
 bool move(const std::string& from, const std::string& to, std::string& error) { return done(MoveFileExW(path(from).c_str(), path(to).c_str(), 0), error); }
+// By hand, because the standard library gives up on paths longer than 260 characters.
+static bool copyTree(const std::string& from, const std::string& to, std::string& error) {
+    if (!done(CreateDirectoryW(path(to).c_str(), nullptr), error)) return false;
+    for (auto& e : entries(from)) {
+        std::string a = from + "/" + e.name, b = to + "/" + e.name;
+        if (e.kind == Entry::Folder) { if (!copyTree(a, b, error)) return false; }
+        else if (e.kind == Entry::Link) {
+            std::error_code c;
+            std::filesystem::copy_symlink(native(a), native(b), c);
+            if (c) { error = errorText((DWORD)c.value()); return false; }
+        } else if (!done(CopyFileW(path(a).c_str(), path(b).c_str(), TRUE), error)) return false;
+    }
+    return true;
+}
 bool duplicate(const std::string& from, const std::string& to, std::string& error) {
-    if (fileInfo(to)) { error = errorText(ERROR_ALREADY_EXISTS); return false; }
-    if (auto f = fileInfo(from); f && !f->folder) return done(CopyFileW(path(from).c_str(), path(to).c_str(), TRUE), error);
-    std::error_code e;
-    std::filesystem::copy(native(from), native(to), std::filesystem::copy_options::recursive | std::filesystem::copy_options::copy_symlinks, e);
-    if (e) error = errorText((DWORD)e.value());
-    return !e;
+    if (GetFileAttributesW(path(to).c_str()) != INVALID_FILE_ATTRIBUTES) { error = errorText(ERROR_ALREADY_EXISTS); return false; }
+    auto f = fileInfo(from);
+    return f && f->folder ? copyTree(from, to, error) : done(CopyFileW(path(from).c_str(), path(to).c_str(), TRUE), error);
 }
 void removeFile(const std::string& p) { DeleteFileW(path(p).c_str()); }
 void removeEmptyFolder(const std::string& p) { RemoveDirectoryW(path(p).c_str()); }
@@ -272,7 +283,13 @@ std::vector<std::string> confined(std::vector<std::string>, const std::vector<st
 std::vector<std::string> pythonPrograms(const std::string& v) {
     std::string flat = v, local = folder(L"LOCALAPPDATA"), files = folder(L"ProgramFiles");
     std::erase(flat, '.');
-    std::vector<std::string> r = {local + "/Programs/Python/Python" + flat + "/python.exe", files + "/Python" + flat + "/python.exe", "C:/Python" + flat + "/python.exe"};
+    std::vector<std::string> r;
+    for (HKEY top : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {  // where installers write it down
+        wchar_t exe[1024];
+        DWORD size = sizeof exe;
+        if (!RegGetValueW(top, wide("Software\\Python\\PythonCore\\" + v + "\\InstallPath").c_str(), L"ExecutablePath", RRF_RT_REG_SZ, nullptr, exe, &size)) r.push_back(fromPath(exe));
+    }
+    for (auto& p : {local + "/Programs/Python/Python" + flat + "/python.exe", files + "/Python" + flat + "/python.exe", "C:/Python" + flat + "/python.exe"}) r.push_back(p);
     for (auto& [base, prefix] : std::vector<std::pair<std::string, std::string>>{{folder(L"APPDATA") + "/uv/python", "cpython-" + v}, {home() + "/.pyenv/pyenv-win/versions", v}}) {
         std::vector<std::string> found;
         for (auto& e : entries(base)) if (startsWith(e.name, prefix) && (e.name.size() == prefix.size() || !isdigit((unsigned char)e.name[prefix.size()]))) found.push_back(base + "/" + e.name + "/python.exe");

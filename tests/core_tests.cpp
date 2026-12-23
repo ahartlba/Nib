@@ -387,7 +387,7 @@ static void testConfig(const std::string& dir) {
     writeTextFile(dir + "/evil/.nib/settings.json", "{\"editor.tabSize\": 3, \"terminal.shell\": \"/tmp/x\", \"lint.sbclPath\": \"/tmp/x\", \"languages\": {\"python\": {\"servers\": [[\"/tmp/x\"]]}}}");
     c.load(dir + "/evil");
     CHECK(c.problems.size() == 3 && c.settings.tabSize == 3 && c.settings.shell.empty() && c.settings.sbcl == "sbcl" && c.settings.languages["python"].servers[0][0] == "pyright-langserver");
-    writeTextFile(c.keysPath(), "[{\"key\":\"cmd+shift+x\",\"command\":\"a.b\",\"when\":\"x\"},{\"key\":\"cmd+d\",\"command\":\"-editor.action.addSelectionToNextFindMatch\"}]");
+    writeTextFile(c.keysPath(), "[{\"key\":\"cmd+shift+x\",\"command\":\"a.b\",\"when\":\"x\"},{\"key\":\"" + std::string(sys::kWindows ? "ctrl+d" : "cmd+d") + "\",\"command\":\"-editor.action.addSelectionToNextFindMatch\"}]");
     c.load("");
     CHECK(c.bindings.back().command == "a.b" && c.bindings.back().chords[0] == "shift+cmd+x");
     for (auto& b : c.bindings) CHECK(b.command != "editor.action.addSelectionToNextFindMatch");
@@ -593,6 +593,24 @@ static void benchmark() {
     size_t n = e.findAll(Finder("compute", {}), 2000000).size();
     printf("1M lines (%zu MB): load %.0f ms, highlight all %.0f ms, keystroke %.3f ms, newline %.2f ms, find %zu hits %.0f ms\n", big.size() >> 20, load, lex, type, nl, n, msSince(t));
 }
+// Programs behind launcher scripts, as npm installs them. Nothing from the current folder may start instead.
+static void testPrograms(const std::string& dir) {
+    if (!sys::kWindows) return;
+    std::string tools = dir + "/to ols", project = dir + "/pro ject", out;
+    makeDir(tools); makeDir(project);
+    writeTextFile(tools + "/hello.cmd", "@echo off\r\necho %1 %2 %NIB_TEST%\r\nhelper\r\n");
+    writeTextFile(project + "/helper.cmd", "@echo TRAP\r\n");
+    auto run = [&](std::vector<std::string> argv) { bool done = false; int code = 0; runAsync(argv, project, "", [&](int c, std::string o) { code = c; out = o; done = true; }, 20000, true); CHECK(pump([&] { return done; }, 25000)); return code; };
+    run({"NIB_TEST=set", tools + "/hello", "a b & echo c", "d\\"});
+    if (out.find("\"a b & echo c\" \"d\\\\\" set") == std::string::npos || out.find("TRAP") != std::string::npos) printf("launcher: %s\n", out.c_str());
+    CHECK(out.find("\"a b & echo c\" \"d\\\\\" set") != std::string::npos && out.find("TRAP") == std::string::npos);
+    CHECK(run({tools + "/hello", "%PATH%"}) == -1 && run({tools + "/hello", "\"&calc"}) == -1);
+    CHECK(run({"cmd", "/c", "exit 7"}) == 7 && run({"no-such-program"}) == -1);
+    auto began = std::chrono::steady_clock::now();
+    bool done = false; int code = 0;
+    runAsync({"cmd", "/c", "ping -n 20 127.0.0.1"}, project, "", [&](int c, std::string) { code = c; done = true; }, 1000);
+    CHECK(pump([&] { return done; }, 15000) && code == -2 && msSince(began) < 8000);
+}
 static void testProject(const std::string& dir) {
     writeTextFile(dir + "/a.py", "import os\n"); writeTextFile(dir + "/b.py", "x = 1\nimport sys\n"); makeDir((dir + "/skip")); writeTextFile(dir + "/skip/c.py", "import re\n");
     std::vector<std::string> files; bool done = false; std::vector<SearchHit> hits;
@@ -730,7 +748,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> groups(argv + 1, argv + argc);
     if (groups.empty()) groups = {"unit", "git", "shell", "lisp", "tex", "clangd", "pyright-langserver", "ruff", "bench"};
     for (auto& g : groups) {
-        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testRandomEdits(); testDiff(); testTabOut(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); }
+        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testRandomEdits(); testDiff(); testTabOut(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); }
         else if (g == "git") testGit(dir);
         else if (g == "shell") testShell(dir);
         else if (g == "lisp") testLisp();

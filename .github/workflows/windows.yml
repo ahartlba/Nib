@@ -13,6 +13,8 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-2022
+    outputs:
+      built: ${{ steps.build.outcome }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
@@ -30,18 +32,58 @@ jobs:
       - name: Language servers
         run: |
           npm install --global --silent pyright
-          pip install --quiet ruff pillow
+          pip install --quiet ruff
       - name: Engine tests
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python tests/ci.py Engine ctest --test-dir build -E "^ui$" -j 4 --output-on-failure --timeout 180
-      - name: Interface tests
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: python tests/ci.py Interface python tests/ui_tests.py build/Nib/Nib.exe --shots shots
-      - name: Screenshots
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: python tests/ci.py --pictures shots/palette.png shots/light.png shots/grid-tabs.png shots/terminal.png shots/jetbrains.png shots/picture-svg.png shots/git-hover.png shots/whitespace-tree.png shots/welcome.png shots/scm.png
-      - uses: actions/upload-artifact@v5
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+
+  # The whole app without a window, spread over several machines.
+  interface:
+    needs: windows
+    if: ${{ !cancelled() && needs.windows.outputs.built == 'success' }}
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
         with:
-          name: Screenshots
+          name: Nib for Windows
+          path: Nib
+      - uses: actions/setup-python@v6
+        with:
+          python-version: |
+            3.9
+            3.12
+      - name: Tell Windows about both Pythons
+        shell: pwsh
+        run: |
+          foreach ($v in "3.9", "3.12") {
+            $exe = Get-Item "$env:RUNNER_TOOL_CACHE/Python/$v.*/x64/python.exe" | Select-Object -Last 1
+            $key = "HKCU:/Software/Python/PythonCore/$v/InstallPath"
+            New-Item $key -Force | Out-Null
+            Set-ItemProperty $key ExecutablePath $exe.FullName
+          }
+      - name: Language servers
+        run: |
+          npm install --global --silent pyright
+          pip install --quiet ruff pillow
+      - name: Interface tests
+        run: python tests/ci.py Interface python tests/ui_tests.py Nib/Nib.exe --shots shots --part ${{ matrix.part }}/3
+      - name: Screenshots
+        if: ${{ !cancelled() }}
+        run: |
+          python tests/ci.py --pictures shots/palette.png shots/light.png
+      - name: Screenshots 2
+        if: ${{ !cancelled() }}
+        run: |
+          python tests/ci.py --pictures shots/terminal.png shots/git-hover.png
+          python tests/ci.py --pictures shots/grid-tabs.png shots/jetbrains.png
+          python tests/ci.py --pictures shots/whitespace-tree.png shots/picture-svg.png
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: Screenshots ${{ matrix.part }}
           path: shots

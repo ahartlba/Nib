@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drives the real app without a window. Every scenario gets its own project, settings and process.
 
-Usage: ui_tests.py path/to/Nib [--shots DIR] [scenario...]
+Usage: ui_tests.py path/to/Nib [--shots DIR] [--part 1/3] [scenario...]
 """
 import concurrent.futures, json, os, shutil, subprocess, sys, tempfile, time
 
@@ -241,6 +241,7 @@ MAC_ONLY = {"lisp", "latex", "texpreview"}
 INSTEAD = {
     "typing": [(["key", "ctrl+k"], [])],
     "terminal": [(["text", "echo $((6*7))-yes; ls"], [["text", "echo \"$(6*7)-yes\"; ls"]]), (["text", "printf '\\033[32mgreen\\033[0m \\033[1;34mblue\\033[0m\\n'"], [["text", "Write-Host green -ForegroundColor Green"]])],
+    "texpairs": [(["text", "\\begin{enu"], [["text", "\\begin{enumerate}"]]), (["until", "\"enumerate", 9000], []), (["key", "tab"], [])],  # the list of names comes with TeX
     "gitrevert": [(["wait", 2500], [["wait", 9000]])],
     "picture": [(["open", "pics/full.heic"], []), (["until", "300 \u00d7 200  HEIC", 3000], [])],
 }
@@ -352,7 +353,7 @@ def run(nib, name, shots):
         if name in AGAIN and r.returncode == 0:
             # Started once more without files, as from the Dock.
             with open(script, "w") as h:
-                json.dump(AGAIN[name], h)
+                json.dump(for_windows(name, AGAIN[name]) if WINDOWS else AGAIN[name], h)
             r = subprocess.run(args[:-2], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60 if WINDOWS else 30, env=env, stdin=subprocess.DEVNULL)
         return r.returncode == 0 and "script ok" in r.stdout, (r.stdout + r.stderr)[-2500:], time.time() - began
     except subprocess.TimeoutExpired as e:
@@ -368,7 +369,12 @@ def main():
         shots = os.path.abspath(a[1])
         os.makedirs(shots, exist_ok=True)
         a = a[2:]
+    part, parts = 1, 1
+    if a and a[0] == "--part":  # e.g. 2/3
+        part, parts = map(int, a[1].split("/"))
+        a = a[2:]
     names = a or [n for n in S if not WINDOWS or n not in MAC_ONLY]
+    names = names[part - 1::parts]
     if WINDOWS:
         sys.stdout.reconfigure(encoding="utf-8")
     bad = 0
