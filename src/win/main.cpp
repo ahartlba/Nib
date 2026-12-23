@@ -818,7 +818,10 @@ static LONG WINAPI reportCrash(EXCEPTION_POINTERS* x) {
     printf("CRASH %08lx in thread %lu\n", x ? x->ExceptionRecord->ExceptionCode : 0, GetCurrentThreadId());
     HANDLE p = GetCurrentProcess();
     SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
-    SymInitialize(p, nullptr, TRUE);
+    wchar_t folder[32768];
+    GetModuleFileNameW(nullptr, folder, 32768);
+    if (wchar_t* cut = wcsrchr(folder, L'\\')) *cut = 0;
+    SymInitializeW(p, folder, TRUE);
     CONTEXT c;
     if (x) c = *x->ContextRecord; else RtlCaptureContext(&c);
     STACKFRAME64 f{};

@@ -217,6 +217,10 @@ S = {
     "zoom": (M, [], [["move", 500, 300], ["wheel", 1, "ctrl"], ["expect", "fontSize", 14], ["wheel", 1, "ctrl"], ["expect", "fontSize", 15], ["wheel", -1, "ctrl"], ["expect", "fontSize", 14], ["wheel", -1, ""], ["expect", "fontSize", 14],
         ["wheel", 30, "ctrl", True], ["expect", "fontSize", 15.5], ["pinch", 0.02], ["pinch", 0.02], ["expect", "fontSize", 16], ["pinch", 0.5], ["wait", 200], ["shot", "zoom-big"], ["wait", 500], ["open", "../cfg/settings.json"], ["until", "\\\"editor.fontSize\\\": 24", 1000],
         ["key", "ctrl+tab"], ["pinch", 9], ["expect", "fontSize", 72], ["wait", 50], ["pinch", -0.95], ["expect", "fontSize", 6], ["wait", 50], ["key", "cmd+0"], ["expect", "fontSize", 13], ["wheel", 1, "ctrl"], ["expect", "fontSize", 14]]),
+    # Zooming with the pointer below a short text leaves the text where it is.
+    "zoomshort": ("notes/a.txt", [], [["move", 500, 600], ["wheel", 1, "ctrl"], ["wait", 50], ["wheel", 1, "ctrl"], ["wait", 100], ["expect", "fontSize", 15], ["expect", "top", 1]]),
+    # Closes normally although a server could not start.
+    "noserver": (P, [], [["until", "no-such-server is not installed", 9000]]),
     # The clicked line must still be under the pointer after zooming.
     "anchor": ("new.txt", [], [["clip", "\n".join(f"line {i}" for i in range(1, 401))], ["key", "cmd+v"], ["key", "ctrl+g"], ["text", "200"], ["key", "enter"], ["wait", 500], ["move", 600, 500], ["click", 600, 500], ["key", "end"], ["text", "X"], ["wait", 700],
         *[["wheel", 1, "ctrl"], ["wait", 40]] * 8, ["expect", "fontSize", 21], ["wait", 300], ["click", 600, 500], ["key", "end"], ["text", "Y"], ["until", "XY\\n", 300], ["wait", 700],
@@ -323,6 +327,10 @@ def run(nib, name, shots):
                 subprocess.run(git + ["config", k, v], check=True)
         if name.startswith("picture"):
             pictures(proj)
+        if name == "noserver":
+            os.makedirs(d + "/cfg")
+            with open(d + "/cfg/settings.json", "w") as h:
+                h.write('{"languages": {"python": {"servers": [["no-such-server"]]}}}')
         if name == "gitscm":
             subprocess.run(["git", "init", "-q", "--bare", d + "/remote.git"], check=True)
             subprocess.run(git + ["remote", "add", "origin", d + "/remote.git"], check=True)

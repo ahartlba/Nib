@@ -894,6 +894,7 @@ bool App::prepareQuit() {
     return true;
 }
 void App::tick(double now) {
+    if (!now_) toast_.until += now;  // a message from before the clock was known
     now_ = now;
     bool on = !config_.settings.cursorBlink || fmod(now - blinkFrom_, 1.06) < 0.53;
     if (on != blinkOn_ && active_) { blinkOn_ = on; touch(); }
@@ -1524,7 +1525,7 @@ std::string App::debugState() const {
         auto list = [](const std::vector<GitFile>& v) { std::string s; for (auto& g : v) s += (s.empty() ? "" : ", ") + std::string(1, g.state) + " " + g.path; return s; };
         j.set("staged", list(scm_.now.staged)); j.set("open", list(scm_.now.open)); j.set("message", scm_.message->doc->text());
         j.set("sync", std::to_string(scm_.now.ahead) + "/" + std::to_string(scm_.now.behind) + " " + scm_.now.upstream); j.set("sidebar", !tree_.open ? "" : scm_.on ? "changes" : "files");
-        j.set("treeTop", std::to_string((int)tree_.scroll)); j.set("scmSel", scm_.sel);
+        j.set("top", editor() ? 1 + (int)std::lround(editor()->targetY / std::max(1.f, lineH_)) : 0); j.set("treeTop", std::to_string((int)tree_.scroll)); j.set("scmSel", scm_.sel);
     }
     j.set("panes", (int)panes_.size());
     { std::vector<std::string> n; for (auto& p : panes_) { std::string t; for (int i = 0; i < (int)p.tabs.size(); i++) t += (i ? "," : "") + std::string(i == p.active ? "*" : "") + p.tabs[i]->doc->name(); n.push_back(t); } j.set("grid", grid_.describe(n)); }

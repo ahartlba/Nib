@@ -47,7 +47,7 @@ std::vector<std::shared_ptr<LspClient>> App::clientsFor(Document& d) {
         std::string err;
         if (!c->start(err)) {
             crashes_[key] = 3;
-            c = nullptr;
+            servers_.erase(key);
             if (hinted_.insert(cmd[0]).second) {
                 std::string how = sys::installHint(cmd[0]);
                 toast(err + (how.empty() ? "" : ". " + how), true);

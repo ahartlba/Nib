@@ -82,13 +82,13 @@ jobs:
         run: python tests/ci.py Interface python tests/ui_tests.py Nib/Nib.exe --shots shots --part ${{ matrix.part }}/3
       - name: Closing while work is going on
         if: ${{ !cancelled() && matrix.part == 1 }}
-        run: python tests/ci.py Closing python tests/ui_tests.py Nib/Nib.exe --repeat 20 texpairs session
+        run: python tests/ci.py Closing python tests/ui_tests.py Nib/Nib.exe --repeat 20 texpairs session noserver
       - name: Real window
         if: ${{ !cancelled() && matrix.part == 1 }}
         run: python tests/ci.py Window python tests/window_win.py Nib/Nib.exe --shots shots
       - name: Real window pictures
         if: ${{ !cancelled() && matrix.part == 1 }}
-        run: python tests/ci.py --pictures shots/window.png shots/window-menu.png
+        run: python tests/ci.py --pictures shots/window-terminal.png shots/window-ask.png
       - name: Screenshots 1
         if: ${{ !cancelled() }}
         run: python tests/ci.py --pictures shots/terminal.png@20,920,1100,560 shots/jetbrains.png

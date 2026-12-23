@@ -170,7 +170,11 @@ void App::layout(Canvas& c) {
         for (auto& p : panes_) {
             // Zooming by hand keeps the line under the pointer where it is.
             float at = zoomAnchored_ && p.code.has(mouse_.x, mouse_.y) ? mouse_.y - p.code.y : 0, k = lineH_ / old;
-            for (auto& t : p.tabs) { t->targetY = std::max(0.0, (t->targetY + at) * k - at); t->scrollY = std::max(0.0, (t->scrollY + at) * k - at); }
+            for (auto& t : p.tabs) {
+                // But not when that would push the text out of view because the pointer is below its end.
+                double most = std::max(t->targetY * k, t->doc->lineCount() * (double)lineH_ - p.code.h);
+                for (double* y : {&t->targetY, &t->scrollY}) *y = std::clamp((*y + at) * k - at, 0.0, std::max(0.0, most));
+            }
         }
     zoomAnchored_ = false;
     term_.cell = std::max(2.f, snap(c.metrics(fontTerm_[0]).advance));
@@ -196,6 +200,7 @@ void App::placePanes() {
 }
 bool App::frame(Canvas& c, double now) {
     dt_ = (float)std::clamp(now - last_, 0.0, 0.05);
+    if (!now_) toast_.until += now;  // a message from before the clock was known
     last_ = now_ = now;
     moving_ = false;
     hand_ = overText_ = false;
@@ -827,6 +832,11 @@ void App::drawTerminal(Canvas& c) {
             while (e < r.size() && r[e].fg == k.fg && r[e].bg == k.bg && r[e].attr == k.attr) { if (r[e].width) str += r[e].ch.empty() ? " " : r[e].ch; e++; }
             Color fg = colour((k.attr & TermCell::Bold) && k.fg >= 0 && k.fg < 8 ? k.fg + 8 : k.fg, t.text), bg = colour(k.bg, t.panel);
             bool fill = k.bg >= 0;
+            // Programs that only set the background count on white or black text, which may be hard to read on this theme's colours.
+            if (fill && k.fg < 0) {
+                auto light = [](Color c) { return 0.299f * c.r + 0.587f * c.g + 0.114f * c.b; };
+                if (std::fabs(light(bg) - light(t.background)) > std::fabs(light(bg) - light(fg))) fg = t.background;
+            }
             if (k.attr & TermCell::Inverse) { std::swap(fg, bg); fill = true; }
             if (k.attr & TermCell::Dim) fg = fg.alpha(0.6f);
             float x0 = g.x + i * cw;
