@@ -71,6 +71,7 @@ void App::trimPictures() {  // photos are large, so hidden ones are read again w
 }
 void App::imagesLost() {
     for (auto& [d, v] : pictures_) v.image = 0;
+    trimNotes(true);
     previews_.clear();
     resetHover();
     touch();

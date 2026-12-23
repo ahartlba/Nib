@@ -202,8 +202,10 @@ void addChanges(DiffView& v, const std::string& path, const std::vector<std::str
         for (; i < stop; i++) { all.push_back(row('-', base[i], i + 1, 0)); minus++; }
         for (; j < m && from[j] < 0; j++) { all.push_back(row('+', now.line(j), 0, j + 1)); plus++; }
     }
+    if (now.notebook) for (auto& r : all) if (Notebook::marker(r.text)) r.text = "# " + cellTitle(r.text);
     DiffRow head = row('F', path + tally(plus, minus));
     head.path = path;
+    if (now.notebook) head.lang = now.lang;
     v.rows.push_back(head);
     if (!plus && !minus) { v.rows.push_back(row('M', "No changes since the last commit")); return; }
     const int around = 3;
@@ -315,7 +317,7 @@ std::string finishView(DiffView& v) {
         auto& r = v.rows[i];
         int n = (int)r.text.size();
         r.tokens.clear();
-        if (r.kind == 'F') lang = langForFile(r.path, "");
+        if (r.kind == 'F') lang = r.lang ? r.lang : langForFile(r.path, "");
         if (r.kind == 'F' || r.kind == 'H') before = after = 0;
         if (r.kind == 'M' || r.kind == 'H') { if (n) r.tokens.push_back({0, n, Tok::Comment}); }
         else if (r.kind == 'F') r.tokens.push_back({0, n, Tok::Function});

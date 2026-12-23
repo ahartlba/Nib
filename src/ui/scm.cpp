@@ -132,13 +132,13 @@ void App::sidePage(const GitFile& g, bool staged, bool activate) {
             std::shared_ptr<Document> d;
             if (!staged) { d = findDoc(abs); if (!d && fileExists(abs)) d = Document::open(abs, err); }
             if (!err.empty()) { if (activate) toast("Cannot open " + baseName(abs) + ": " + err, true); return; }
-            if (!d) { d = std::make_shared<Document>(); d->setText(now); }
+            if (!d) { d = Document::fromText(abs, now); }
             std::string both = std::to_string(std::hash<std::string>{}(old)) + "/" + std::to_string(std::hash<std::string>{}(d->text()));
             if (!activate && scm_.shown[key] == both) return;
             scm_.shown[key] = both;
             auto v = std::make_shared<DiffView>();
             v->key = key; v->root = top;
-            addChanges(*v, g.path, lines(old), *d);
+            addChanges(*v, g.path, d->notebook ? notebookLines(old) : lines(old), *d);
             int at = 0;
             while (at < (int)v->rows.size() && v->rows[at].kind != '+' && v->rows[at].kind != '-') at++;
             if (at == (int)v->rows.size()) at = 0;

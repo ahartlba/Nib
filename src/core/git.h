@@ -47,6 +47,7 @@ struct DiffRow {
     int oldNo = 0, newNo = 0;
     int from = 0, to = 0;  // the part that differs from its counterpart
     std::vector<Token> tokens;
+    const Lang* lang = nullptr;  // of a file, where its name does not tell
 };
 struct DiffView {
     std::string key, root;  // root is the repository

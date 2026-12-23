@@ -1,11 +1,57 @@
 #include "terminal.h"
 #include <algorithm>
 #include <cstring>
+#include "system.h"
 #include "text.h"
 
+// Breaks the lines again for another width, so that none of the text is lost.
+void Screen::reflow(std::vector<Row>& g, int& x, int& y, int c) {
+    size_t hist = history.size(), total = hist + g.size(), kept = 0, at = 0;
+    std::vector<Row> out;
+    out.reserve(total);
+    auto empty = [](const TermCell& k) { return k.ch.empty() && k.width == 1 && k.bg < 0 && !(k.attr & ~TermCell::Wrapped); };
+    Row line;
+    long caret = -1;
+    size_t begin = 0;  // where the line starts in out
+    for (size_t i = 0; i < total; i++) {
+        Row& r = i < hist ? history[i] : g[i - hist];
+        if (i == hist) kept = begin;
+        if (i == hist + y) caret = (long)line.size() + x;
+        bool more = !r.empty() && (r.back().attr & TermCell::Wrapped) && i + 1 < total;
+        size_t n = r.size();
+        // The gap before a wide character that did not fit
+        if (more && n > 1 && empty(r[n - 1])) { const Row& next = i + 1 < hist ? history[i + 1] : g[i + 1 - hist]; if (next.size() > 1 && next[1].width == 0) n--; }
+        if (!more) while (n && empty(r[n - 1])) n--;
+        for (size_t k = 0; k < n; k++) { r[k].attr &= ~TermCell::Wrapped; line.push_back(std::move(r[k])); }
+        if (more) continue;
+        for (size_t b = 0;;) {
+            size_t e = std::min(b + c, line.size());
+            if (e < line.size() && line[e].width == 0 && e > b + 1) e--;  // a wide character stays whole
+            bool last = e >= line.size();
+            if (caret >= (long)b && (last || caret < (long)e)) { at = out.size(); x = (int)std::min<long>(caret - (long)b, c - 1); caret = -1; }
+            Row row(std::make_move_iterator(line.begin() + b), std::make_move_iterator(line.begin() + e));
+            row.resize(c);
+            if (!last) row.back().attr |= TermCell::Wrapped;
+            out.push_back(std::move(row));
+            if (last) break;
+            b = e;
+        }
+        line.clear();
+        begin = out.size();
+    }
+    auto blankRow = [&](const Row& r) { return std::all_of(r.begin(), r.end(), empty); };
+    while (out.size() > kept + g.size() && out.size() > at + 1 && blankRow(out.back())) out.pop_back();
+    size_t top = std::min(out.size() > g.size() ? out.size() - g.size() : 0, at);
+    history.assign(std::make_move_iterator(out.begin()), std::make_move_iterator(out.begin() + top));
+    while (history.size() > 10000) history.pop_front();
+    for (size_t i = 0; i < g.size(); i++) if (top + i < out.size()) g[i] = std::move(out[top + i]); else g[i] = Row(c);
+    y = (int)(at - top);
+}
 void Screen::resize(int c, int r) {
     c = std::max(c, 2); r = std::max(r, 1);
     if (c == cols && r == rows) return;
+    // The console of Windows breaks its lines itself and sends them again.
+    if (c != cols && !grid.empty() && !sys::kWindows) { if (altActive) reflow(main_, mx_, my_, c); else reflow(grid, cx, cy, c); }
     auto fit = [&](std::vector<Row>& g, int& y, bool hist) {
         while ((int)g.size() > r) {
             if (y < (int)g.size() - 1) g.pop_back();  // drop blank lines below the cursor first
@@ -78,7 +124,7 @@ void Screen::put(uint32_t cp) {
         if (x >= 0 && grid[cy][x].ch.size() < 32) { if (grid[cy][x].ch.empty()) grid[cy][x].ch = " "; appendUtf8(grid[cy][x].ch, cp); }
         return;
     }
-    if ((wrapNext_ || cx + w > cols) && autowrap_) { cx = 0; newlineFeed(); }
+    if ((wrapNext_ || cx + w > cols) && autowrap_) { grid[cy].back().attr |= TermCell::Wrapped; cx = 0; newlineFeed(); }
     wrapNext_ = false;
     if (cx + w > cols) cx = cols - w;
     Row& row = grid[cy];

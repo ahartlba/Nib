@@ -108,7 +108,11 @@ void App::toggle(Canvas& c, Box b, const std::string& label, bool on, std::funct
 }
 void App::drawField(Canvas& c, Editor& e, Box b, const std::string& hint, bool focused, Focus focus) {
     auto& t = theme();
-    const std::string& s = e.doc->line(0);
+    const std::string plain = e.doc->line(0);
+    const bool secret = pal_.open && pal_.secret && &e == pal_.input.get();
+    // A password is drawn as stars, one for each byte.
+    std::string s = plain;
+    if (secret) { s.clear(); for (size_t i = 0; i < plain.size(); i++) s += "*"; }
     auto m = c.metrics(fontUi_);
     float base = b.y + (b.h + m.ascent - m.descent) / 2;
     int head = std::min(e.main().head.col, (int)s.size());
@@ -119,7 +123,6 @@ void App::drawField(Canvas& c, Editor& e, Box b, const std::string& hint, bool f
         float x = m.x - b.x + shift;
         size_t best = 0;
         float bd = 1e9;
-        const std::string& s = e.doc->line(0);
         for (size_t i = 0;; i = nextGrapheme(s, i)) {
             float d = std::fabs(c.measure(fontUi_, std::string_view(s).substr(0, i)) - x);
             if (d < bd) { bd = d; best = i; }
@@ -172,7 +175,7 @@ void App::layout(Canvas& c) {
             float at = zoomAnchored_ && p.code.has(mouse_.x, mouse_.y) ? mouse_.y - p.code.y : 0, k = lineH_ / old;
             for (auto& t : p.tabs) {
                 // But not when that would push the text out of view because the pointer is below its end.
-                double most = std::max(t->targetY * k, t->doc->lineCount() * (double)lineH_ - p.code.h);
+                double most = std::max(t->targetY * k, textHeight(*t) - p.code.h);
                 for (double* y : {&t->targetY, &t->scrollY}) *y = std::clamp((*y + at) * k - at, 0.0, std::max(0.0, most));
             }
         }
@@ -181,13 +184,27 @@ void App::layout(Canvas& c) {
     term_.line = std::round((float)s.terminalFontSize * 1.35f);
 
     tree_.anim = approach(tree_.anim, tree_.open ? 1 : 0, 18);
-    term_.anim = approach(term_.anim, term_.open ? 1 : 0, 18);
+    for (Dock d : {Dock::Bottom, Dock::Left, Dock::Right}) {
+        auto& p = panel(d);
+        int i = frontTerminal(d);
+        p.front = i < 0 ? nullptr : term_.tabs[i].t.get();
+        p.anim = approach(p.anim, term_.open && i >= 0 ? 1 : 0, 18);
+    }
     problems_.anim = approach(problems_.anim, problems_.open ? 1 : 0, 18);
     float left = tree_.anim * (std::min(250.f, width_ * 0.35f) + kGap);
-    float low = std::max(term_.anim * std::clamp(height_ * 0.38f, 150.f, 420.f), problems_.anim * std::clamp(height_ * 0.26f, 120.f, 260.f));
-    if (low > 0) low += kGap * std::max(term_.anim, problems_.anim);
-    work_ = {left, 0, width_ - left, height_ - low};
+    float below = panel(Dock::Bottom).anim, l = panel(Dock::Left).anim * (panelSize(Dock::Left) + kGap), r = panel(Dock::Right).anim * (panelSize(Dock::Right) + kGap);
+    float low = std::max(below * panelSize(Dock::Bottom), problems_.anim * std::clamp(height_ * 0.26f, 120.f, 260.f));
+    if (low > 0) low += kGap * std::max(below, problems_.anim);
+    work_ = {left + l, 0, width_ - left - l - r, height_ - low};
     placePanes();
+}
+// Leaves room for the text, however large the panel was made in a larger window.
+float App::panelSize(Dock d) const {
+    float s = term_.panels[(int)d].size;
+    if (d == Dock::Bottom) return std::clamp(s > 0 ? s : std::clamp(height_ * 0.38f, 150.f, 420.f), 90.f, std::max(90.f, height_ - kTitle - 110));
+    float other = term_.panels[(int)(d == Dock::Left ? Dock::Right : Dock::Left)].anim > 0 ? 200 : 0;
+    float most = width_ - (tree_.open ? std::min(250.f, width_ * 0.35f) : 0) - other - 240;
+    return std::clamp(s > 0 ? s : std::clamp(width_ * 0.36f, 280.f, 560.f), 160.f, std::max(160.f, most));
 }
 void App::placePanes() {
     auto r = grid_.place({work_.x, work_.y, work_.w, work_.h});
@@ -228,7 +245,7 @@ bool App::frame(Canvas& c, double now) {
     }
     if (tree_.anim > 0) { if (scm_.on) drawScm(c); else drawTree(c); }
     if (problems_.anim > 0) drawProblems(c);
-    if (term_.anim > 0) drawTerminal(c);
+    for (Dock d : {Dock::Left, Dock::Right, Dock::Bottom}) if (panel(d).anim > 0) drawTerminal(c, d);
     if (sys::kWindows) {  // the menus, which macOS shows at the top of the screen
         Box b{12, 6, 30, 28};
         bool over = hot(b, [this](const Mouse&) { run("workbench.action.showMenu"); });
@@ -256,17 +273,17 @@ double App::cellAt(const Pane& p, float x) const { return std::max(0.0, (x - p.t
 Pos App::posAt(const Pane& p, float x, float y) const {
     auto* e = p.current();
     if (!e) return {};
-    double row = std::floor((y - p.code.y + e->scrollY) / lineH_);
-    if (row < 0) return {0, 0};
-    int l = (int)std::min<double>(row, e->doc->lineCount() - 1);
+    double at = y - p.code.y + e->scrollY;
+    if (at < 0 && !e->doc->notebook) return {0, 0};
+    int l = lineAtY(*e, at);
     return {l, (int)byteFromVisual(e->doc->line(l), cellAt(p, x), e->opt.tabSize)};
 }
 void App::drawTabs(Canvas& c, int pi) {
     auto& p = panes_[pi];
     auto& t = theme();
     bool on = pi == activePane_;
-    float lead = p.box.y == 0 && p.box.x <= work_.x && tree_.anim < 1 && (!fullScreen_ || sys::kWindows) ? leftButtons_ * (1 - tree_.anim) : 0;
-    float trail = p.box.y == 0 && p.box.right() >= work_.right() - 1 && !fullScreen_ ? rightButtons_ : 0;
+    float lead = p.box.y == 0 && p.box.x <= work_.x && tree_.anim < 1 && (!fullScreen_ || sys::kWindows) ? leftButtons_ * (1 - tree_.anim) * (1 - panel(Dock::Left).anim) : 0;
+    float trail = p.box.y == 0 && p.box.right() >= width_ - 1 && !fullScreen_ ? rightButtons_ : 0;
     Box strip{p.box.x + std::max(lead, 12.f), p.box.y, std::max(0.f, p.box.w - std::max(lead, 12.f) - std::max(trail, 12.f)), kTitle};
     std::vector<std::string> names;
     std::vector<float> w;
@@ -343,8 +360,7 @@ void App::drawPane(Canvas& c, int pi) {
     hots_.push_back({p.box, layer_, nullptr, [this, pi](float dx, float dy) {
         auto* e = panes_[pi].current();
         if (!e) return;
-        double maxY = std::max(0.0, (e->doc->lineCount() - 1) * (double)lineH_);
-        e->targetY = std::clamp(e->targetY + dy, 0.0, maxY);
+        e->targetY = std::clamp(e->targetY + dy, 0.0, mostScroll(*e, panes_[pi].code.h));
         e->targetX = std::clamp(e->targetX + dx, 0.0, 100000.0 * cell_);
     }, false});
     if (!e) { drawWelcome(c, p.code); drawTabs(c, pi); return; }
@@ -357,15 +373,21 @@ void App::drawPane(Canvas& c, int pi) {
     if (d.view) for (auto& r : d.view->rows) top = std::max({top, r.oldNo, r.newNo});
     int digits = std::max(2, (int)std::to_string(top).size());
     if (pi == activePane_ || authors_) wantBlame(d);
+    bool note = d.notebook != nullptr;
     float names = authors_ && d.blame ? 190 : 0;
     float small = cell_ * 0.92f;
     float gutter = (s.lineNumbers == "off" ? 0 : d.view ? (2 * digits + 1) * cell_ : digits * small) + 34 + names;
+    if (note) gutter = 72;
     float full = gutter + s.centeredColumns * cell_;
     float left = s.centered && p.box.w >= work_.w - 1 && p.box.w > full ? (p.box.w - full) / 2 : 6;
     p.textX = std::round(p.box.x + left + gutter);
     float right = p.box.right() - 12;
 
-    double maxY = std::max(0.0, (lines - 1) * (double)lineH_);
+    if (note) {
+        if (Notebook::marker(d.line(e->main().head.line))) e->normalize();  // the text was replaced
+        layoutCells(c, p, *e);
+    }
+    double maxY = mostScroll(*e, p.code.h);
     e->targetY = std::clamp(e->targetY, 0.0, maxY);
     if (!s.smoothScrolling || platform_.reduceMotion() || std::fabs(e->targetY - e->scrollY) > 40 * lineH_) {
         // Far jumps land close by and glide the last bit.
@@ -377,20 +399,22 @@ void App::drawPane(Canvas& c, int pi) {
     e->scrollX = std::max(0.0, glide(e->scrollX, e->targetX));
     double sy = std::round(e->scrollY * c.scale) / c.scale, sx = std::round(e->scrollX * c.scale) / c.scale;
 
-    int first = (int)(sy / lineH_), last = std::min(lines - 1, int((sy + p.code.h) / lineH_));
+    int first = lineAtY(*e, sy), last = lineAtY(*e, sy + p.code.h);
+    auto shown = [&](int l) { return !note || lineShown(*e, l); };
     auto m = c.metrics(fontCode_[0]);
     float rise = std::round((lineH_ + m.ascent - m.descent) / 2 * c.scale) / c.scale;
-    auto lineY = [&](int l) { return p.code.y + (float)(l * (double)lineH_ - sy); };
+    auto lineY = [&](int l) { return p.code.y + (float)(lineTop(*e, l) - sy); };
     auto colX = [&](int l, int col) { return p.textX + (float)(visualColumn(d.line(l), col, tab) * (double)cell_ - sx); };
-    bool focused = pi == activePane_ && focus_ == Focus::Editor;
+    bool focused = pi == activePane_ && focus_ == Focus::Editor && !e->note.command;
     Pos head = e->main().head;
 
     c.pushClip(p.code);
     float textLeft = p.textX - 5;
+    if (note) { drawCells(c, pi, sy); right -= 2; }
     // Current line
-    if (s.currentLine && pi == activePane_ && !e->main().hasSelection() && head.line >= first && head.line <= last) {
-        float x = p.box.x + left + 4;
-        c.rect({x, lineY(head.line), right - x, lineH_}, t.currentLine, 6);
+    if (s.currentLine && pi == activePane_ && !e->main().hasSelection() && head.line >= first && head.line <= last && shown(head.line) && !e->note.command) {
+        float x = note ? p.textX - 12 : p.box.x + left + 4;
+        c.rect({x, lineY(head.line), right - x - (note ? 2 : 0), lineH_}, t.currentLine, 6);
     }
     if (d.view)
         for (int l = first; l <= last; l++) {
@@ -400,7 +424,7 @@ void App::drawPane(Canvas& c, int pi) {
             Color col = r.kind == '+' ? t.added : t.deleted;
             c.rect({p.box.x + left - 6, lineY(l), right - p.box.x - left + 6, lineH_}, col.alpha(0.13f));
         }
-    c.pushClip({textLeft, p.code.y, p.box.right() - textLeft, p.code.h});
+    c.pushClip({textLeft, p.code.y, (note ? right : p.box.right()) - textLeft, p.code.h});
     if (d.view)
         for (int l = first; l <= last; l++)
             if (auto& r = d.view->rows[l]; r.to > r.from) c.rect({colX(l, r.from), lineY(l) + 1, colX(l, r.to) - colX(l, r.from), lineH_ - 2}, (r.kind == '+' ? t.added : t.deleted).alpha(0.28f), 3);
@@ -412,7 +436,7 @@ void App::drawPane(Canvas& c, int pi) {
         if (word.size() > 1 && isWordByte(word[0])) {
             Finder f(word, {true, !e->main().hasSelection(), false});
             for (int l = first; l <= last; l++) {
-                if (d.line(l).size() > 5000) continue;
+                if (d.line(l).size() > 5000 || !shown(l)) continue;
                 size_t a, z, at = 0;
                 while (f.next(d.line(l), at, a, z)) {
                     if (!(l == w.start.line && (int)a == w.start.col)) c.rect({colX(l, (int)a) - 1, lineY(l) + 2, colX(l, (int)z) - colX(l, (int)a) + 2, lineH_ - 4}, t.selection.alpha(0.55f), 4);
@@ -424,7 +448,7 @@ void App::drawPane(Canvas& c, int pi) {
     // Search matches
     if (find_.open && find_.doc == &d) {
         auto it = std::lower_bound(find_.hits.begin(), find_.hits.end(), first, [](const Range& r, int l) { return r.end.line < l; });
-        for (; it != find_.hits.end() && it->start.line <= last; ++it) c.rect({colX(it->start.line, it->start.col) - 1, lineY(it->start.line) + 2, colX(it->end.line, it->end.col) - colX(it->start.line, it->start.col) + 2, lineH_ - 4}, t.match, 4);
+        for (; it != find_.hits.end() && it->start.line <= last; ++it) if (shown(it->start.line)) c.rect({colX(it->start.line, it->start.col) - 1, lineY(it->start.line) + 2, colX(it->end.line, it->end.col) - colX(it->start.line, it->start.col) + 2, lineH_ - 4}, t.match, 4);
     }
     // Selections
     auto cur = std::lower_bound(e->cursors.begin(), e->cursors.end(), first, [](const Cursor& k, int l) { return k.hi().line < l; });
@@ -433,7 +457,7 @@ void App::drawPane(Canvas& c, int pi) {
         Pos a = it->lo(), z = it->hi();
         for (int l = std::max(a.line, first); l <= std::min(z.line, last); l++) {
             float x0 = l == a.line ? colX(l, a.col) : p.textX - (float)sx, x1 = l == z.line ? colX(l, z.col) : colX(l, (int)d.line(l).size()) + cell_ * 0.6f;
-            if (x1 > x0) c.rect({x0, lineY(l), x1 - x0, lineH_}, pi == activePane_ ? t.selection : t.selection.alpha(0.6f), a.line == z.line ? 4 : 2);
+            if (x1 > x0 && shown(l)) c.rect({x0, lineY(l), x1 - x0, lineH_}, pi == activePane_ ? t.selection : t.selection.alpha(0.6f), a.line == z.line ? 4 : 2);
         }
     }
     // Matching brackets
@@ -449,6 +473,7 @@ void App::drawPane(Canvas& c, int pi) {
     // Text
     int guide = 0;
     for (int l = first; l <= last; l++) {
+        if (!shown(l)) { guide = 0; continue; }
         const std::string& str = d.line(l);
         float y = lineY(l), base = y + rise;
         size_t ws = str.find_first_not_of(" \t");
@@ -509,28 +534,29 @@ void App::drawPane(Canvas& c, int pi) {
         }
     }
     // Problems: squiggles, plus the message at the end of the caret's line
-    const Diagnostic* note = nullptr;
+    const Diagnostic* near = nullptr;
     auto colour = [&](Severity v) { return v == Severity::Error ? t.error : v == Severity::Warning ? t.warning : t.info; };
     for (auto& src : d.diagnostics) for (auto& g : src.second) {
-        if (g.range.start.line <= head.line && head.line <= g.range.start.line && (!note || g.severity < note->severity)) note = &g;
+        if (g.range.start.line <= head.line && head.line <= g.range.start.line && (!near || g.severity < near->severity)) near = &g;
         if (g.range.end.line < first || g.range.start.line > last || g.severity == Severity::Hint) continue;
         for (int l = std::max(first, g.range.start.line); l <= std::min(last, g.range.end.line); l++) {
+            if (!shown(l)) continue;
             int a = l == g.range.start.line ? g.range.start.col : (int)std::min(d.line(l).find_first_not_of(" \t"), d.line(l).size()), z = l == g.range.end.line ? g.range.end.col : (int)d.line(l).size();
             float x0 = colX(l, a), x1 = std::max(colX(l, std::max(a, z)), x0 + cell_);
             c.squiggle(x0, lineY(l) + rise + 4, x1 - x0, colour(g.severity));
         }
     }
-    if (note && pi == activePane_ && head.line >= first && head.line <= last) {
+    if (near && !e->note.command && pi == activePane_ && head.line >= first && head.line <= last) {
         float x = std::max(colX(head.line, (int)d.line(head.line).size()) + 3 * cell_, textLeft);
-        std::string msg = note->message.substr(0, note->message.find('\n'));
-        if (right - x > 90) { auto sm = c.metrics(fontSmall_); c.text(fontSmall_, x, lineY(head.line) + (lineH_ + sm.ascent - sm.descent) / 2, fit(c, fontSmall_, msg, right - x - 12), colour(note->severity).alpha(0.9f)); }
+        std::string msg = near->message.substr(0, near->message.find('\n'));
+        if (right - x > 90) { auto sm = c.metrics(fontSmall_); c.text(fontSmall_, x, lineY(head.line) + (lineH_ + sm.ascent - sm.descent) / 2, fit(c, fontSmall_, msg, right - x - 12), colour(near->severity).alpha(0.9f)); }
     }
     // Who changed the caret's line and the line under the pointer
     if (s.gitBlameLine && d.blame) {
         auto sm = c.metrics(fontSmall_);
-        int under = overText_ && p.code.has(mouse_.x, mouse_.y) && mouse_.y - p.code.y + sy < lines * lineH_ ? posAt(p, mouse_.x, mouse_.y).line : -1;
+        int under = overText_ && p.code.has(mouse_.x, mouse_.y) && mouse_.y - p.code.y + sy < textHeight(*e) ? posAt(p, mouse_.x, mouse_.y).line : -1;
         for (int l : {pi == activePane_ ? head.line : -1, under == head.line && pi == activePane_ ? -1 : under}) {
-            if (l < first || l > last || (note && l == head.line)) continue;
+            if (l < first || l > last || (near && l == head.line)) continue;
             std::string msg = blameNote(d, l);
             float x = std::max(colX(l, (int)d.line(l).size()) + 4 * cell_, textLeft);
             if (!msg.empty() && right - x > 90) c.text(fontSmall_, x, lineY(l) + (lineH_ + sm.ascent - sm.descent) / 2, fit(c, fontSmall_, msg, std::min(right - x - 12, 460.f)), t.muted.alpha(0.75f));
@@ -538,7 +564,7 @@ void App::drawPane(Canvas& c, int pi) {
     }
     // Carets
     for (auto it = cur; it != e->cursors.end() && it->head.line <= last + 1; ++it) {
-        if (it->head.line < first || it->head.line > last) continue;
+        if (it->head.line < first || it->head.line > last || !shown(it->head.line) || e->note.command) continue;
         float x = colX(it->head.line, it->head.col), y = lineY(it->head.line);
         bool main = &*it == &e->cursors[e->primary];
         if (main && focused) {
@@ -561,6 +587,7 @@ void App::drawPane(Canvas& c, int pi) {
     // Gutter
     float gx = p.box.x + left;
     for (int l = first; l <= last; l++) {
+        if (!shown(l)) continue;
         float y = lineY(l);
         if (d.view) {
             auto& r = d.view->rows[l];
@@ -586,13 +613,13 @@ void App::drawPane(Canvas& c, int pi) {
                 }
             }
         }
-        if (s.lineNumbers != "off") {
+        if (s.lineNumbers != "off" && !note) {
             std::string n = std::to_string(s.lineNumbers == "relative" && l != head.line ? std::abs(l - head.line) : l + 1);
             Color col = l == head.line && pi == activePane_ ? t.muted : t.faint;
             c.grid(fontCode_[0], gx + gutter - 24 - n.size() * cell_, y + rise, cell_, n, col);
         }
         if (l < (int)d.gitMarks.size() && d.gitMarks[l]) {
-            float x = gx + gutter - 15;
+            float x = note ? p.textX - 12 : gx + gutter - 15;
             char k = d.gitMarks[l];
             hot({x - 4, y, 11, lineH_}, [this, pi, l](const Mouse&) {
                 activePane_ = pi;
@@ -608,10 +635,10 @@ void App::drawPane(Canvas& c, int pi) {
     c.popClip();
 
     // Scrollbar with marks for problems and changes
-    float content = lines * lineH_;
+    float content = (float)textHeight(*e);
     if (content > p.code.h) {
         Box track{p.box.right() - 11, p.code.y + 4, 9, p.code.h - 8};
-        auto mark = [&](int l, Color col) { c.rect({track.x + 2, track.y + track.h * (l / (float)lines), 5, 2}, col, 1); };
+        auto mark = [&](int l, Color col) { c.rect({track.x + 2, track.y + track.h * (note ? (float)(lineTop(*e, l) / content) : l / (float)lines), 5, 2}, col, 1); };
         int lastMark = -10;
         for (int l = 0; l < (int)d.gitMarks.size(); l++) if (d.gitMarks[l] && (l - lastMark) * track.h / lines >= 1.5f) { mark(l, (d.gitMarks[l] == Document::Added ? t.added : d.gitMarks[l] == Document::Modified ? t.modified : t.deleted).alpha(0.7f)); lastMark = l; }
         for (auto* g : d.allDiagnostics()) if (g->severity <= Severity::Warning) mark(g->range.start.line, colour(g->severity));
@@ -623,7 +650,14 @@ void App::drawPane(Canvas& c, int pi) {
     }
     bool blocked = false;
     for (auto& h : lastHots_) if (h.layer > 0 && h.box.has(mouse_.x, mouse_.y)) blocked = true;
-    if (mouseIn_ && !blocked && p.code.has(mouse_.x, mouse_.y) && mouse_.x > textLeft && mouse_.x < p.box.right() - 12) overText_ = true;
+    if (mouseIn_ && !blocked && p.code.has(mouse_.x, mouse_.y) && mouse_.x > textLeft && mouse_.x < p.box.right() - 12) {
+        overText_ = true;
+        if (note) {
+            int l = lineAtY(*e, mouse_.y - p.code.y + sy);
+            float y = lineY(l);
+            overText_ = shown(l) && mouse_.y >= y - 8 && mouse_.y < y + lineH_ + 8;
+        }
+    }
     drawTabs(c, pi);
 }
 
@@ -699,7 +733,7 @@ void App::drawProblems(Canvas& c) {
     auto& t = theme();
     float h = std::clamp(height_ * 0.26f, 120.f, 260.f);
     float x = work_.x + kGap;
-    Box b{x, height_ - (h + kGap) * problems_.anim, width_ - x - kGap, h};
+    Box b{x, height_ - (h + kGap) * problems_.anim, work_.right() - x - kGap, h};
     std::vector<std::pair<std::shared_ptr<Document>, const Diagnostic*>> all;
     for (auto& d : docs()) for (auto* g : d->allDiagnostics()) all.push_back({d, g});
     float rowH = 26, head = 36, maxS = std::max(0.f, all.size() * rowH + 8 - (h - head));
@@ -729,7 +763,7 @@ void App::drawProblems(Canvas& c) {
         Color k = g->severity == Severity::Error ? t.error : g->severity == Severity::Warning ? t.warning : t.info;
         c.rect({b.x + 18, y + rowH / 2 - 3, 6, 6}, k, 3);
         float base = y + (rowH + m.ascent - m.descent) / 2;
-        std::string where = d->name() + ":" + std::to_string(g->range.start.line + 1), src = g->source + (g->code.empty() ? "" : " " + g->code);
+        std::string where = placeName(*d, g->range.start.line), src = g->source + (g->code.empty() ? "" : " " + g->code);
         float rw = c.measure(fontSmall_, src);
         c.text(fontSmall_, row.right() - 10 - rw, base, src, focus_ == Focus::Problems && i == problems_.sel ? t.muted : t.faint);
         float lw = c.text(fontUi_, b.x + 34, base, where, t.muted);
@@ -740,18 +774,24 @@ void App::drawProblems(Canvas& c) {
     c.popClip();
     layer_--;
 }
-void App::drawTerminal(Canvas& c) {
+void App::drawTerminal(Canvas& c, Dock dock) {
     auto& t = theme();
-    float h = std::clamp(height_ * 0.38f, 150.f, 420.f);
-    float x = work_.x + kGap;
-    Box b{x, height_ - (h + kGap) * term_.anim, width_ - x - kGap, h};
-    if (term_.tabs.empty()) return;
-    term_.active = std::clamp(term_.active, 0, (int)term_.tabs.size() - 1);
-    auto& v = term_.tabs[term_.active];
+    const int front = frontTerminal(dock);
+    if (front < 0) return;
+    auto& pn = panel(dock);
+    const float size = panelSize(dock);
+    const bool below = dock == Dock::Bottom;
+    Box b = below ? Box{work_.x + kGap, height_ - (size + kGap) * pn.anim, work_.w - 2 * kGap, size}
+        : Box{dock == Dock::Left ? work_.x - size : width_ - (size + kGap) * pn.anim, kTitle, size, height_ - kTitle - kGap};
+    const float h = b.h;
+    pn.box = b;
+    const bool mine = front == term_.active;
+    auto& v = term_.tabs[front];
     Screen& s = v.t->screen;
-    card(c, b, 12, [this](float, float dy) {
-        if (term_.tabs.empty()) return;
-        auto& v = term_.tabs[term_.active];
+    card(c, b, 12, [this, dock](float, float dy) {
+        int i = frontTerminal(dock);
+        if (i < 0) return;
+        auto& v = term_.tabs[i];
         if (v.t->screen.altActive) {  // full screen programs scroll with the arrow keys
             static float acc = 0;
             acc += dy;
@@ -761,15 +801,27 @@ void App::drawTerminal(Canvas& c) {
     });
     float tx = b.x + 10;
     auto m = c.metrics(fontUi_);
+    // Taking a name moves that terminal, taking the row beside the names moves all of this panel.
+    auto take = [this](const Mouse& m, int i, bool all) {
+        if (i >= (int)term_.tabs.size()) return;
+        auto& tb = term_.tabs[i];
+        term_.active = i;
+        focus_ = Focus::Terminal;
+        grab(m, tb.t->screen.title.empty() ? tb.t->name : tb.t->screen.title, nullptr, "", nullptr);
+        dnd_.term = tb.t;
+        dnd_.all = all;
+    };
+    hot({b.x, b.y, b.w, 38}, [take, front](const Mouse& m) { take(m, front, true); }, false);
     for (int i = 0; i < (int)term_.tabs.size(); i++) {
+        if (term_.tabs[i].dock != dock) continue;
         std::string n = term_.tabs[i].t->screen.title.empty() ? term_.tabs[i].t->name : term_.tabs[i].t->screen.title;
         n = fit(c, fontUi_, n, 180);
         float w = c.measure(fontUi_, n) + 38;
         if (tx + w > b.right() - 70) break;
         Box tb{tx, b.y + 7, w, 24};
-        bool over = hot(tb, [this, i](const Mouse&) { term_.active = i; focus_ = Focus::Terminal; });
-        if (i == term_.active) c.rect(tb, t.currentLine, 7);
-        c.text(fontUi_, tx + 12, tb.y + (24 + m.ascent - m.descent) / 2, n, i == term_.active ? t.text : t.muted);
+        bool over = hot(tb, [take, i](const Mouse& m) { take(m, i, false); });
+        if (i == front) c.rect(tb, t.currentLine, 7);
+        c.text(fontUi_, tx + 12, tb.y + (24 + m.ascent - m.descent) / 2, n, i == front ? t.text : t.muted);
         Box cx{tb.right() - 21, tb.y + 4, 16, 16};
         if (over) { bool xo = hot(cx, [this, i](const Mouse&) { closeTerminal(i); }); if (xo) c.rect(cx, t.border, 5); closeIcon(c, cx, t.muted); }
         tx += w + 4;
@@ -783,19 +835,29 @@ void App::drawTerminal(Canvas& c) {
 
     float cw = term_.cell, lh = term_.line;
     Box g{b.x + 16, b.y + 38, b.w - 28, h - 46};
-    term_.grid = g;
-    if (term_.anim > 0.99f) for (auto& tb : term_.tabs) tb.t->resize(int(g.w / cw), int(g.h / lh));
-    hot(g, [this](const Mouse& ms) {
+    pn.grid = g;
+    const bool sizing = drag_ == Drag::Panel;
+    if (pn.anim > 0.99f && (work_.w > 60 || !below)) for (auto& tb : term_.tabs) if (tb.dock == dock) {
+        int cols = int(g.w / cw), rows = int(g.h / lh);
+        if (sizing && s.history.size() > 1500) cols = tb.t->screen.cols;  // breaking many lines again waits until the mouse is released
+        if (cols != tb.t->screen.cols) tb.sel.reset();
+        tb.t->resize(cols, rows);
+    }
+    hot(g, [this, dock](const Mouse& ms) {
+        int i = frontTerminal(dock);
+        if (i < 0) return;
+        term_.active = i;
         focus_ = Focus::Terminal;
-        auto& v = term_.tabs[term_.active];
-        Pos p = {int(std::floor((ms.y - term_.grid.y - v.scroll) / term_.line)) + (int)v.t->screen.history.size(), std::max(0, int((ms.x - term_.grid.x) / term_.cell + 0.5f))};
+        auto& v = term_.tabs[i];
+        Box g = panel(dock).grid;
+        Pos p = {int(std::floor((ms.y - g.y - v.scroll) / term_.line)) + (int)v.t->screen.history.size(), std::max(0, int((ms.x - g.x) / term_.cell + 0.5f))};
         p.line = std::clamp(p.line, 0, v.t->screen.lineTotal() - 1);
         drag_ = Drag::Terminal;
         dragAnchor_ = p;
         v.sel.reset();
         if (ms.clicks == 2) {
             auto& r = v.t->screen.lineAt(p.line);
-            int a = std::min(int((ms.x - term_.grid.x) / term_.cell), (int)r.size() - 1), z = a;
+            int a = std::min(int((ms.x - g.x) / term_.cell), (int)r.size() - 1), z = a;
             auto solid = [&](int i) { return i >= 0 && i < (int)r.size() && !(r[i].ch.empty() && r[i].width) && r[i].ch != "\"" && r[i].ch != "'" && r[i].ch != "(" && r[i].ch != ")"; };
             while (solid(a - 1) && solid(a)) a--;
             while (solid(z)) z++;
@@ -849,13 +911,28 @@ void App::drawTerminal(Canvas& c) {
     }
     if (s.cursorVisible) {
         float x0 = g.x + s.cx * cw, y = g.y + s.cy * lh + v.scroll;
-        bool on = focus_ == Focus::Terminal && active_;
+        bool on = mine && focus_ == Focus::Terminal && active_;
         if (on) caret_ = {x0, y, 2, lh};
         if (!marked_.empty() && on) { c.rect({x0, y, visualColumn(marked_, marked_.size(), 8) * cw, lh}, t.currentLine); c.grid(fontTerm_[0], x0, y + rise, cw, marked_, t.text); }
         else if (!on) c.frame({x0, y, cw, lh}, t.muted, 2);
         else if (blinkOn_) c.rect({x0, y, cw, lh}, t.cursor.value_or(t.accent).alpha(0.6f), 2);
     }
     c.popClip();
+    // The edge towards the text changes the size.
+    Box edge = below ? Box{b.x + 12, b.y - 6, b.w - 24, 11} : Box{dock == Dock::Left ? b.right() - 5 : b.x - 6, b.y + 12, 11, b.h - 24};
+    bool held = sizing && divider_ == (int)dock;
+    bool over = hot(edge, [this, dock, b](const Mouse& m) {
+        if (m.clicks >= 2) { panel(dock).size = 0; return; }  // the usual size again
+        drag_ = Drag::Panel;
+        divider_ = (int)dock;
+        held_ = dock == Dock::Bottom ? b.y - m.y : dock == Dock::Right ? b.x - m.x : b.right() - m.x;
+    }, false);
+    if (held || (over && drag_ == Drag::None)) {
+        resize_ = below ? 2 : 1;
+        Color col = t.accent.alpha(0.7f);
+        if (below) c.line(b.x + 14, b.y, b.right() - 14, b.y, col, held ? 2.f : 1.5f);
+        else { float x = dock == Dock::Left ? b.right() : b.x; c.line(x, b.y + 14, x, b.bottom() - 14, col, held ? 2.f : 1.5f); }
+    }
     layer_--;
 }
 void App::drawPill(Canvas& c) {
@@ -875,11 +952,15 @@ void App::drawPill(Canvas& c) {
         if (std::string note = pictureNote(*e->doc); !note.empty()) parts.push_back({note, t.muted, ""});
         parts.push_back({std::to_string((int)std::lround(e->pic.shown * 100)) + "%", t.text, "workbench.action.zoomReset"});
     }
+    if (e->doc->notebook) {
+        std::string k = kernelState(*e->doc);
+        parts.push_back({k == "off" ? "Run All" : k == "starting" ? "Starting \u2026" : k == "busy" ? "Running" : "Ready", k == "busy" || k == "starting" ? t.accent : t.muted, k == "off" ? "notebook.execute" : "notebook.kernelMenu"});
+    }
     if (!e->doc->view && !e->pic.on) parts.push_back({e->doc->lang->name + (e->doc->lang->id == "python" && !infos_[e->doc.get()].python.empty() ? " " + infos_[e->doc.get()].python : ""), t.muted, "workbench.action.editor.changeLanguageMode"});
     int sel = 0;
     if (e->cursors.size() == 1 && e->main().hasSelection() && e->main().hi().line - e->main().lo().line < 5000) { std::string s = e->doc->slice(e->main().range()); for (size_t i = 0; i < s.size(); i = nextGrapheme(s, i)) sel++; }
     Pos h = e->main().head;
-    if (!e->pic.on) parts.push_back({e->cursors.size() > 1 ? std::to_string(e->cursors.size()) + " cursors" : std::to_string(h.line + 1) + ":" + std::to_string(visualColumn(e->doc->line(h.line), h.col, e->opt.tabSize) + 1) + (sel ? " (" + std::to_string(sel) + ")" : ""), t.text, "workbench.action.gotoLine"});
+    if (!e->pic.on) parts.push_back({e->cursors.size() > 1 ? std::to_string(e->cursors.size()) + " cursors" : e->doc->notebook ? "Cell " + std::to_string(cellIndex(*e) + 1) + " of " + std::to_string(e->doc->cells().size()) : std::to_string(h.line + 1) + ":" + std::to_string(visualColumn(e->doc->line(h.line), h.col, e->opt.tabSize) + 1) + (sel ? " (" + std::to_string(sel) + ")" : ""), t.text, "workbench.action.gotoLine"});
     float w = 16;
     for (auto& p : parts) w += c.measure(fontSmall_, p.text) + 16;
     float bh = 28;
@@ -1134,7 +1215,7 @@ void App::drawHover(Canvas& c) {
     auto& p = pane();
     auto* e = editor();
     Pos at = e->doc->clamp(hover_.at);
-    float ax = p.textX + (float)(visualColumn(e->doc->line(at.line), at.col, e->opt.tabSize) * cell_ - e->scrollX), ay = p.code.y + (float)(at.line * (double)lineH_ - e->scrollY);
+    float ax = p.textX + (float)(visualColumn(e->doc->line(at.line), at.col, e->opt.tabSize) * cell_ - e->scrollX), ay = p.code.y + (float)(lineTop(*e, at.line) - e->scrollY);
     if (ay < p.code.y - lineH_ || ay > p.code.bottom()) return;
     struct L { std::string s; Color col; bool code; };
     std::vector<L> lines, below;
@@ -1299,6 +1380,7 @@ void App::mouseDown(const Mouse& m) {
         focus_ = Focus::Editor;
         auto* e = p.current();
         if (!e || m.right) return;
+        e->note.command = false;
         dragPane_ = i;
         Pos at = posAt(p, m.x, m.y);
         dragAnchor_ = at;
@@ -1324,7 +1406,7 @@ void App::mouseDrag(const Mouse& m) {
     touch();
     if (drag_ == Drag::None) return;
     if (drag_ == Drag::Item) {
-        if (!dnd_.on && std::hypot(m.x - dnd_.x, m.y - dnd_.y) > 5 && (!dnd_.path.empty() || !dnd_.tab.expired())) { dnd_.on = true; hover_.open = false; closeSuggest(); }
+        if (!dnd_.on && std::hypot(m.x - dnd_.x, m.y - dnd_.y) > 5 && (!dnd_.path.empty() || !dnd_.tab.expired() || !dnd_.term.expired())) { dnd_.on = true; hover_.open = false; closeSuggest(); }
         return;
     }
     if (drag_ == Drag::Divider) return grid_.moveDivider(divider_, [&] {
@@ -1332,10 +1414,18 @@ void App::mouseDrag(const Mouse& m) {
         grid_.place({work_.x, work_.y, work_.w, work_.h}, &lines);
         return divider_ < (int)lines.size() && lines[divider_].rows ? m.y : m.x;
     }(), {work_.x, work_.y, work_.w, work_.h}, 140, 100);
+    if (drag_ == Drag::Panel) {
+        Dock d = (Dock)divider_;
+        float at = (d == Dock::Bottom ? m.y : m.x) + held_;
+        panel(d).size = std::max(1.f, d == Dock::Bottom ? height_ - kGap - at : d == Dock::Right ? width_ - kGap - at : at - (work_.x - panelSize(d)));
+        panel(d).size = panelSize(d);
+        return;
+    }
     if (drag_ == Drag::Terminal) {
         if (term_.tabs.empty()) return;
         auto& v = term_.tabs[term_.active];
-        Pos p{int(std::floor((m.y - term_.grid.y - v.scroll) / term_.line)) + (int)v.t->screen.history.size(), std::max(0, int((m.x - term_.grid.x) / term_.cell + 0.5f))};
+        Box g = panel().grid;
+        Pos p{int(std::floor((m.y - g.y - v.scroll) / term_.line)) + (int)v.t->screen.history.size(), std::max(0, int((m.x - g.x) / term_.cell + 0.5f))};
         p.line = std::clamp(p.line, 0, v.t->screen.lineTotal() - 1);
         if (p != dragAnchor_) v.sel = {dragAnchor_, p};
         return;
@@ -1347,7 +1437,7 @@ void App::mouseDrag(const Mouse& m) {
     if (drag_ == Drag::Picture) { e->pic.x = m.x - panX_; e->pic.y = m.y - panY_; return; }
     if (drag_ == Drag::Scrollbar) {
         double f = std::clamp((m.y - p.code.y - 4 - dragCell_ / 2) / std::max(1.0, p.code.h - 8 - dragCell_), 0.0, 1.0);
-        e->targetY = e->scrollY = f * std::max(0.0, (e->doc->lineCount() - 1) * (double)lineH_);
+        e->targetY = e->scrollY = f * mostScroll(*e, p.code.h);
         return;
     }
     Pos at = posAt(p, m.x, m.y);
@@ -1362,8 +1452,7 @@ void App::mouseDrag(const Mouse& m) {
         e->cursors = {at.line < dragAnchor_.line ? Cursor{hi, lo, -1} : Cursor{lo, hi, -1}};
         e->primary = 0;
     } else if (drag_ == Drag::Column) {
-        double row = std::clamp(std::floor((m.y - p.code.y + e->scrollY) / lineH_), 0.0, e->doc->lineCount() - 1.0);
-        e->columnSelect(dragAnchor_, dragCell_, {(int)row, 0}, std::round(cellAt(p, m.x)));
+        e->columnSelect(dragAnchor_, dragCell_, {lineAtY(*e, m.y - p.code.y + e->scrollY), 0}, std::round(cellAt(p, m.x)));
     }
     // Keep scrolling while the pointer is outside the text.
     if (m.y < p.code.y) e->targetY -= lineH_; else if (m.y > p.code.bottom()) e->targetY += lineH_;
@@ -1379,15 +1468,35 @@ void App::mouseUp(const Mouse& m) {
     touch();
     if (!item) return;
     if (!d.on) { if (d.click) d.click(); return; }
+    if (auto term = d.term.lock()) {
+        for (int i = 0; i < (int)term_.tabs.size(); i++) if (term_.tabs[i].t == term) moveTerminal(i, dockAt(m.x, m.y), d.all);
+        return;
+    }
     std::vector<std::string> paths;
     if (!d.path.empty()) paths.push_back(d.path);
     drop(dropAt(m.x, m.y), d.tab.lock(), paths, m.alt);
+}
+// Where a terminal would go: to the nearest of the three sides. Over its own panel it stays.
+App::Dock App::dockAt(float x, float y) const {
+    for (Dock d : {Dock::Bottom, Dock::Left, Dock::Right}) if (term_.panels[(int)d].front && term_.panels[(int)d].box.has(x, y)) return d;
+    float l = x / std::max(1.f, width_), r = 1 - l, b = 1 - y / std::max(1.f, height_), near = std::min({l, r, b});
+    return near > 0.42f ? Dock::None : near == b ? Dock::Bottom : near == l ? Dock::Left : Dock::Right;
 }
 void App::drawDrag(Canvas& c) {
     if (!dnd_.on) return;
     auto& t = theme();
     hand_ = overText_ = false;
-    auto d = dropAt(mouse_.x, mouse_.y);
+    auto d = dnd_.term.expired() ? dropAt(mouse_.x, mouse_.y) : Drop{};
+    if (auto term = dnd_.term.lock()) {
+        Dock to = dockAt(mouse_.x, mouse_.y), from = to;
+        for (auto& v : term_.tabs) if (v.t == term) from = v.dock;
+        if (to != Dock::None && to != from) {
+            float s = panelSize(to), left = tree_.anim * (std::min(250.f, width_ * 0.35f) + kGap);
+            d.pane = 0;
+            d.tab = -1;
+            d.mark = panel(to).anim > 0.5f ? panel(to).box : to == Dock::Bottom ? Box{work_.x + kGap, height_ - s - kGap, work_.w - 2 * kGap, s} : Box{to == Dock::Left ? left + kGap : width_ - s - kGap, kTitle, s, height_ - kTitle - kGap};
+        } else d.pane = -1;
+    }
     // The place it would take slides from one half to the next.
     if (d.pane >= 0) {
         Box& k = dnd_.mark;
@@ -1429,9 +1538,9 @@ void App::mouseMove(const Mouse& m) {
         // Only when really on a character, not in the empty space around the text.
         double cell = cellAt(p, mouse_.x), y = mouse_.y - p.code.y + e->scrollY;
         auto& s = e->doc->line(at.line);
-        if (y > e->doc->lineCount() * lineH_ || cell > visualColumn(s, s.size(), e->opt.tabSize) || trim(e->doc->slice(e->wordAt(at))).empty()) {
+        if (y > textHeight(*e) || cell > visualColumn(s, s.size(), e->opt.tabSize) || trim(e->doc->slice(e->wordAt(at))).empty()) {
             // Beside the text there is only git to ask.
-            if (y > e->doc->lineCount() * lineH_ || !config_.settings.gitBlameHover) return;
+            if (y > textHeight(*e) || !config_.settings.gitBlameHover) return;
             resetHover();
             hover_.at = at;
             hover_.x = mouse_.x;
@@ -1451,7 +1560,7 @@ void App::scroll(float dx, float dy, bool precise) {
     int layer = best->layer;
     f(dx, dy);
     if (precise && layer == 0)  // follow the fingers exactly
-        for (auto& p : panes_) if (auto* e = p.current(); e && p.box.has(mouse_.x, mouse_.y)) { e->scrollY = std::clamp(e->targetY, 0.0, (e->doc->lineCount() - 1) * (double)lineH_); e->scrollX = e->targetX; }
+        for (auto& p : panes_) if (auto* e = p.current(); e && p.box.has(mouse_.x, mouse_.y)) { e->scrollY = std::clamp(e->targetY, 0.0, mostScroll(*e, p.code.h)); e->scrollX = e->targetX; }
     if (layer == 0) { hover_.open = false; hoverGen_++; }
     touch();
 }

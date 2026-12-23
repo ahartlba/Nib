@@ -20,9 +20,14 @@ struct Source {
     UINT frames = 0, w = 0, h = 0;
     int turn = 1;  // as cameras store it, 1 to 8
     bool icon = false;
-    HRESULT open(const std::string& path) {
+    HRESULT open(const std::string& path, const std::string* data = nullptr) {
         HRESULT r = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
-        if (SUCCEEDED(r)) r = factory->CreateDecoderFromFilename(win::path(path).c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder);
+        ComPtr<IWICStream> stream;
+        if (SUCCEEDED(r) && data) {
+            r = factory->CreateStream(&stream);
+            if (SUCCEEDED(r)) r = stream->InitializeFromMemory((BYTE*)data->data(), (DWORD)data->size());
+            if (SUCCEEDED(r)) r = factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
+        } else if (SUCCEEDED(r)) r = factory->CreateDecoderFromFilename(win::path(path).c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder);
         if (SUCCEEDED(r)) r = decoder->GetFrameCount(&frames);
         if (FAILED(r)) return r;
         GUID format{};
@@ -114,12 +119,12 @@ void readPicture(const PictureRequest& q, LoadedPicture& p, std::vector<uint32_t
         px.resize((size_t)w * h);
         for (int y = 0; y < h; y++) memcpy(&px[(size_t)y * w], drawn.data() + (size_t)y * drawn.stride(), (size_t)w * 4);
     } else {
-        auto info = sys::fileInfo(q.path);
-        if (!info) { p.error = "The file is gone"; return; }
-        p.bytes = info->size;
+        auto info = q.data ? std::nullopt : sys::fileInfo(q.path);
+        if (!info && !q.data) { p.error = "The file is gone"; return; }
+        p.bytes = info ? (long long)info->size : (long long)q.data->size();
         if (p.bytes > 1LL << 29) { p.error = "This picture is larger than 500 MB"; return; }
         Source s;
-        HRESULT r = s.open(q.path);
+        HRESULT r = s.open(q.path, q.data.get());
         if (SUCCEEDED(r)) {
             // Enough for any screen, and at most 200 MB of memory.
             double area = (double)s.w * s.h, side = std::max(s.w, s.h);

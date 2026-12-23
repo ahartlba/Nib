@@ -92,7 +92,9 @@ static void readPicture(const PictureRequest& q, LoadedPicture& p, std::vector<u
         NSURL* url = [NSURL fileURLWithPath:ns(q.path)];
         NSDictionary* a = [NSFileManager.defaultManager attributesOfItemAtPath:ns(q.path) error:nil];
         p.bytes = (long long)a.fileSize;
-        CGImageSourceRef src = a && p.bytes <= 1LL << 29 ? CGImageSourceCreateWithURL((__bridge CFURLRef)url, nil) : nullptr;
+        if (q.data) p.bytes = (long long)q.data->size();
+        CGImageSourceRef src = q.data ? CGImageSourceCreateWithData((__bridge CFDataRef)[NSData dataWithBytes:q.data->data() length:q.data->size()], nil)
+            : a && p.bytes <= 1LL << 29 ? CGImageSourceCreateWithURL((__bridge CFURLRef)url, nil) : nullptr;
         size_t n = src ? CGImageSourceGetCount(src) : 0, best = 0;
         double area = 0;
         CFStringRef type = src ? CGImageSourceGetType(src) : nullptr;
@@ -114,7 +116,7 @@ static void readPicture(const PictureRequest& q, LoadedPicture& p, std::vector<u
         if (src) CFRelease(src);
         p.kind = str(ut.preferredFilenameExtension.uppercaseString ?: @"");
         p.frames = icon ? 1 : (int)std::max<size_t>(n, 1);
-        if (!pic) { p.error = !a ? "The file is gone" : p.bytes > 1LL << 29 ? "This picture is larger than 500 MB" : "The file is damaged, or not a picture"; p.w = p.h = 0; return; }
+        if (!pic) { p.error = !a && !q.data ? "The file is gone" : p.bytes > 1LL << 29 ? "This picture is larger than 500 MB" : "The file is damaged, or not a picture"; p.w = p.h = 0; return; }
         w = (int)CGImageGetWidth(pic); h = (int)CGImageGetHeight(pic);
     }
     px.assign((size_t)w * h, 0);
@@ -285,6 +287,10 @@ public:
         });
     }
     void dropImage(int id) override { renderer->dropImage(id); }
+    void openUrl(const std::string& url) override {
+        NSURL* u = [NSURL URLWithString:ns(url)];
+        if (!headless && ([u.scheme isEqualToString:@"http"] || [u.scheme isEqualToString:@"https"])) [NSWorkspace.sharedWorkspace openURL:u];
+    }
     void windowTitle(const std::string& t, const std::string& path, bool edited) override {
         window.title = ns(t);
         window.representedURL = path.empty() ? nil : [NSURL fileURLWithPath:ns(path)];
@@ -593,7 +599,7 @@ static void makeDirs(const std::string& p) { [NSFileManager.defaultManager creat
 - (void)windowDidExitFullScreen:(NSNotification*)n { [self setFull:NO]; }
 - (BOOL)windowShouldClose:(NSWindow*)w { [NSApp terminate:nil]; return NO; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)a { return !_app || _platform->headless || _app->prepareQuit() ? NSTerminateNow : NSTerminateCancel; }
-- (void)applicationWillTerminate:(NSNotification*)n { [_timer invalidate]; _view->app = nullptr; if (_app) [NSApp removeObserver:self forKeyPath:@"effectiveAppearance"]; _app.reset(); }
+- (void)applicationWillTerminate:(NSNotification*)n { [_timer invalidate]; if (_view) _view->app = nullptr; if (_app) [NSApp removeObserver:self forKeyPath:@"effectiveAppearance"]; _app.reset(); }
 - (BOOL)applicationSupportsSecureRestorableState:(NSApplication*)a { return YES; }
 
 - (void)menuCommand:(NSMenuItem*)i { _app->run(str(i.representedObject)); }

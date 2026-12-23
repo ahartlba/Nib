@@ -8,7 +8,7 @@ struct MenuGroup { std::string title; std::vector<std::pair<const char*, const c
 inline std::vector<MenuGroup> appMenus() {
     return {
         {"File", {
-            {"New File", "workbench.action.files.newUntitledFile"}, {"New Window", "workbench.action.newWindow"}, {"", ""},
+            {"New File", "workbench.action.files.newUntitledFile"}, {"New Jupyter Notebook", "ipynb.newUntitledIpynb"}, {"New Window", "workbench.action.newWindow"}, {"", ""},
             {"Open\u2026", "workbench.action.files.openFileFolder"}, {"Open Recent Folder\u2026", "workbench.action.openRecent"}, {"", ""},
             {"Save", "workbench.action.files.save"}, {"Save As\u2026", "workbench.action.files.saveAs"}, {"Save All", "workbench.action.files.saveAll"},
             {"", ""}, {"Close Tab", "workbench.action.closeActiveEditor"}, {"Close Window", "workbench.action.closeWindow"},
@@ -40,6 +40,13 @@ inline std::vector<MenuGroup> appMenus() {
             {"", ""}, {"Back", "workbench.action.navigateBack"}, {"Forward", "workbench.action.navigateForward"},
             {"", ""}, {"Go to Definition", "editor.action.revealDefinition"}, {"Find All References", "editor.action.goToReferences"},
             {"Rename Symbol", "editor.action.rename"}, {"", ""}, {"Next Problem", "editor.action.marker.nextInFiles"},
+        }},
+        {"Notebook", {
+            {"Run Cell", "notebook.cell.execute"}, {"Run Cell and Select Below", "notebook.cell.executeAndSelectBelow"}, {"Run All Cells", "notebook.execute"},
+            {"", ""}, {"Interrupt", "notebook.cancelExecution"}, {"Restart Kernel", "jupyter.restartkernel"}, {"Restart Kernel and Run All Cells", "jupyter.restartkernelandrunallcells"}, {"Shut Down Kernel", "notebook.stopKernel"},
+            {"", ""}, {"Insert Code Cell Below", "notebook.cell.insertCodeCellBelow"}, {"Insert Markdown Cell Below", "notebook.cell.insertMarkdownCellBelow"}, {"Split Cell", "notebook.cell.split"}, {"Join With Next Cell", "notebook.cell.joinBelow"},
+            {"Move Cell Up", "notebook.cell.moveUp"}, {"Move Cell Down", "notebook.cell.moveDown"}, {"Delete Cell", "notebook.cell.delete"},
+            {"", ""}, {"Clear All Outputs", "notebook.clearAllCellsOutputs"},
         }},
         {"Git", {
             {"Source Control", "workbench.view.scm"}, {"Go to Changed File\u2026", "git.changedFiles"}, {"", ""},

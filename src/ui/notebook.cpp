@@ -1,0 +1,1108 @@
+// Notebooks: where cells are, their outputs, formatted Markdown and the commands. The text itself is drawn by drawPane.
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include "app.h"
+#include "system.h"
+#include "text.h"
+
+static const float kGapCells = 16, kPad = 8;
+
+// Colours are looked up when drawing, so that a change of theme needs no new layout.
+enum Ink { kText, kMuted, kFaint, kAccent, kError, kPanel, kLine, kAnsi = 16, kSyntax = 512, kExact = 0x1000000 };
+
+struct Part {
+    enum Kind { Text, Grid, Rect, Rule, Image, Link, More } kind;
+    Box box;  // Text and Grid: x and the baseline
+    int font = 0, ink = kText;
+    std::string text;
+    size_t image = 0;
+};
+struct Drawn {
+    size_t stamp = 0;
+    std::vector<Part> parts;
+    float height = 0;
+    double used = 0;
+};
+struct NoteImage : LoadedPicture {
+    std::shared_ptr<std::string> data;
+    std::string path;
+    bool svg = false, busy = false;
+    float pixels = 0;
+    double used = 0;
+};
+
+struct App::Note {
+    std::map<std::string, Drawn> drawn;  // by cell, kind and width
+    std::map<size_t, NoteImage> images;
+    std::set<std::string> expanded, folded;
+    int sizes = 0;  // counts pictures whose size became known
+};
+
+static std::string whole(const Json& j) {
+    if (j.isString()) return j.s;
+    std::string r;
+    for (auto& x : j.a) r += x.str();
+    return r;
+}
+static std::string base64(const std::string& s) {
+    std::string r;
+    r.reserve(s.size() * 3 / 4);
+    unsigned v = 0;
+    int bits = 0;
+    for (unsigned char c : s) {
+        int d = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+        if (d < 0) continue;
+        v = v << 6 | d;
+        if ((bits += 6) >= 8) { bits -= 8; r += (char)(v >> bits & 255); }
+    }
+    return r;
+}
+static std::string withoutTags(const std::string& s) {
+    std::string r;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '<') { size_t e = s.find('>', i); if (e != s.npos) { if (startsWith(s.substr(i), "</tr") || startsWith(s.substr(i), "<br") || startsWith(s.substr(i), "</p") || startsWith(s.substr(i), "</div")) r += '\n'; i = e; continue; } }
+        r += s[i];
+    }
+    return trim(r);
+}
+
+// ---------------------------------------------------------------- building what is drawn
+
+struct Flow {
+    Canvas& c;
+    const Settings& s;
+    float width, y = 0;
+    int cols;
+    float cell, lh, rise;
+    const int* code;
+    std::vector<Part> parts;
+    std::function<size_t(const std::string& source, float& w, float& h)> picture;  // of a Markdown image; 0 when there is none
+
+    void rect(Box b, int ink) { Part p{Part::Rect, b}; p.ink = ink; parts.push_back(p); }
+    void grid(int font, float x, float base, const std::string& t, int ink) { if (!t.empty()) parts.push_back({Part::Grid, {x, base, 0, 0}, font, ink, t, 0}); }
+
+    // Program output, with the colours of terminals. A return without a new line writes over the line, as progress bars do.
+    void output(const std::string& all, int ink, bool expanded) {
+        size_t n = all.size();
+        while (n && (all[n - 1] == '\n' || all[n - 1] == '\r')) n--;
+        std::string_view t = std::string_view(all).substr(0, n);
+        long lines = std::count(t.begin(), t.end(), '\n') + 1;
+        const long head = 25, tail = 10;
+        bool cut = !expanded && lines > 45;
+        int fg = -1;
+        bool bold = false;
+        long at = 0;
+        for (size_t b = 0; b <= t.size(); at++) {
+            size_t e = std::min(t.find('\n', b), t.size());
+            if (cut && at == head) {
+                Part p{Part::More, {0, y, width, lh + 6}};
+                p.text = "Show all " + std::to_string(lines) + " lines";
+                parts.push_back(p);
+                y += lh + 6;
+                size_t back = t.size();
+                for (long k = 0; k < tail; k++) back = t.rfind('\n', back - 1);
+                b = back + 1;
+                at = lines - tail - 1;
+                fg = -1; bold = false;
+                cut = false;
+                continue;
+            }
+            std::string_view l = t.substr(b, e - b);
+            while (!l.empty() && l.back() == '\r') l.remove_suffix(1);
+            if (size_t r = l.rfind('\r'); r != l.npos) l.remove_prefix(r + 1);
+            line(l, ink, fg, bold);
+            b = e + 1;
+        }
+    }
+    void line(std::string_view l, int ink, int& fg, bool& bold) {
+        int col = 0;
+        float x0 = 0;
+        std::string run;
+        auto flush = [&] { grid(code[bold ? 1 : 0], x0, y + rise, run, fg < 0 ? ink : fg); run.clear(); x0 = col * cell; };
+        for (size_t i = 0; i < l.size();) {
+            unsigned char ch = l[i];
+            if (ch == 0x1b) {
+                flush();
+                if (i + 1 >= l.size() || l[i + 1] != '[') { i += 2; continue; }
+                size_t e = i + 2;
+                while (e < l.size() && !(l[e] >= '@' && l[e] <= '~')) e++;
+                if (e < l.size() && l[e] == 'm') colours(l.substr(i + 2, e - i - 2), fg, bold);
+                i = e + 1;
+                continue;
+            }
+            if (ch < 0x20 && ch != '\t') { i++; continue; }
+            size_t n = i + 1;
+            int w = 1;
+            if (ch >= 0x80 || (n < l.size() && (unsigned char)l[n] >= 0x80)) { std::string near(l.substr(i, 64)); size_t g = nextGrapheme(near, 0); w = graphemeCells(near, 0, g); n = i + g; }
+            if (ch == '\t') w = 8 - col % 8;
+            if (col + w > cols) { flush(); y += lh; col = 0; x0 = 0; }
+            if (ch == '\t') run.append(w, ' '); else run.append(l.substr(i, n - i));
+            col += w;
+            i = n;
+        }
+        flush();
+        y += lh;
+    }
+    static void colours(std::string_view codes, int& fg, bool& bold) {
+        std::vector<int> v(1);
+        for (char ch : codes) if (ch == ';') v.push_back(0); else if (isdigit((unsigned char)ch)) v.back() = std::min(v.back() * 10 + ch - '0', 9999);
+        for (size_t i = 0; i < v.size(); i++) {
+            int k = v[i];
+            if (!k) { fg = -1; bold = false; }
+            else if (k == 1) bold = true;
+            else if (k == 22) bold = false;
+            else if (k == 39) fg = -1;
+            else if (k >= 30 && k <= 37) fg = kAnsi + k - 30;
+            else if (k >= 90 && k <= 97) fg = kAnsi + k - 82;
+            else if ((k == 38 || k == 48) && i + 1 < v.size()) {
+                int col = -1;
+                if (v[i + 1] == 5 && i + 2 < v.size()) { col = kAnsi + std::min(v[i + 2], 255); i += 2; }
+                else if (v[i + 1] == 2 && i + 4 < v.size()) { col = kExact | (v[i + 2] & 255) << 16 | (v[i + 3] & 255) << 8 | (v[i + 4] & 255); i += 4; }
+                else break;
+                if (k == 38 && col >= 0) fg = col;
+            }
+        }
+    }
+
+    // ---- Markdown
+    struct Span { std::string text, link; bool bold = false, italic = false, code = false, math = false, cross = false, stop = false, image = false; };
+    float size() const { return (float)s.fontSize * 1.1f; }
+    int prose(float k, bool bold, bool italic) { return c.font({s.uiFontFamily, std::round(size() * k * 2) / 2, bold, italic, true}); }
+
+    static std::vector<Span> spans(const std::string& t) {
+        std::vector<Span> out;
+        Span now;
+        auto flush = [&] { if (!now.text.empty()) out.push_back(now); now.text.clear(); };
+        auto one = [&](Span s) { flush(); s.bold = now.bold; s.italic = now.italic; s.cross = now.cross; out.push_back(std::move(s)); };
+        auto has = [&](size_t i, const char* w) { return t.compare(i, strlen(w), w) == 0; };
+        for (size_t i = 0; i < t.size();) {
+            char ch = t[i];
+            if (ch == '\\' && i + 1 < t.size() && t[i + 1] == '\n') { Span s; s.stop = true; one(s); i += 2; continue; }
+            if (ch == '\\' && i + 1 < t.size() && ispunct((unsigned char)t[i + 1])) { now.text += t[i + 1]; i += 2; continue; }
+            if (ch == '\n') {
+                if (now.text.size() > 1 && endsWith(now.text, "  ")) { Span s; s.stop = true; one(s); } else now.text += ' ';
+                i++;
+                continue;
+            }
+            if (ch == '`') {
+                size_t n = i;
+                while (n < t.size() && t[n] == '`') n++;
+                size_t e = t.find(t.substr(i, n - i), n);
+                if (e != t.npos) { Span s; s.code = true; s.text = trim(t.substr(n, e - n)); one(s); i = e + n - i; continue; }
+                now.text += t.substr(i, n - i); i = n;
+                continue;
+            }
+            if (ch == '$') {
+                size_t n = has(i, "$$") ? 2 : 1, e = t.find(t.substr(i, n), i + n);
+                if (e != t.npos && e > i + n && !isspace((unsigned char)t[i + n]) && !isspace((unsigned char)t[e - 1])) { Span s; s.math = true; s.text = t.substr(i + n, e - i - n); one(s); i = e + n; continue; }
+            }
+            if (ch == '[' || has(i, "![")) {
+                bool pic = ch == '!';
+                size_t a = i + pic + 1, e = a;
+                for (int depth = 1; e < t.size(); e++) { if (t[e] == '\\') e++; else if (t[e] == '[') depth++; else if (t[e] == ']' && !--depth) break; }
+                if (e + 1 < t.size() && t[e + 1] == '(') {
+                    size_t z = e + 2;
+                    for (int depth = 1; z < t.size(); z++) { if (t[z] == '(') depth++; else if (t[z] == ')' && !--depth) break; }
+                    if (z < t.size()) {
+                        std::string url = trim(t.substr(e + 2, z - e - 2));
+                        if (size_t q = url.find(" \""); q != url.npos) url = trim(url.substr(0, q));
+                        if (pic) { Span s; s.image = true; s.link = url; s.text = t.substr(a, e - a); one(s); }
+                        else for (auto& s : spans(t.substr(a, e - a))) { if (s.link.empty()) s.link = url; s.bold |= now.bold; s.italic |= now.italic; flush(); out.push_back(s); }
+                        i = z + 1;
+                        continue;
+                    }
+                }
+            }
+            bool angle = ch == '<' && (has(i + 1, "http://") || has(i + 1, "https://"));
+            if (angle || has(i, "http://") || has(i, "https://")) {
+                size_t a = i + angle, e = t.find_first_of(angle ? ">" : " \n\t<>)\"", a);
+                e = std::min(e, t.size());
+                if (!angle) while (e > a && strchr(".,;:!?", t[e - 1])) e--;
+                Span s; s.text = s.link = t.substr(a, e - a); one(s);
+                i = e + (angle && e < t.size());
+                continue;
+            }
+            if (has(i, "<!--")) { size_t e = t.find("-->", i); i = e == t.npos ? t.size() : e + 3; continue; }
+            if (ch == '<' && i + 1 < t.size() && (isalpha((unsigned char)t[i + 1]) || t[i + 1] == '/')) {
+                size_t e = t.find('>', i);
+                if (e != t.npos) {
+                    std::string tag = lower(t.substr(i + 1, t.find_first_of(" />", i + 2) - i - 1));
+                    if (tag == "br") { Span s; s.stop = true; one(s); }
+                    else if (tag == "b" || tag == "strong" || tag == "/b" || tag == "/strong") { flush(); now.bold = tag[0] != '/'; }
+                    else if (tag == "i" || tag == "em" || tag == "/i" || tag == "/em") { flush(); now.italic = tag[0] != '/'; }
+                    i = e + 1;
+                    continue;
+                }
+            }
+            if (has(i, "~~")) { flush(); if (now.cross || t.find("~~", i + 2) != t.npos) now.cross = !now.cross; i += 2; continue; }
+            if (ch == '*' || ch == '_') {
+                size_t n = i + 1 < t.size() && t[i + 1] == ch ? 2 : 1;
+                bool& on = n == 2 ? now.bold : now.italic;
+                bool before = i > 0 && !isspace((unsigned char)t[i - 1]), after = i + n < t.size() && !isspace((unsigned char)t[i + n]);
+                bool inWord = ch == '_' && i > 0 && isWordByte(t[i - 1]) && i + n < t.size() && isWordByte(t[i + n]);
+                if (!inWord && (on ? before : after && t.find(std::string(n, ch), i + n) != t.npos)) { flush(); on = !on; i += n; continue; }
+                now.text.append(n, ch); i += n;
+                continue;
+            }
+            if (ch == '&') {
+                bool done = false;
+                for (auto& [name, v] : {std::pair<const char*, const char*>{"&amp;", "&"}, {"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&nbsp;", "\u00a0"}}) if (has(i, name)) { now.text += v; i += strlen(name); done = true; break; }
+                if (done) continue;
+            }
+            now.text += ch;
+            i++;
+        }
+        flush();
+        return out;
+    }
+    // Sets words in lines of at most w. Returns the width used; y moves below the last line.
+    float words(const std::vector<Span>& list, float x0, float w, float k, bool heading, int ink, bool measure = false) {
+        float line = std::round(size() * k * 1.55f), x = 0, most = 0, was = y;
+        size_t from = parts.size();
+        auto base = [&](int f) { auto m = c.metrics(f); return y + std::round((line + m.ascent - m.descent) / 2); };
+        bool any = false;
+        auto feed = [&] { most = std::max(most, x); y += line; x = 0; any = false; };
+        for (auto& sp : list) {
+            if (sp.stop) { feed(); continue; }
+            if (sp.image) {
+                float iw = 0, ih = 0;
+                size_t id = picture ? picture(sp.link, iw, ih) : 0;
+                if (id) {
+                    if (any) feed();
+                    float f = std::min(1.f, w / std::max(1.f, iw));
+                    Part p{Part::Image, {x0, y + 2, iw * f, ih * f}};
+                    p.image = id;
+                    parts.push_back(p);
+                    y += ih * f + 6;
+                    most = std::max(most, iw * f);
+                    continue;
+                }
+            }
+            bool mono = sp.code || sp.math;
+            int f = mono ? c.font({s.fontFamily, std::round(size() * k * 0.92f * 2) / 2, heading, sp.math, false}) : prose(k, heading || sp.bold, sp.italic);
+            std::string text = sp.image ? "[" + (sp.text.empty() ? sp.link : sp.text) + "]" : sp.text;
+            int col = !sp.link.empty() ? kAccent : sp.math ? kSyntax + (int)Tok::Constant : ink;
+            float space = c.measure(f, " ");
+            for (size_t i = 0; i < text.size();) {
+                if (text[i] == ' ') { if (any) x += space; while (i < text.size() && text[i] == ' ') i++; continue; }
+                size_t e = std::min(text.find(' ', i), text.size());
+                if (mono && c.measure(f, text.substr(i)) + 8 <= w) e = text.size();  // code stays in one piece
+                std::string word = text.substr(i, e - i);
+                float ww = c.measure(f, word), pad = sp.code ? 4 : 0;
+                if (any && x + ww + 2 * pad > w) feed();
+                if (ww > w) {  // longer than a line
+                    size_t n = 0;
+                    while (n < word.size()) { size_t g = nextGrapheme(word, n); if (n && c.measure(f, word.substr(0, g)) > w) break; n = g; }
+                    word.resize(n);
+                    ww = c.measure(f, word);
+                    e = i + n;
+                }
+                if (!measure) {
+                    if (sp.code) rect({x0 + x, y + line * 0.12f, ww + 2 * pad, line * 0.76f}, kPanel);
+                    parts.push_back({Part::Text, {x0 + x + pad, base(f), 0, 0}, f, col, word, 0});
+                    if (sp.cross) { Part p{Part::Rule, {x0 + x, y + line * 0.53f, ww, 1}}; p.ink = col; parts.push_back(p); }
+                    if (!sp.link.empty() && !sp.image) { Part p{Part::Link, {x0 + x, y, ww, line}}; p.text = sp.link; parts.push_back(p); }
+                }
+                x += ww + 2 * pad;
+                any = true;
+                i = e;
+            }
+        }
+        if (any || list.empty()) feed();
+        if (measure) { y = was; parts.resize(from); }
+        return most;
+    }
+    void codeBlock(const std::vector<std::string>& lines, const std::string& lang, float x0, float w) {
+        std::string id = lower(lang);
+        const Lang* l = langById(id == "py" || id == "ipython" || id == "python3" ? "python" : id == "sh" || id == "bash" || id == "shell" || id == "console" ? "shellscript" : id == "c++" ? "cpp" : id == "js" ? "javascript" : id == "lisp" ? "commonlisp" : id);
+        if (!l) l = plainLang();
+        size_t at = parts.size();
+        float top = y;
+        rect({}, kPanel);
+        y += 7;
+        int state = 0, room = std::max(4, int((w - 20) / cell));
+        for (auto& raw : lines) {
+            std::string t;
+            for (char ch : raw) if (ch == '\t') t.append(4, ' '); else if ((unsigned char)ch >= 0x20) t += ch;
+            std::vector<Token> toks;
+            state = lexLine(*l, t, state, &toks);
+            // A row for every piece that fits
+            size_t b = 0;
+            do {
+                size_t e = b;
+                int used = 0;
+                while (e < t.size()) { size_t g = nextGrapheme(t, e); int cw = graphemeCells(t, e, g); if (used + cw > room) break; used += cw; e = g; }
+                if (e == b && b < t.size()) e = nextGrapheme(t, b);
+                size_t k = b;
+                auto piece = [&](size_t z, int ink) { if (z > k) grid(code[0], x0 + 10 + visualColumn(t.substr(b), k - b, 4) * cell, y + rise, t.substr(k, z - k), ink); k = std::max(k, z); };
+                for (auto& tk : toks) {
+                    size_t ts = tk.start, te = tk.start + tk.len;
+                    if (te <= b || ts >= e) continue;
+                    piece(std::clamp(ts, b, e), kText);
+                    piece(std::min(te, e), kSyntax + (int)tk.kind);
+                }
+                piece(e, kText);
+                y += lh;
+                b = e;
+            } while (b < t.size());
+        }
+        y += 7;
+        parts[at].box = {x0, top, w, y - top};
+        y += size() * 0.6f;
+    }
+    static bool rule(const std::string& t) {
+        if (t.empty() || !strchr("-*_", t[0])) return false;
+        int n = 0;
+        for (char ch : t) { if (ch == t[0]) n++; else if (ch != ' ') return false; }
+        return n >= 3;
+    }
+    // Where the text of a list item starts, or 0
+    static size_t item(const std::string& l, std::string& bullet) {
+        size_t i = l.find_first_not_of(' '), b = i;
+        if (i == l.npos) return 0;
+        if (strchr("-*+", l[i])) i++;
+        else { while (i < l.size() && isdigit((unsigned char)l[i])) i++; if (i == b || i - b > 9 || i >= l.size() || !strchr(".)", l[i])) return 0; i++; }
+        if (i < l.size() && l[i] != ' ') return 0;
+        bullet = isdigit((unsigned char)l[b]) ? l.substr(b, i - b - 1) + "." : "\u2022";
+        return std::min(l.find_first_not_of(' ', i), l.size());
+    }
+    static std::vector<std::string> cellsOf(std::string l) {
+        l = trim(l);
+        if (startsWith(l, "|")) l.erase(0, 1);
+        std::vector<std::string> r(1);
+        for (size_t i = 0; i < l.size(); i++) {
+            if (l[i] == '\\' && i + 1 < l.size() && l[i + 1] == '|') { r.back() += '|'; i++; }
+            else if (l[i] == '|') { if (i + 1 < l.size()) r.emplace_back(); }
+            else r.back() += l[i];
+        }
+        for (auto& x : r) x = trim(x);
+        return r;
+    }
+    static bool tableRule(const std::string& l) { return l.find('-') != l.npos && l.find('|') != l.npos && l.find_first_not_of(" |:-") == l.npos; }
+
+    void markdown(const std::vector<std::string>& in, float x0, float w, int depth = 0) {
+        w = std::max(w, 40.f);
+        const float after = size() * 0.6f;
+        size_t n = in.size();
+        std::string bullet;
+        for (size_t i = 0; i < n;) {
+            std::string t = trim(in[i]);
+            if (t.empty()) { i++; continue; }
+            if (startsWith(t, "```") || startsWith(t, "~~~")) {
+                std::string mark = t.substr(0, 3), lang = trim(t.substr(t.find_first_not_of(t[0]) == t.npos ? t.size() : t.find_first_not_of(t[0])));
+                size_t ind = in[i].find_first_not_of(' ');
+                std::vector<std::string> body;
+                for (i++; i < n && !startsWith(trim(in[i]), mark); i++) body.push_back(in[i].substr(std::min(ind, std::min(in[i].find_first_not_of(' '), in[i].size()))));
+                i++;
+                codeBlock(body, lang.substr(0, lang.find_first_of(" {")), x0, w);
+                continue;
+            }
+            bool dollars = startsWith(t, "$$"), begin = startsWith(t, "\\begin{");
+            if (dollars || begin) {
+                std::vector<std::string> body;
+                std::string stop = dollars ? "$$" : "\\end{" + t.substr(7, t.find('}') - 6);
+                std::string rest = dollars ? t.substr(2) : t;
+                bool closed = false;
+                while (true) {
+                    if (size_t e = rest.find(stop); e != rest.npos) { rest = dollars ? rest.substr(0, e) : rest; closed = true; }
+                    if (!trim(rest).empty()) body.push_back(rest);
+                    i++;
+                    if (closed || i >= n) break;
+                    rest = in[i];
+                }
+                codeBlock(body, "latex", x0, w);
+                continue;
+            }
+            size_t h = t.find_first_not_of('#');
+            if (t[0] == '#' && h != t.npos && h <= 6 && t[h] == ' ') {
+                static const float k[] = {1.9f, 1.5f, 1.25f, 1.1f, 1, 1};
+                std::string title = trim(t.substr(h));
+                if (size_t z = title.find_last_not_of('#'); z != title.npos && z + 1 < title.size() && title[z] == ' ') title = trim(title.substr(0, z));
+                if (y > 0) y += after;
+                words(spans(title), x0, w, k[h - 1], true, kText);
+                y += after * 0.7f;
+                i++;
+                continue;
+            }
+            if (rule(t)) { Part p{Part::Rule, {x0, y + 8, w, 1}}; p.ink = kLine; parts.push_back(p); y += 18; i++; continue; }
+            if (t[0] == '>') {
+                std::vector<std::string> body;
+                for (; i < n && !trim(in[i]).empty(); i++) { std::string l = trim(in[i]); body.push_back(l[0] == '>' ? l.substr(l.size() > 1 && l[1] == ' ' ? 2 : 1) : l); }
+                float top = y;
+                if (depth < 8) markdown(body, x0 + 16, w - 16, depth + 1);
+                rect({x0 + 2, top, 3, y - top - after}, kLine);
+                continue;
+            }
+            if (size_t text = item(in[i], bullet)) {
+                size_t ind = in[i].find_first_not_of(' ');
+                bool loose = false;
+                while (i < n && (text = item(in[i], bullet)) && in[i].find_first_not_of(' ') < ind + 2) {
+                    std::vector<std::string> body = {in[i].substr(text)};
+                    for (i++; i < n; i++) {
+                        std::string next;
+                        size_t lead = in[i].find_first_not_of(' ');
+                        if (lead == in[i].npos) { if (i + 1 < n && in[i + 1].find_first_not_of(' ') != in[i + 1].npos && in[i + 1].find_first_not_of(' ') >= ind + 2) { body.push_back(""); loose = true; continue; } break; }
+                        if (lead < ind + 2 && (item(in[i], next) || trim(in[i - 1]).empty() || strchr("#>", in[i][lead]))) break;
+                        body.push_back(in[i].substr(std::min(lead, text)));
+                    }
+                    int f = prose(1, false, false);
+                    float line = std::round(size() * 1.55f), indent = std::max(20.f, c.measure(f, bullet) + 9);
+                    auto m = c.metrics(f);
+                    bool task = body[0].size() > 2 && body[0][0] == '[' && body[0][2] == ']';
+                    if (task) {
+                        Part p{Part::Rect, {x0 + 3, y + line / 2 - 5.5f, 11, 11}};
+                        p.ink = body[0][1] == ' ' ? kLine : kAccent;
+                        parts.push_back(p);
+                        body[0] = trim(body[0].substr(3));
+                    } else parts.push_back({Part::Text, {x0 + (bullet.size() > 3 || isdigit((unsigned char)bullet[0]) ? 0.f : 6.f), y + std::round((line + m.ascent - m.descent) / 2), 0, 0}, f, kMuted, bullet, 0});
+                    float top = y;
+                    if (depth < 8) markdown(body, x0 + indent, w - indent, depth + 1);
+                    if (y == top) y += line; else y -= loose ? 0 : after - 2;
+                    if (i < n && trim(in[i]).empty() && i + 1 < n && item(in[i + 1], bullet)) { i++; loose = true; }
+                }
+                y += after;
+                continue;
+            }
+            if (t.find('|') != t.npos && i + 1 < n && tableRule(trim(in[i + 1]))) { table(in, i, x0, w); y += after; continue; }
+            // A paragraph, up to an empty line or the start of something else
+            std::string para;
+            int heading = 0;
+            for (; i < n; i++) {
+                std::string l = trim(in[i]);
+                if (l.empty()) break;
+                if (!para.empty()) {
+                    if (l.find_first_not_of('=') == l.npos || (l.find_first_not_of('-') == l.npos && l.size() > 1)) { heading = l[0] == '=' ? 1 : 2; i++; break; }
+                    if (rule(l) || startsWith(l, "```") || startsWith(l, "~~~") || startsWith(l, "$$") || l[0] == '>' || (l[0] == '#' && l.find("# ") != l.npos && l.find("# ") < 6)) break;
+                    if (std::string b; item(in[i], b) && (!isdigit((unsigned char)l[0]) || b == "1.")) break;
+                    para += '\n';
+                }
+                size_t a = in[i].find_first_not_of(" \t");
+                para += in[i].substr(a);
+            }
+            if (heading && y > 0) y += after;
+            auto list = spans(para);
+            if (list.empty()) continue;  // a comment
+            words(list, x0, w, heading == 1 ? 1.9f : heading == 2 ? 1.5f : 1, heading > 0, kText);
+            y += after;
+        }
+    }
+    void table(const std::vector<std::string>& in, size_t& i, float x0, float w) {
+        std::vector<std::vector<std::string>> rows = {cellsOf(in[i])};
+        auto rules = cellsOf(in[i + 1]);
+        for (i += 2; i < in.size() && in[i].find('|') != std::string::npos; i++) rows.push_back(cellsOf(in[i]));
+        size_t n = std::min<size_t>(rows[0].size(), 40);
+        std::vector<float> wide(n, 20);
+        for (size_t r = 0; r < rows.size(); r++) for (size_t k = 0; k < n && k < rows[r].size(); k++) wide[k] = std::max(wide[k], words(spans(rows[r][k]), 0, 1e6f, 1, r == 0, kText, true) + 1);
+        float total = 0;
+        for (float v : wide) total += v + 24;
+        if (total > w) { float k = std::max(0.1f, (w - 24 * n) / (total - 24 * n)); total = 0; for (float& v : wide) { v = std::max(24.f, v * k); total += v + 24; } }
+        for (size_t r = 0; r < rows.size(); r++) {
+            float top = y, low = y, x = x0;
+            for (size_t k = 0; k < n; k++) {
+                y = top + 3;
+                auto list = spans(k < rows[r].size() ? rows[r][k] : "");
+                bool right = k < rules.size() && endsWith(rules[k], ":"), mid = right && startsWith(rules[k], ":");
+                float shift = right ? std::max(0.f, wide[k] - words(list, 0, wide[k] + 1, 1, r == 0, kText, true)) * (mid ? 0.5f : 1) : 0;
+                words(list, x + 12 + shift, wide[k] + 1, 1, r == 0, kText);
+                low = std::max(low, y);
+                x += wide[k] + 24;
+            }
+            y = low + 3;
+            Part p{Part::Rule, {x0, y, total, 1}};
+            p.ink = kLine;
+            parts.push_back(p);
+        }
+        y += 6;
+    }
+};
+
+// ---------------------------------------------------------------- places
+
+double App::lineTop(const Editor& e, int line) const {
+    if (!e.doc->notebook || e.note.cells.empty()) return line * (double)lineH_;
+    auto& cells = e.doc->cells();
+    int i = std::min(e.doc->cellAt(line), (int)e.note.cells.size() - 1);
+    auto& b = e.note.cells[i];
+    if (b.formatted) return b.text;
+    return b.text + (std::max(line, cells[i].first) - cells[i].first) * (double)lineH_;
+}
+int App::lineAtY(const Editor& e, double y) const {
+    int last = e.doc->lineCount() - 1;
+    if (!e.doc->notebook || e.note.cells.empty()) return (int)std::clamp(std::floor(y / lineH_), 0.0, (double)last);
+    auto& cells = e.doc->cells();
+    int n = (int)std::min(cells.size(), e.note.cells.size()), i = 0;
+    while (i + 1 < n && y >= e.note.cells[i + 1].top + kGapCells / 2) i++;
+    int k = e.note.cells[i].formatted ? 0 : (int)std::floor((y - e.note.cells[i].text) / lineH_);
+    return std::clamp(cells[i].first + k, cells[i].first, cells[i].last);
+}
+double App::textHeight(const Editor& e) const { return e.doc->notebook ? e.note.height : e.doc->lineCount() * (double)lineH_; }
+double App::mostScroll(const Editor& e, float view) const {
+    if (e.doc->notebook) return std::max(0.0, e.note.height - std::max(view * 0.4, 60.0));
+    return std::max(0.0, (e.doc->lineCount() - 1) * (double)lineH_);
+}
+bool App::lineShown(const Editor& e, int line) const {
+    if (!e.doc->notebook) return true;
+    if (Notebook::marker(e.doc->line(line))) return false;
+    int i = e.doc->cellAt(line);
+    return i >= (int)e.note.cells.size() || !e.note.cells[i].formatted;
+}
+std::string App::placeName(const Document& d, int line) const {
+    if (!d.notebook) return d.name() + ":" + std::to_string(line + 1);
+    int i = d.cellAt(line);
+    return d.name() + ", cell " + std::to_string(i + 1) + ":" + std::to_string(line - d.cells()[i].first + 1);
+}
+int App::cellIndex(const Editor& e) const { return e.doc->cellAt(e.main().head.line); }
+App::Note& App::noteOf(Document& d) {
+    auto& n = notes_[&d];
+    if (!n) n = std::make_shared<Note>();
+    return *n;
+}
+void App::dropNote(Document* d) {
+    stopKernel(d);
+    auto it = notes_.find(d);
+    if (it == notes_.end()) return;
+    for (auto& [h, v] : it->second->images) if (v.image) platform_.dropImage(v.image);
+    notes_.erase(it);
+}
+void App::trimNotes(bool lost) {
+    for (auto& [d, n] : notes_) {
+        std::erase_if(n->images, [&](auto& x) {
+            auto& v = x.second;
+            if (lost) v.image = 0;
+            if (v.busy || now_ - v.used < 30) return false;
+            if (v.image) platform_.dropImage(v.image);
+            v.image = 0;
+            return now_ - v.used > 300;  // left over from an output that is gone
+        });
+        std::erase_if(n->drawn, [&](auto& x) { return now_ - x.second.used > 30; });
+    }
+}
+
+// A picture of an output or a Markdown cell. The size is read from PNGs at once, so that nothing jumps.
+static size_t addImage(std::map<size_t, NoteImage>& all, const std::string& mime, const std::string& data) {
+    size_t id = std::hash<std::string>{}(data) | 1;
+    if (all.count(id)) return id;
+    NoteImage v;
+    v.svg = mime == "image/svg+xml";
+    v.data = std::make_shared<std::string>(v.svg ? data : base64(data));
+    auto* p = (const unsigned char*)v.data->data();
+    if (!v.svg && v.data->size() > 24 && !memcmp(p, "\x89PNG", 4)) {
+        v.w = (float)(p[16] << 24 | p[17] << 16 | p[18] << 8 | p[19]);
+        v.h = (float)(p[20] << 24 | p[21] << 16 | p[22] << 8 | p[23]);
+        if (!(v.w > 0 && v.h > 0 && v.w < 1e5f && v.h < 1e5f)) v.w = v.h = 0;
+    }
+    all[id] = std::move(v);
+    return id;
+}
+static size_t stampOf(std::initializer_list<double> v) {
+    size_t h = 17;
+    for (double x : v) h = h * 1000003 ^ std::hash<double>{}(x);
+    return h;
+}
+
+// ---------------------------------------------------------------- layout
+
+static Drawn* fresh(std::map<std::string, Drawn>& all, const std::string& key, size_t stamp, double now, bool& build) {
+    auto& d = all[key];
+    d.used = now;
+    build = d.stamp != stamp;
+    d.stamp = stamp;
+    return &d;
+}
+void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
+    Document& d = *e.doc;
+    auto& n = noteOf(d);
+    auto& cells = d.cells();
+    auto& s = config_.settings;
+    float width = std::max(80.f, p.box.right() - 24 - p.textX);
+    auto m = c.metrics(fontCode_[0]);
+    float lh = std::round((float)s.fontSize * 1.45f);
+    auto flow = [&] { return Flow{c, s, width, 0, std::max(8, int(width / cell_)), cell_, lh, std::round((lh + m.ascent - m.descent) / 2), fontCode_, {}, nullptr}; };
+    std::string tail = "/" + std::to_string((int)width);
+
+    // Growing outputs above must not move what is being looked at.
+    auto old = e.note.cells;
+    std::string hold;
+    double held = 0;
+    for (auto& b : old) {
+        if (b.bottom <= e.scrollY) continue;
+        hold = b.key; held = b.top;
+        if (b.top >= e.scrollY || b.key == e.note.at) break;  // the first that is there from its start
+    }
+    e.note.cells.clear();
+    double y = 0;
+    for (auto& cell : cells) {
+        CellBox b;
+        b.key = cell.key;
+        b.top = y;
+        b.text = y + kGapCells;
+        auto& r = d.notebook->record(cell.key);
+        bool inside = false;
+        for (auto& k : e.cursors) inside |= k.head.line >= cell.first && k.head.line <= cell.last;
+        b.formatted = cell.type == 'm' && (e.note.command || !inside);
+        size_t base = stampOf({width, s.fontSize, cell_, c.scale, (double)n.sizes, (double)std::hash<std::string>{}(s.uiFontFamily + s.fontFamily)});
+        if (b.formatted) {
+            std::string source = cellSource(d, cell);
+            bool build;
+            auto* v = fresh(n.drawn, cell.key + "m" + tail, base * 31 ^ std::hash<std::string>{}(source), now_, build);
+            if (build) {
+                Flow f = flow();
+                f.picture = [&](const std::string& link, float& w, float& h) -> size_t {
+                    size_t id = 0;
+                    if (startsWith(link, "attachment:")) {
+                        auto& a = r.json["attachments"][link.substr(11)];
+                        if (a.o.empty()) return 0;
+                        id = addImage(n.images, a.o[0].first, whole(a.o[0].second));
+                    } else if (startsWith(link, "data:image/")) {
+                        size_t semi = link.find(";base64,");
+                        if (semi == link.npos) return 0;
+                        id = addImage(n.images, "image/png", link.substr(semi + 8));
+                    } else if (link.find("://") == link.npos && !d.path.empty()) {
+                        std::string file = sys::isAbsolute(link) ? link : dirName(d.path) + "/" + link;
+                        if (!fileExists(file) || (!isPicture(file) && !isSvg(file))) return 0;
+                        id = std::hash<std::string>{}("file:" + file) | 1;
+                        if (!n.images.count(id)) {
+                            NoteImage v;
+                            v.path = file;
+                            v.svg = isSvg(file);
+                            if (v.svg) v.data = std::make_shared<std::string>(readTextFile(file));
+                            n.images[id] = std::move(v);
+                        }
+                    }
+                    if (!id) return 0;
+                    auto& v = n.images[id];
+                    w = v.w > 0 ? v.w : 120;
+                    h = v.w > 0 ? v.h : 80;
+                    return id;
+                };
+                f.markdown(::split(source, '\n'), 0, width);
+                if (f.parts.empty()) { f.words({{"Empty Markdown cell", "", false, true}}, 0, width, 1, false, kFaint); }
+                v->parts = std::move(f.parts);
+                v->height = std::max(f.y, lineH_);
+            }
+            y = b.text + v->height;
+            b.out = y;
+        } else {
+            b.text += kPad;
+            b.out = b.text + (cell.last - cell.first + 1) * (double)lineH_ + kPad;
+            y = b.out;
+        }
+        auto& outs = r.json["outputs"].a;
+        if (cell.type == 'c' && !outs.empty()) {
+            bool open = n.expanded.count(cell.key), folded = n.folded.count(cell.key), build;
+            auto* v = fresh(n.drawn, cell.key + "o" + tail, base * 31 ^ stampOf({(double)r.rev, (double)open, (double)folded, (double)outs.size()}), now_, build);
+            if (build) {
+                Flow f = flow();
+                if (folded) {
+                    Part more{Part::More, {0, 0, width, lh + 6}};
+                    more.text = "Show output";
+                    f.parts.push_back(more);
+                    f.y = lh + 6;
+                } else for (auto& o : outs) {
+                    std::string type = o["output_type"].str();
+                    if (f.y > 0) f.y += 4;
+                    if (type == "stream") f.output(whole(o["text"]), o["name"].str() == "stderr" ? kMuted : kText, open);
+                    else if (type == "error") {
+                        std::string trace;
+                        for (auto& x : o["traceback"].a) trace += (trace.empty() ? "" : "\n") + x.str();
+                        if (trim(trace).empty()) f.output(o["ename"].str() + ": " + o["evalue"].str(), kError, open);
+                        else f.output(trace, kText, open);
+                    } else {
+                        const Json& data = o["data"];
+                        const Json* pic = nullptr;
+                        std::string mime;
+                        for (auto* k : {"image/svg+xml", "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"}) if (!pic && (pic = data.find(k))) mime = k;
+                        if (pic) {
+                            size_t id = addImage(n.images, mime, whole(*pic));
+                            auto& v = n.images[id];
+                            float w = v.w > 0 ? v.w : 160, h = v.w > 0 ? v.h : 100;
+                            const Json& wish = o["metadata"][mime];
+                            if (double ww = wish["width"].num(), hh = wish["height"].num(); ww > 0 && hh > 0) { w = (float)ww; h = (float)hh; }
+                            float k = std::min(1.f, width / w);
+                            Part q{Part::Image, {0, f.y + 2, w * k, h * k}};
+                            q.image = id;
+                            f.parts.push_back(q);
+                            f.y += h * k + 6;
+                        } else if (data.find("text/markdown")) f.markdown(::split(whole(data["text/markdown"]), '\n'), 0, width);
+                        else if (data.find("text/plain")) f.output(whole(data["text/plain"]), kText, open);
+                        else if (data.find("text/latex")) f.output(whole(data["text/latex"]), kText, open);
+                        else if (data.find("text/html")) f.output(withoutTags(whole(data["text/html"])), kText, open);
+                        else if (!data.o.empty()) f.output("[" + data.o[0].first + " cannot be shown here]", kFaint, open);
+                    }
+                }
+                v->parts = std::move(f.parts);
+                v->height = f.y;
+            }
+            if (v->height > 0) { b.out += 8; y = b.out + v->height + 2; }
+        }
+        b.bottom = y;
+        e.note.cells.push_back(b);
+    }
+    e.note.end = y;
+    e.note.height = y + 52;
+    std::string at = cells[d.cellAt(e.main().head.line)].key;
+    for (auto& b : e.note.cells) if (b.key == hold && b.top != held) {
+        e.scrollY = std::max(0.0, e.scrollY + b.top - held);
+        e.targetY = std::max(0.0, e.targetY + b.top - held);
+    }
+    e.note.at = at;
+    // Showing the caret had to wait until its place was known.
+    if (int how = e.note.reveal) {
+        e.note.reveal = 0;
+        auto& b = e.note.cells[d.cellAt(e.main().head.line)];
+        double top = lineTop(e, e.main().head.line), low = top + lineH_, view = p.code.h, margin = std::min(3.0 * lineH_, view / 4);
+        if (e.note.command || b.formatted) { top = b.top; low = b.bottom + 8; margin = 0; }
+        if (how == 2 && (top < e.targetY + margin || low > e.targetY + view - margin)) e.targetY = top - view * 0.4;
+        else if (top - margin < e.targetY || low - top > view) e.targetY = low - top > view && top > e.targetY && top < e.targetY + view * 0.6 ? e.targetY : top - margin;
+        else if (low + margin > e.targetY + view) e.targetY = low + margin - view;
+    }
+    e.targetY = std::clamp(e.targetY, 0.0, mostScroll(e, p.code.h));
+}
+
+// ---------------------------------------------------------------- drawing
+
+static void triangle(Canvas& c, float x, float y, float size, Color col) {
+    for (float i = 0; i < size; i += 0.5f) { float h = (size - i) * 0.62f; c.rect({x + i, y - h, 0.75f, 2 * h}, col); }
+}
+void App::drawParts(Canvas& c, Document& d, const std::string& key, bool output, float x, float y, const Box& clip) {
+    auto& t = theme();
+    auto& n = noteOf(d);
+    float width = 0;
+    Drawn* v = nullptr;
+    for (auto& [k, x2] : n.drawn) if (x2.used == now_ && startsWith(k, key + (output ? "o/" : "m/"))) if (!v || std::fabs(atof(k.c_str() + key.size() + 2) - (clip.right() - 24 - x)) < std::fabs(width - (clip.right() - 24 - x))) { v = &x2; width = (float)atof(k.c_str() + key.size() + 2); }
+    if (!v) return;
+    auto colour = [&](int k) -> Color {
+        if (k & kExact) return {(k >> 16 & 255) / 255.f, (k >> 8 & 255) / 255.f, (k & 255) / 255.f, 1};
+        if (k >= kSyntax) return t.syntax[k - kSyntax];
+        if (k >= kAnsi + 16) {
+            k -= kAnsi;
+            if (k < 232) { k -= 16; auto f = [](int x) { return x ? (55 + 40 * x) / 255.f : 0.f; }; return {f(k / 36), f(k / 6 % 6), f(k % 6), 1}; }
+            float g = (8 + (k - 232) * 10) / 255.f;
+            return {g, g, g, 1};
+        }
+        if (k >= kAnsi) return t.ansi[k - kAnsi];
+        return k == kMuted ? t.muted : k == kFaint ? t.faint : k == kAccent ? t.accent : k == kError ? t.error : k == kPanel ? t.panel : k == kLine ? t.border : t.text;
+    };
+    auto sm = c.metrics(fontSmall_);
+    auto seen = [&](Box b) { Box r{std::max(b.x, clip.x), std::max(b.y, clip.y), 0, 0}; r.w = std::min(b.right(), clip.right()) - r.x; r.h = std::min(b.bottom(), clip.bottom()) - r.y; return r; };
+    for (auto& p : v->parts) {
+        Box b{x + p.box.x, y + p.box.y, p.box.w, p.box.h};
+        bool text = p.kind == Part::Text || p.kind == Part::Grid;
+        if (text ? b.y < clip.y - 10 || b.y > clip.bottom() + 60 : b.bottom() < clip.y || b.y > clip.bottom()) continue;
+        if (p.kind == Part::Text) c.text(p.font, b.x, b.y, p.text, colour(p.ink));
+        else if (p.kind == Part::Grid) c.grid(p.font, b.x, b.y, cell_, p.text, colour(p.ink));
+        else if (p.kind == Part::Rect) c.rect(b, colour(p.ink), p.box.w < 4 ? 1.5f : p.box.h < 30 ? 4.f : 8.f);
+        else if (p.kind == Part::Rule) c.line(b.x, b.y + 0.5f, b.right(), b.y + 0.5f, colour(p.ink), 1);
+        else if (p.kind == Part::Link) {
+            bool web = startsWith(p.text, "http://") || startsWith(p.text, "https://");
+            if (hot(seen(b), [this, web, link = p.text, dir = dirName(d.path)](const Mouse&) {
+                if (web) return platform_.openUrl(link);
+                std::string file = link.substr(0, link.find('#'));
+                if (file.empty()) return;
+                if (!sys::isAbsolute(file)) file = dir + "/" + file;
+                if (fileExists(file) && !isDir(file)) openFile(file); else toast(link + " was not found");
+            })) c.line(b.x, b.bottom() - 3, b.right(), b.bottom() - 3, t.accent, 1);
+        } else if (p.kind == Part::More) {
+            float w = c.measure(fontSmall_, p.text) + 20;
+            Box r{b.x, b.y + 2, w, b.h - 4};
+            bool over = hot(seen(r), [this, raw = &d, key](const Mouse&) { if (!notes_.count(raw)) return; auto& n = noteOf(*raw); if (!n.folded.erase(key)) n.expanded.insert(key); });
+            c.rect(r, over ? t.selection : t.currentLine, 6);
+            c.text(fontSmall_, r.x + 10, r.y + (r.h + sm.ascent - sm.descent) / 2, p.text, t.muted);
+        } else if (p.kind == Part::Image) {
+            auto it = n.images.find(p.image);
+            if (it == n.images.end()) continue;
+            auto& v = it->second;
+            v.used = now_;
+            float pixels = v.w > 0 ? b.w / v.w * c.scale : c.scale;
+            if (!v.busy && v.error.empty() && (!v.image || (v.svg && pixels > v.pixels * 1.05f))) {
+                v.busy = true;
+                PictureRequest q{v.path, v.svg ? v.data : nullptr, pixels, v.svg ? nullptr : v.data};
+                platform_.loadPicture(q, [this, id = p.image, pixels, w = std::weak_ptr<Note>(notes_[&d]), a = alive()](LoadedPicture r) {
+                    if (a.expired()) return;
+                    auto n = w.lock();
+                    auto it = n ? n->images.find(id) : decltype(n->images.begin()){};
+                    if (!n || it == n->images.end()) { if (r.image) platform_.dropImage(r.image); return; }
+                    auto& v = it->second;
+                    if (v.image) platform_.dropImage(v.image);
+                    if (v.w != r.w || v.h != r.h) n->sizes++;
+                    static_cast<LoadedPicture&>(v) = r;
+                    v.busy = false;
+                    v.pixels = pixels;
+                    touch();
+                });
+            }
+            if (v.image) {
+                // Dark lines on nothing would vanish on a dark theme, light ones on a light theme.
+                if (!v.opaque && v.pale != t.dark) c.rect(b, v.pale ? Color{0.16f, 0.17f, 0.17f, 1} : Color{1, 1, 1, 1}, 4);
+                c.image(v.image, b);
+            } else if (!v.error.empty()) c.text(fontSmall_, b.x, b.y + 16, v.error, t.muted);
+        }
+    }
+}
+void App::drawCells(Canvas& c, int pi, double sy) {
+    auto& p = panes_[pi];
+    auto& t = theme();
+    auto& e = *p.current();
+    Document& d = *e.doc;
+    auto& cells = d.cells();
+    auto sm = c.metrics(fontSmall_);
+    bool focused = pi == activePane_ && focus_ == Focus::Editor;
+    int now = cellIndex(e);
+    bool blocked = drag_ != Drag::None;
+    for (auto& h : lastHots_) if (h.layer > 0 && h.box.has(mouse_.x, mouse_.y)) blocked = true;
+    bool inside = mouseIn_ && !blocked && p.code.has(mouse_.x, mouse_.y);
+    float left = p.textX - 14, right = p.box.right() - 14;
+    auto screen = [&](double y) { return p.code.y + (float)(y - sy); };
+    auto clipped = [&](Box b) { float a = std::max(b.y, p.code.y), z = std::min(b.bottom(), p.code.bottom()); return Box{b.x, a, b.w, std::max(0.f, z - a)}; };
+    auto pick = [this, pi](int i, bool edit) {
+        if (pi >= (int)panes_.size() || !panes_[pi].current() || !panes_[pi].current()->doc->notebook) return;
+        if (activePane_ != pi) { activePane_ = pi; find_.rev = -1; updateTitle(); }
+        focus_ = Focus::Editor;
+        selectCell(*panes_[pi].current(), i, edit);
+    };
+    auto menu = [this, pick](int i) { return [this, pick, i] { pick(i, false); cellMenu(); }; };
+    // Buttons that add a cell, between two and at the end
+    auto adders = [&](float y, int at, bool always) {
+        if (!always && !(inside && std::fabs(mouse_.y - y) < 9 && mouse_.x > left)) return;
+        float x = left;
+        for (auto& [label, type] : {std::pair<const char*, char>{"+ Code", 'c'}, {"+ Markdown", 'm'}}) {
+            float w = c.measure(fontSmall_, label) + 18;
+            Box b{x, y - 10, w, 20};
+            bool over = hot(clipped(b), [this, pick, at, type = type, pi](const Mouse&) {
+                pick(std::max(0, at - 1), false);
+                if (auto* e = panes_[pi].current()) { insertCell(*e, at, type); e->note.command = false; afterCommand(true); }
+            });
+            if (!always || over) c.rect(b, over ? t.selection : t.panel, 6);
+            c.text(fontSmall_, x + 9, y + (sm.ascent - sm.descent) / 2, label, over ? t.text : t.muted);
+            x += w + 6;
+        }
+    };
+    int hovered = -1;
+    for (int i = 0; i < (int)cells.size(); i++) {
+        auto& b = e.note.cells[i];
+        if (b.bottom < sy - 30) continue;
+        if (b.top > sy + p.code.h + 30) break;
+        auto& cell = cells[i];
+        bool code = cell.type == 'c', chosen = i == now;
+        bool over = inside && mouse_.y >= screen(b.top + kGapCells / 2) && mouse_.y < screen(b.bottom + kGapCells / 2);
+        if (over) hovered = i;
+        float top = screen(b.top + kGapCells), textEnd = screen(b.text + (cell.last - cell.first + 1) * (double)lineH_ + kPad);
+        if (b.formatted) {
+            Box r{left, top - 4, right - left, screen(b.out) - top + 6};
+            if (chosen && focused) c.frame(r, t.border.alpha(0.7f), 8);
+            hots_.push_back({clipped(r), layer_, [pick, i](const Mouse& m) { pick(i, m.clicks > 1); }, nullptr, false, menu(i)});
+            drawParts(c, d, cell.key, false, p.textX, screen(b.text), p.code);
+        } else {
+            Box r{left, top, right - left, textEnd - top};
+            c.rect(r, t.panel, 8);
+            c.frame(r, chosen && focused && e.note.command ? t.accent.alpha(0.55f) : t.border.alpha(0.7f), 8);
+        }
+        if (chosen) c.rect({left - 6, top + 2, 2.5f, std::max(8.f, screen(b.formatted ? b.out : b.out > textEnd ? b.text + (cell.last - cell.first + 1) * (double)lineH_ + kPad : b.out) - top - 4)}, focused ? t.accent : t.border, 1.25f);
+        auto& r = d.notebook->record(cell.key);
+        if (code) {
+            // To the left: how often it ran, or a button that runs it
+            double took = -1;
+            char state = cellState(d, cell.key, &took);
+            float gy = screen(b.text) + lineH_ / 2, gx = left - 14;
+            Box g{gx - 32, gy - 12, 34, 24};
+            bool on = hot(clipped(g), [this, pick, i, pi, state](const Mouse&) {
+                pick(i, false);
+                auto* e = panes_[pi].current();
+                if (!e) return;
+                if (state == 'r') interruptKernel(*e->doc); else runCells(*e->doc, i, i + 1);
+            });
+            std::string count = state == 'r' || state == 'w' ? "[*]" : r.json["execution_count"].isNumber() ? "[" + r.json["execution_count"].dump() + "]" : "";
+            if (state == 'r' && (on || over)) c.rect({gx - 10, gy - 4.5f, 9, 9}, on ? t.accent : t.muted, 1.5f);
+            else if (on || (over && state != 'w') || (count.empty() && chosen)) triangle(c, gx - 10, gy, 10, on ? t.accent : t.muted);
+            else c.text(fontSmall_, gx - c.measure(fontSmall_, count), gy + (sm.ascent - sm.descent) / 2, count, state == 'r' ? t.accent : state == 'e' ? t.error : t.faint);
+            // To the right: how long it took, and everything else
+            if (over || chosen) {
+                Box dots{right - 32, top + 4, 26, 20};
+                bool o2 = hot(clipped(dots), [this, f = menu(i)](const Mouse&) { platform_.after(0, [f, a = alive()] { if (!a.expired()) f(); }); });
+                if (o2) c.rect(dots, t.currentLine, 6);
+                for (int k = -1; k <= 1; k++) c.rect({dots.x + 12 + k * 5.f, dots.y + 9, 2, 2}, o2 ? t.text : t.muted, 1);
+                if (took >= 0) {
+                    char s[32];
+                    if (took < 60) snprintf(s, sizeof s, took < 10 ? "%.1f s" : "%.0f s", took); else snprintf(s, sizeof s, "%d min %d s", int(took / 60), int(took) % 60);
+                    float w = c.measure(fontSmall_, s);
+                    if (cell.last == cell.first ? visualColumn(d.line(cell.first), d.line(cell.first).size(), 4) * cell_ < dots.x - w - 16 - p.textX : true)
+                        c.text(fontSmall_, dots.x - w - 8, dots.y + 10 + (sm.ascent - sm.descent) / 2, s, t.faint);
+                }
+            }
+        }
+        if (code && !r.json["outputs"].a.empty()) {
+            Box o{left, screen(b.out) - 4, right - left, (float)(b.bottom - b.out) + 6};
+            hots_.push_back({clipped(o), layer_, [pick, i](const Mouse&) { pick(i, false); }, nullptr, false, menu(i)});
+            drawParts(c, d, cell.key, true, p.textX, screen(b.out), p.code);
+        }
+        if (!code && !b.formatted && over) {
+            std::string label = cell.type == 'm' ? "Markdown" : "Raw";
+            float w = c.measure(fontSmall_, label);
+            c.text(fontSmall_, right - w - 10, top + 16, label, t.faint);
+        }
+    }
+    (void)hovered;
+    for (int i = 0; i < (int)cells.size(); i++) if (float y = screen(e.note.cells[i].top + kGapCells / 2); y > p.code.y - 4 && y < p.code.bottom()) adders(y, i, false);
+    if (float y = screen(e.note.end + 26); y < p.code.bottom() + 12) adders(y, (int)cells.size(), true);
+}
+
+// ---------------------------------------------------------------- commands
+
+void App::selectCell(Editor& e, int i, bool edit) {
+    auto& cells = e.doc->cells();
+    i = std::clamp(i, 0, (int)cells.size() - 1);
+    if (i != cellIndex(e) || e.cursors.size() > 1 || e.main().hasSelection()) e.setCursor({cells[i].first, 0});
+    e.note.command = !edit;
+    e.note.reveal = 1;
+    closeSuggest();
+    hover_.open = false;
+    touch();
+}
+void App::cellMenu() {
+    auto* e = editor();
+    if (!e || !e->doc->notebook) return;
+    char type = e->doc->cells()[cellIndex(*e)].type;
+    std::vector<std::pair<std::string, std::string>> m;
+    if (type == 'c') m = {{"Run Cell", "notebook.cell.execute"}, {"Run Cells Above", "notebook.cell.executeCellsAbove"}, {"Run Cell and Below", "notebook.cell.executeCellAndBelow"}, {"", ""}};
+    else m = {{"Edit", "notebook.cell.edit"}, {"", ""}};
+    m.insert(m.end(), {{"Cut Cell", "notebook.cell.cut"}, {"Copy Cell", "notebook.cell.copy"}, {"Paste Cell Below", "notebook.cell.pasteBelow"}, {"Delete Cell", "notebook.cell.delete"}, {"", ""},
+        {"Move Up", "notebook.cell.moveUp"}, {"Move Down", "notebook.cell.moveDown"}, {"Split at Caret", "notebook.cell.split"}, {"Join With Cell Below", "notebook.cell.joinBelow"}, {"", ""}});
+    m.push_back(type == 'c' ? std::pair<std::string, std::string>{"Change to Markdown", "notebook.cell.changeToMarkdown"} : std::pair<std::string, std::string>{"Change to Code", "notebook.cell.changeToCode"});
+    if (type == 'c' && !e->doc->notebook->record(e->doc->cells()[cellIndex(*e)].key).json["outputs"].a.empty())
+        m.insert(m.end(), {{"", ""}, {"Copy Output", "notebook.cellOutput.copy"}, {"Show or Hide Output", "notebook.cell.toggleOutputs"}, {"Clear Output", "notebook.cell.clearOutputs"}});
+    std::vector<std::string> labels;
+    for (auto& [l, id] : m) labels.push_back(l);
+    int i = platform_.menu(labels);
+    if (i >= 0 && i < (int)m.size() && !m[i].second.empty()) run(m[i].second);
+}
+std::string App::outputText(Document& d, const std::string& key) const {
+    std::string r;
+    for (auto& o : d.notebook->record(key).json["outputs"].a) {
+        std::string s = o.find("text") ? whole(o["text"]) : o.find("traceback") ? "" : whole(o["data"]["text/plain"]);
+        for (auto& x : o["traceback"].a) s += x.str() + "\n";
+        if (!r.empty() && r.back() != '\n') r += '\n';
+        for (size_t i = 0; i < s.size(); i++) {  // without colours
+            if (s[i] != 0x1b) { r += s[i]; continue; }
+            if (i + 1 < s.size() && s[i + 1] == '[') { i += 2; while (i < s.size() && !(s[i] >= '@' && s[i] <= '~')) i++; }
+        }
+    }
+    return r;
+}
+struct CellClip { char type; std::string source; Json json; };
+
+void App::registerNotebooks() {
+    auto cell = [&](const std::string& id, const std::string& title, std::function<void(Editor&, int)> f) {
+        add(id, "Notebook: " + title, [this, f] {
+            auto* e = editor();
+            if (!e || !e->doc->notebook) return toast("Open a notebook first");
+            f(*e, cellIndex(*e));
+            e->note.reveal = 1;
+            hover_.open = false;
+            closeSuggest();
+            updateTitle();
+        });
+    };
+    auto type = [](Editor& e, int i) { return e.doc->cells()[i].type; };
+    auto count = [](Editor& e) { return (int)e.doc->cells().size(); };
+    add("ipynb.newUntitledIpynb", "New Jupyter Notebook", [this] {
+        auto d = std::make_shared<Document>();
+        d->untitled = "untitled-" + std::to_string(++untitled_) + ".ipynb";
+        d->makeNotebook();
+        show(d)->note.command = false;
+        focus_ = Focus::Editor;
+    });
+    cell("notebook.cell.execute", "Run Cell", [=, this](Editor& e, int i) { if (type(e, i) == 'c') runCells(*e.doc, i, i + 1); else e.note.command = true; });
+    cell("notebook.cell.executeAndSelectBelow", "Run Cell and Select Below", [=, this](Editor& e, int i) {
+        bool editing = !e.note.command;
+        runCells(*e.doc, i, i + 1);
+        if (i + 1 == count(e)) { insertCell(e, i + 1, 'c'); e.note.command = false; }
+        else selectCell(e, i + 1, editing && type(e, i + 1) == 'c');
+    });
+    cell("notebook.cell.executeAndInsertBelow", "Run Cell and Insert Below", [=, this](Editor& e, int i) { runCells(*e.doc, i, i + 1); insertCell(e, i + 1, 'c'); e.note.command = false; });
+    cell("notebook.execute", "Run All Cells", [=, this](Editor& e, int) { runCells(*e.doc, 0, count(e)); });
+    cell("notebook.cell.executeCellsAbove", "Run Cells Above", [this](Editor& e, int i) { runCells(*e.doc, 0, i); });
+    cell("notebook.cell.executeCellAndBelow", "Run Cell and Below", [=, this](Editor& e, int i) { runCells(*e.doc, i, count(e)); });
+    cell("notebook.cancelExecution", "Interrupt", [this](Editor& e, int) { interruptKernel(*e.doc); });
+    cell("jupyter.restartkernel", "Restart Kernel", [this](Editor& e, int) { stopKernel(e.doc.get()); startKernel(*e.doc); });
+    cell("jupyter.restartkernelandrunallcells", "Restart Kernel and Run All Cells", [=, this](Editor& e, int) { stopKernel(e.doc.get()); runCells(*e.doc, 0, count(e)); });
+    cell("notebook.stopKernel", "Shut Down Kernel", [this](Editor& e, int) { stopKernel(e.doc.get()); });
+    cell("notebook.clearAllCellsOutputs", "Clear All Outputs", [this](Editor& e, int) { for (auto& c : e.doc->cells()) if (c.type == 'c') clearOutputs(*e.doc, c.key); });
+    cell("notebook.cell.clearOutputs", "Clear Cell Output", [this](Editor& e, int i) { clearOutputs(*e.doc, e.doc->cells()[i].key); });
+    cell("notebook.cell.toggleOutputs", "Show or Hide Cell Output", [this](Editor& e, int i) { auto& n = noteOf(*e.doc); auto& k = e.doc->cells()[i].key; if (!n.folded.erase(k)) n.folded.insert(k); });
+    cell("notebook.cellOutput.copy", "Copy Cell Output", [this](Editor& e, int i) { platform_.setClipboard(outputText(*e.doc, e.doc->cells()[i].key)); });
+    cell("notebook.cell.insertCodeCellAbove", "Insert Code Cell Above", [](Editor& e, int i) { insertCell(e, i, 'c'); e.note.command = false; });
+    cell("notebook.cell.insertCodeCellBelow", "Insert Code Cell Below", [](Editor& e, int i) { insertCell(e, i + 1, 'c'); e.note.command = false; });
+    cell("notebook.cell.insertMarkdownCellAbove", "Insert Markdown Cell Above", [](Editor& e, int i) { insertCell(e, i, 'm'); e.note.command = false; });
+    cell("notebook.cell.insertMarkdownCellBelow", "Insert Markdown Cell Below", [](Editor& e, int i) { insertCell(e, i + 1, 'm'); e.note.command = false; });
+    cell("notebook.cell.delete", "Delete Cell", [](Editor& e, int i) { deleteCell(e, i); e.note.command = true; });
+    cell("notebook.cell.moveUp", "Move Cell Up", [](Editor& e, int i) { moveCell(e, i, -1); });
+    cell("notebook.cell.moveDown", "Move Cell Down", [](Editor& e, int i) { moveCell(e, i, 1); });
+    cell("notebook.cell.changeToCode", "Change Cell to Code", [](Editor& e, int i) { changeCell(e, i, 'c'); });
+    cell("notebook.cell.changeToMarkdown", "Change Cell to Markdown", [](Editor& e, int i) { changeCell(e, i, 'm'); });
+    cell("notebook.cell.changeToRaw", "Change Cell to Raw", [](Editor& e, int i) { changeCell(e, i, 'r'); });
+    cell("notebook.cell.split", "Split Cell", [](Editor& e, int) { splitCell(e); });
+    cell("notebook.cell.joinAbove", "Join With Previous Cell", [](Editor& e, int i) { joinCells(e, i - 1); });
+    cell("notebook.cell.joinBelow", "Join With Next Cell", [](Editor& e, int i) { joinCells(e, i); });
+    cell("notebook.cell.edit", "Edit Cell", [](Editor& e, int) { e.note.command = false; });
+    cell("notebook.cell.quitEdit", "Stop Editing Cell", [](Editor& e, int) { e.singleCursor(); e.setCursor(e.main().head); e.note.command = true; });
+    cell("notebook.focusPreviousEditor", "Select Previous Cell", [this](Editor& e, int i) { selectCell(e, i - 1, false); });
+    cell("notebook.focusNextEditor", "Select Next Cell", [this](Editor& e, int i) { selectCell(e, i + 1, false); });
+    cell("notebook.focusTop", "Select First Cell", [this](Editor& e, int) { selectCell(e, 0, false); });
+    cell("notebook.focusBottom", "Select Last Cell", [=, this](Editor& e, int) { selectCell(e, count(e) - 1, false); });
+    static CellClip clip{0, "", {}};
+    auto copy = [this](Editor& e, int i) {
+        auto c = e.doc->cells()[i];
+        clip = {c.type, cellSource(*e.doc, c), e.doc->notebook->record(c.key).json};
+        std::erase_if(clip.json.o, [](auto& m) { return m.first == "id"; });
+        platform_.setClipboard(clip.source);
+    };
+    auto paste = [this](Editor& e, int at) {
+        std::string text = platform_.clipboard();
+        if (!clip.type || clip.source != text) {  // something from elsewhere
+            if (text.empty()) return;
+            std::erase(text, Notebook::kMark);
+            std::erase(text, '\r');
+            insertCell(e, at, 'c', text);
+        } else {
+            std::string key = e.doc->notebook->newKey();
+            e.doc->notebook->record(key).json = clip.json;
+            insertCell(e, at, clip.type, clip.source, key);
+        }
+        e.note.command = true;
+    };
+    cell("notebook.cell.copy", "Copy Cell", copy);
+    cell("notebook.cell.cut", "Cut Cell", [copy](Editor& e, int i) { copy(e, i); deleteCell(e, i); e.note.command = true; });
+    cell("notebook.cell.pasteBelow", "Paste Cell Below", [paste](Editor& e, int i) { paste(e, i + 1); });
+    cell("notebook.cell.pasteAbove", "Paste Cell Above", [paste](Editor& e, int i) { paste(e, i); });
+    cell("notebook.kernelMenu", "Kernel\u2026", [this](Editor& e, int) {
+        bool on = kernelState(*e.doc) != "off";
+        std::vector<std::pair<std::string, std::string>> m = {{"Run All Cells", "notebook.execute"}};
+        if (on) m.insert(m.end(), {{"Interrupt", "notebook.cancelExecution"}, {"", ""}, {"Restart Kernel", "jupyter.restartkernel"}, {"Restart and Run All", "jupyter.restartkernelandrunallcells"}, {"Shut Down Kernel", "notebook.stopKernel"}});
+        m.insert(m.end(), {{"", ""}, {"Clear All Outputs", "notebook.clearAllCellsOutputs"}});
+        platform_.after(0, [this, m, a = alive()] {
+            if (a.expired()) return;
+            std::vector<std::string> labels;
+            for (auto& x : m) labels.push_back(x.first);
+            int i = platform_.menu(labels);
+            if (i >= 0 && i < (int)m.size() && !m[i].second.empty()) run(m[i].second);
+        });
+    });
+}
+Json App::notebookState(const Editor& e) const {
+    Document& d = *e.doc;
+    Json j = Json::array();
+    for (auto& c : d.cells()) {
+        auto& r = d.notebook->record(c.key);
+        std::string s(1, c.type);
+        if (r.json["execution_count"].isNumber()) s += r.json["execution_count"].dump();
+        s += " " + cellSource(d, c);
+        if (c.type == 'c') for (auto& o : r.json["outputs"].a) {
+            std::string t = o["output_type"].str() == "error" ? o["ename"].str() + ": " + o["evalue"].str() : o.find("text") ? whole(o["text"]) : whole(o["data"]["text/plain"]);
+            for (auto& [mime, v] : o["data"].o) if (startsWith(mime, "image/")) t += "(" + mime + ")";
+            s += " => " + trim(t);
+        }
+        j.a.push_back(s);
+    }
+    return j;
+}

@@ -3,6 +3,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "notebook.h"
 #include "syntax.h"
 
 struct Pos {
@@ -50,12 +51,14 @@ public:
     Document();
     static std::shared_ptr<Document> picture(const std::string& path);  // has no text and is never written
     static std::shared_ptr<Document> open(const std::string& path, std::string& error);
+    static std::shared_ptr<Document> fromText(const std::string& path, std::string text);
     bool save(std::string& error);
     bool reload(std::string& error);
     bool changedOnDisk() const;
 
     std::string path;  // empty when untitled
     std::string untitled;
+    std::string notice;  // something to say when it is opened
     std::string name() const;
     std::string text() const;
     void setText(std::string_view text);  // initial content, clears undo
@@ -80,6 +83,7 @@ public:
     std::vector<std::function<void(const Change&)>> listeners;
 
     const Lang* lang = nullptr;
+    const Lang* langAt(int line) const;  // differs between the cells of a notebook
     void detectLang();
     void relex() { lexed_ = 0; depth_ = {0}; revision++; }  // after changing lang
     const std::vector<Token>& tokens(int line);  // cached for the last few hundred lines
@@ -98,6 +102,13 @@ public:
     std::shared_ptr<Blame> blame;    // who last changed each committed line
     std::shared_ptr<DiffView> view;  // set for read-only pages of changes
     bool binary = false;             // a picture
+    std::shared_ptr<Notebook> notebook;  // set when the text is the cells of a notebook
+    const std::vector<Notebook::Cell>& cells() const;
+    int cellAt(int line) const;
+    bool openBrackets(int line, int from) const;  // inside brackets or a text that began on an earlier line
+    void makeNotebook();                    // an empty one
+    void outputsChanged() { forcedDirty_ = true; }
+    bool structural = false;         // edits may change the borders between cells
     bool refused = false;            // an edit of such a page was turned away
 
     bool crlf = false;
@@ -110,6 +121,8 @@ public:
 private:
     struct Op { Pos start; std::string removed, inserted; };
     struct Group { std::vector<Op> ops; std::vector<Cursor> before, after; Kind kind; };
+    int lex(int line, std::vector<Token>* out);  // returns the state after the line
+    void protectCells(std::vector<Edit>& edits) const;
     void replaceRaw(Range r, std::string_view text, std::string* removed);
     void ensureLexed(int line);
     void parse(std::string_view text);
@@ -125,6 +138,8 @@ private:
     Group open_;
     int groupDepth_ = 0;
     bool mergeable_ = false, forcedDirty_ = false, bom_ = false;
+    mutable std::vector<Notebook::Cell> cells_;
+    mutable int cellsRev_ = -1;
     long savedAt_ = 0;
     long long mtime_ = 0, size_ = 0;
 };

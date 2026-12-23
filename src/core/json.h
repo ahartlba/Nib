@@ -13,7 +13,7 @@ struct Json {
     Type type = Null;
     bool b = false;
     double n = 0;
-    std::string s;
+    std::string s;  // a parsed number keeps its spelling here, so that it is written back unchanged
     std::vector<Json> a;
     Members o;
 

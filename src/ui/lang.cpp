@@ -7,6 +7,19 @@
 #include "texlint.h"
 #include "text.h"
 
+// What the servers object to in a script, but cells may do: end with a value, wait without a function, import late.
+static bool fineInNotebook(const Document& d, const Diagnostic& g) {
+    auto& cells = d.cells();
+    auto& c = cells[d.cellAt(g.range.start.line)];
+    if (c.type != 'c' || Notebook::marker(d.line(g.range.start.line))) return true;
+    // Commands of IPython are blanked out for the servers, which then complain about what stands there instead.
+    if (std::string t = trim(d.line(g.range.start.line)); !t.empty() && strchr("%!?", t[0])) return true;
+    if (g.code == "E402" || g.code == "I001" || g.code == "F704" || g.code == "PLE1142" || g.message.find("\"await\" allowed only") != std::string::npos) return true;
+    if (g.code != "reportUnusedExpression" && g.code != "B018") return false;
+    for (int l = g.range.end.line + 1; l <= c.last; l++) if (std::string t = trim(d.line(l)); !t.empty() && t[0] != '#') return false;
+    return true;
+}
+
 std::vector<std::shared_ptr<LspClient>> App::clientsFor(Document& d) {
     std::vector<std::shared_ptr<LspClient>> out;
     if (d.path.empty()) return out;
@@ -32,7 +45,9 @@ std::vector<std::shared_ptr<LspClient>> App::clientsFor(Document& d) {
         c->onDiagnostics = [this, name = c->name](const std::string& path, int, std::vector<Json> list) {
             auto doc = findDoc(path);
             if (!doc || !config_.settings.lintEnabled) return;
-            doc->setDiagnostics(name, parseDiagnostics(*doc, list, name));
+            auto found = parseDiagnostics(*doc, list, name);
+            if (doc->notebook) std::erase_if(found, [&](auto& g) { return fineInNotebook(*doc, g); });
+            doc->setDiagnostics(name, std::move(found));
             touch();
         };
         c->onExit = [this, key, name = c->name] {
@@ -87,7 +102,8 @@ void App::attach(const std::shared_ptr<Document>& d) {
     auto it = infos_.find(d.get());
     if (it == infos_.end()) return;
     it->second.clients = clientsFor(*d);
-    for (auto& c : it->second.clients) { if (d->lang->id == "cpp") headerIsCpp(*c, *d); c->openDoc(d->path, d->lang->id, d->text()); }
+    for (auto& c : it->second.clients) { if (d->lang->id == "cpp") headerIsCpp(*c, *d); c->openDoc(d->path, d->lang->id, d->notebook ? notebookCode(*d) : d->text()); }
+    it->second.sentRev = d->revision;
     scheduleLint(*d);
 }
 void App::detach(Document& d) {
@@ -98,11 +114,19 @@ void App::detach(Document& d) {
     it->second.syncGen++;
     d.diagnostics.clear();
 }
-void App::flush(Document& d) { for (auto& c : infos_[&d].clients) c->flush(d.path); }
+void App::flush(Document& d) {
+    auto& in = infos_[&d];
+    if (d.notebook && in.sentRev != d.revision && !in.clients.empty()) {
+        std::string code = notebookCode(d);
+        for (auto& c : in.clients) c->replaceDoc(d.path, code);
+        in.sentRev = d.revision;
+    }
+    for (auto& c : infos_[&d].clients) c->flush(d.path);
+}
 
 void App::docChanged(Document* d, const Change& c) {
     auto& in = infos_[d];
-    for (auto& s : in.clients) s->changeDoc(d->path, c);
+    if (!d->notebook) for (auto& s : in.clients) s->changeDoc(d->path, c);
     int gen = ++in.syncGen;
     auto live = [this, d, a = alive()] { return !a.expired() && infos_.count(d); };
     platform_.after(std::min(config_.settings.lintDelay, 200), [=, this] { if (live() && infos_[d].syncGen == gen) flush(*d); });
@@ -308,7 +332,7 @@ void App::requestHover(Pos p, bool server) {
     if (server && waitForServer("hoverProvider", [this, seq, p] { if (seq == hover_.seq) requestHover(p, true); })) return;
     auto c = server ? provider(*e->doc, "hoverProvider") : nullptr;
     if (!c) return;
-    c->flush(e->doc->path);
+    flush(*e->doc);
     c->request("textDocument/hover", docPosition(*e->doc, p), [this, seq, a = alive()](const Json& r, const std::string&) {
         if (a.expired() || seq != hover_.seq) return;
         std::string t = trim(plain(r["contents"]));
@@ -375,7 +399,7 @@ void App::definition(Pos p) {
             }
         return toast(w.empty() ? "No symbol here" : "No definition found for " + w);
     }
-    c->flush(e->doc->path);
+    flush(*e->doc);
     c->request("textDocument/definition", docPosition(*e->doc, p), [this, a = alive()](const Json& r, const std::string& err) {
         if (a.expired()) return;
         const Json& loc = r.isArray() ? (r.a.empty() ? r : r.a[0]) : r;
@@ -391,7 +415,7 @@ void App::references() {
     if (waitForServer("referencesProvider", [this] { references(); })) return;
     auto c = provider(*e->doc, "referencesProvider");
     if (!c) return toast("No language server can find references here");
-    c->flush(e->doc->path);
+    flush(*e->doc);
     Json p = docPosition(*e->doc, e->main().head);
     p.set("context", Json::object({{"includeDeclaration", true}}));
     std::string word = e->doc->slice(e->wordAt(e->main().head));
@@ -428,7 +452,7 @@ void App::rename() {
         if (!d || name.empty() || name == word || !infos_.count(d.get())) return;
         auto c = provider(*d, "renameProvider");
         if (!c) return;
-        c->flush(d->path);
+        flush(*d);
         Json p = docPosition(*d, at);
         p.set("newName", name);
         int rev = d->revision;
@@ -461,10 +485,38 @@ void App::format(Editor& ed, std::function<void()> then) {
     auto d = ed.doc;
     auto finish = [then] { if (then) then(); };
     if (d->lang->family == Lang::Lisp) { ed.reindentLisp(); afterCommand(true); return finish(); }
+    if (d->notebook) {
+        // Ruff reads whole notebooks and leaves the magic commands alone. The result comes back cell by cell.
+        if (d->lang->id != "python") { if (!then) toast("No formatter is available for " + d->lang->name + " notebooks"); return finish(); }
+        int rev = d->revision;
+        std::string dir = d->path.empty() ? root_ : dirName(d->path);
+        runAsync({"ruff", "format", "--stdin-filename", d->path.empty() ? "notebook.ipynb" : d->path, "-"}, dir, d->notebook->dump(*d), [this, d, rev, finish, then, a = alive()](int st, std::string out) {
+            if (a.expired()) return;
+            Notebook n;
+            std::string text, err;
+            if (st == -1) { if (!then) toast(out + ". " + sys::installHint("ruff"), true); }
+            else if (st || !n.load(out, text, err)) { if (!then) toast("Cannot format: Ruff cannot read a cell, or the notebook", true); }
+            else if (d->revision == rev && infos_.count(d.get())) {
+                Document made;
+                made.notebook = std::make_shared<Notebook>(n);
+                made.setText(text);
+                auto was = d->cells();
+                auto &now = made.cells();
+                std::vector<Edit> edits;
+                for (size_t i = 0; i < was.size() && was.size() == now.size(); i++)
+                    if (std::string s = cellSource(made, now[i]); was[i].type == 'c' && s != cellSource(*d, was[i])) edits.push_back({{{was[i].first, 0}, d->clamp({was[i].last, 1 << 30})}, s});
+                for (auto& pn : panes_) for (auto& t : pn.tabs) if (t->doc == d) { if (!edits.empty()) t->applyEdits(std::move(edits)); goto done; }
+            }
+        done:
+            finish();
+            touch();
+        });
+        return;
+    }
     if (!then && editor() == &ed && waitForServer("documentFormattingProvider", [this] { if (editor()) format(*editor(), nullptr); })) return;
     auto c = provider(*d, "documentFormattingProvider");
     if (!c) { if (!then) toast("No formatter is available for " + d->lang->name); return finish(); }
-    c->flush(d->path);
+    flush(*d);
     int rev = d->revision;
     Json p = Json::object({{"textDocument", Json::object({{"uri", pathToUri(d->path)}})}, {"options", Json::object({{"tabSize", ed.opt.tabSize}, {"insertSpaces", ed.opt.insertSpaces}})}});
     c->request("textDocument/formatting", p, [this, d, rev, finish, a = alive()](const Json& r, const std::string& err) {
@@ -510,7 +562,7 @@ void App::symbols() {
         if (pal_.all.empty()) pal_.all.push_back({"No symbols in this file", "", "", {}, nullptr, nullptr});
         return refreshPalette();
     }
-    c->flush(d->path);
+    flush(*d);
     pal_.loading = true;
     c->request("textDocument/documentSymbol", Json::object({{"textDocument", Json::object({{"uri", pathToUri(d->path)}})}}), [this, d, item, a = alive()](const Json& r, const std::string&) {
         if (a.expired() || !pal_.open || pal_.mode != PMode::Symbols || !editor() || editor()->doc != d) return;
@@ -545,7 +597,9 @@ void App::suggest(bool manual, const std::string& trigger) {
     if (!e || e->main().hasSelection()) return;
     auto d = e->doc;
     Pos h = e->main().head;
+    if (d->notebook && d->langAt(h.line) != d->lang) return;
     auto& s = d->line(h.line);
+    if (d->notebook && !s.empty() && strchr("%!", s[0])) return;  // a command, where Python names would be in the way
     int b = h.col;
     while (b && suggestByte(*d, s[b - 1])) b--;
     if (TexArg arg = d->lang->family == Lang::Tex ? texArgument(s, h.col) : TexArg::None; arg != TexArg::None) {
@@ -632,7 +686,7 @@ void App::askSuggestions(int attempt, int waited) {
             platform_.after(waited < 10 ? 80 : 250, [=, this, a = alive()] { if (!a.expired() && sug_.open && sug_.seq == seq && sug_.ask == ask) askSuggestions(0, waited + 1); });
         return;
     }
-    c->flush(d->path);
+    flush(*d);
     Json p = docPosition(*d, e->main().head);
     std::string t = attempt || waited || e->main().head != sug_.start ? "" : sug_.trigger;
     p.set("context", t.empty() ? Json::object({{"triggerKind", 1}}) : Json::object({{"triggerKind", 2}, {"triggerCharacter", t.substr(t.size() - 1)}}));
@@ -716,7 +770,13 @@ void App::acceptSuggestion() {
     closeSuggest();
     if (it.range && e->cursors.size() == 1) {
         std::vector<Edit> edits = {{{std::min(it.range->start, h), std::max(h, it.range->end)}, it.insert}};
-        for (auto& x : it.extra) edits.push_back({fromLspRange(*e->doc, x["range"]), x["newText"].str()});
+        for (auto& x : it.extra) {
+            edits.push_back({fromLspRange(*e->doc, x["range"]), x["newText"].str()});
+            if (!e->doc->notebook) continue;
+            // An import must land in a cell with code, not in the text above the first one.
+            auto& r = edits.back().range;
+            for (auto& c : e->doc->cells()) if (c.type == 'c') { if (r.start.line <= c.first) r = {{c.first, 0}, {c.first, 0}}; else if (e->doc->langAt(r.start.line) != e->doc->lang) r = {{c.first, 0}, {c.first, 0}}; break; }
+        }
         // Keep the caret at the end of the inserted text.
         e->setCursor(edits[0].range.end);
         e->applyEdits(edits);

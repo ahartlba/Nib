@@ -11,5 +11,8 @@
 - Tabs belong to their folder and come back when it is opened again
 - Git: authors of lines, history, changes, and a source control panel to stage, commit, push and pull
 - Pictures in tabs, and SVG as picture and text side by side
+- Jupyter notebooks: cells, outputs, Markdown and plots, run by the Python of the project
+- Terminals can be resized and moved to the sides of the window with the mouse, and long lines wrap again
+- A search typed right after opening a folder no longer comes back empty
 - Windows version with Direct3D, VS Code's Windows shortcuts and PowerShell in the terminal (`docs/windows.md`)
 - System-specific code gathered in one place (`docs/porting.md`)

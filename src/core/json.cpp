@@ -143,12 +143,14 @@ struct Parser {
         if (lit("true")) { out = Json(true); return true; }
         if (lit("false")) { out = Json(false); return true; }
         if (lit("null")) { out = Json(); return true; }
+        for (auto* w : {"NaN", "Infinity", "-Infinity"}) if (lit(w)) { out = Json(0); out.s = w; return true; }  // as Python writes them
         if (c == '-' || (c >= '0' && c <= '9')) {
             size_t st = i++;
             while (i < t.size() && (isdigit((unsigned char)t[i]) || strchr(".eE+-", t[i]))) i++;
             std::string num(t.substr(st, i - st));
             char* end;
             out = Json(strtod(num.c_str(), &end));
+            out.s = num;
             return *end ? fail("bad number") : true;
         }
         return fail(std::string("unexpected '") + c + "'");
@@ -164,6 +166,8 @@ void quote(const std::string& s, std::string& out) {
             case '\n': out += "\\n"; break;
             case '\r': out += "\\r"; break;
             case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
             default:
                 if (c < 0x20) { char b[8]; snprintf(b, sizeof b, "\\u%04x", c); out += b; }
                 else out += (char)c;
@@ -178,6 +182,7 @@ void write(const Json& j, std::string& out, int indent, int level) {
         case Json::Bool: out += j.b ? "true" : "false"; break;
         case Json::Number: {
             char b[40];
+            if (!j.s.empty()) { out += j.s; break; }
             if (j.n == std::floor(j.n) && std::fabs(j.n) < 1e15) snprintf(b, sizeof b, "%lld", (long long)j.n);
             else snprintf(b, sizeof b, "%.12g", j.n);
             out += b;

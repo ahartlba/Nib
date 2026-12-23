@@ -37,6 +37,8 @@ struct EditorOptions {
     bool tabOut = true;  // Tab moves past a closing bracket, a quote or the like
 };
 
+struct CellBox { std::string key; double top = 0, text = 0, out = 0, bottom = 0; bool formatted = false; };  // y of its space, first line, outputs and end
+
 // One view on a document: cursors plus every editing command.
 class Editor {
 public:
@@ -49,6 +51,8 @@ public:
     int primary = 0;
     EditorOptions opt;
     struct { bool on = false; float zoom = 0, x = 0, y = 0, shown = 1; } pic;  // shown as a picture; zoom 0 fits it in
+    // A notebook: whether keys act on whole cells instead of the text, and where the cells were drawn last
+    struct { bool command = false; int reveal = 0; std::vector<CellBox> cells; double end = 0, height = 0; std::string at; } note;
     double scrollX = 0, scrollY = 0, targetX = 0, targetY = 0;
 
     Cursor& main() { return cursors[primary]; }

@@ -44,6 +44,7 @@ void App::start(const std::vector<std::string>& paths, bool restore) {
     reloadConfig(true);
     Json s = Json::parse(readTextFile(platform_.stateDir() + "/session.json"));
     for (auto& f : s["folders"].a) if (isDir(f.str())) folders_.push_back(f.str());
+    for (size_t i = 0; i < 3 && i < s["terminal"].a.size(); i++) term_.panels[i].size = std::clamp((float)s["terminal"].a[i].num(), 0.f, 5000.f);
     auto remember = [&] {
         for (auto& f : folders_) if (s["layouts"][f].isObject()) layouts_[f] = s["layouts"][f];
         if (auto root = s["root"].str(); !root.empty()) {  // the folder that was open last
@@ -105,6 +106,7 @@ Editor* App::reopen(const Json& tab) {
     Pos p{tab["line"].integer(), tab["col"].integer()};
     if (!fileExists(tab["path"].str())) return nullptr;
     auto* e = openFile(tab["path"].str(), Range{p, p});
+    if (e) e->note.command = e->doc->notebook != nullptr;
     if (e && !e->doc->binary) e->pic.on = tab["picture"].boolean() && isSvg(e->doc->path);
     return e;
 }
@@ -134,6 +136,7 @@ void App::saveSession() {
     j.set("root", root_);
     j.set("folders", folders);
     j.set("layouts", layouts);
+    j.set("terminal", Json::array({(double)term_.panels[0].size, (double)term_.panels[1].size, (double)term_.panels[2].size}));
     j.set("tree", tree_.open);
     j.set("scm", scm_.on);
     writeTextFile(platform_.stateDir() + "/session.json", j.dump(1));
@@ -174,6 +177,7 @@ void App::release(const std::shared_ptr<Document>& d) {
     for (auto& x : docs()) if (x == d) return;
     detach(*d);
     dropPicture(d.get());
+    dropNote(d.get());
     infos_.erase(d.get());
 }
 Editor* App::show(std::shared_ptr<Document> d, bool activate) {
@@ -190,6 +194,9 @@ Editor* App::show(std::shared_ptr<Document> d, bool activate) {
     auto e = std::make_shared<Editor>(d);
     applyOptions(*e);
     e->pic.on = d->binary || (isSvg(d->path) && !d->text().empty());
+    e->note.command = d->notebook != nullptr;
+    if (!d->notice.empty()) toast(d->notice);
+    d->notice.clear();
     int at = std::min(p.active + 1, (int)p.tabs.size());
     p.tabs.insert(p.tabs.begin() + at, e);
     adopt(d);
@@ -203,7 +210,7 @@ Editor* App::openFile(const std::string& raw, std::optional<Range> at, bool acti
         if (!fileExists(path)) {
             d = std::make_shared<Document>();
             d->path = path;
-            d->setText("");
+            if (isNotebook(path)) d->makeNotebook(); else d->setText("");
         } else d = isPicture(path) ? Document::picture(path) : Document::open(path, err);
         if (!d) { toast("Cannot open " + relative(path) + ": " + err, true); return nullptr; }
     }
@@ -308,12 +315,13 @@ bool App::save(Editor& e, bool as) {
         std::string dir = !d->path.empty() ? dirName(d->path) : root_;
         std::string p = platform_.saveDialog(dir, d->name());
         if (p.empty()) return false;
+        if (d->notebook && !isNotebook(p)) p += ".ipynb";
         if (auto other = findDoc(p); other && other != d) { toast(d->name() + " cannot replace a file that is open in another tab", true); return false; }
         detach(*d);
         d->path = p;
     } else if (fileExists(d->path) && d->changedOnDisk() && platform_.confirm(d->name() + " changed on disk", "Another program changed this file after you opened it. Overwrite those changes?", {"Overwrite", "Cancel"}) != 0) return false;
     if (config_.settings.trimTrailing) e.trimTrailing();
-    if (config_.settings.finalNewline && !d->line(d->lineCount() - 1).empty()) e.applyEdits({{{d->end(), d->end()}, "\n"}});
+    if (config_.settings.finalNewline && !d->notebook && !d->line(d->lineCount() - 1).empty()) e.applyEdits({{{d->end(), d->end()}, "\n"}});
     std::string err;
     if (!d->save(err)) {
         toast("Cannot save " + d->name() + ": " + err, true);
@@ -329,6 +337,7 @@ bool App::save(Editor& e, bool as) {
         reindex();
         refreshTree();
     }
+    flush(*d);
     for (auto& c : infos_[d.get()].clients) c->saveDoc(d->path);
     updateGit(d, true);
     if (startsWith(d->path, config_.dir()) || endsWith(d->path, "/.nib/settings.json")) reloadConfig();
@@ -373,6 +382,7 @@ std::shared_ptr<Editor> App::copyOf(const Editor& e) const {
     auto c = std::make_shared<Editor>(e.doc);
     c->opt = e.opt;
     c->pic = e.pic;
+    c->note.command = e.note.command;
     c->cursors = {e.main()};
     c->scrollY = c->targetY = e.scrollY;
     return c;
@@ -592,6 +602,14 @@ void App::revealCaret(Editor& e, bool center) {
     float view = 0, wide = 0, tx = 0;
     for (auto& p : panes_) for (auto& t : p.tabs) if (t.get() == &e) { view = p.code.h; wide = p.code.right() - p.textX; tx = p.textX; }
     (void)tx;
+    if (center) e.note.command = false;  // a place in the text was asked for
+    if (e.doc->notebook) {  // how far down it is, is known once the cells are laid out
+        double x = visualColumn(e.doc->line(e.main().head.line), e.main().head.col, e.opt.tabSize) * (double)cell_, room = (wide > 0 ? wide : width_ - 120) - 24;
+        if (x < e.targetX) e.targetX = std::max(0.0, x - 8 * cell_);
+        else if (x > e.targetX + room - 5 * cell_) e.targetX = x - room + 12 * cell_;
+        e.note.reveal = center ? 2 : std::max(e.note.reveal, 1);
+        return;
+    }
     if (view <= 0) view = height_ - 90;
     if (wide <= 0) wide = width_ - 120;
     Pos h = e.main().head;
@@ -654,7 +672,7 @@ void App::openPalette(PMode m, const std::string& text) {
     pal_.done = nullptr;
     pal_.title.clear();
     pal_.themeBefore.clear();
-    pal_.loading = pal_.enter = false;
+    pal_.loading = pal_.enter = pal_.secret = false;
     if (m != PMode::Places) pal_.all.clear();
     if (m == PMode::Files) reindex();
     if (m == PMode::Themes) pal_.themeBefore = isDark() ? config_.dark.name : config_.light.name;
@@ -812,7 +830,7 @@ void App::updateFind(bool jump) {
 }
 void App::startSearch() {
     int gen = ++search_.gen;
-    search_.stale = false;
+    search_.stale = indexing_ && files_.empty();  // typed before the files are known: repeated then
     if (search_.job) search_.job->cancel = true;
     std::string q = search_.query->doc->text();
     search_.sel = 0; search_.scroll = 0;
@@ -837,8 +855,9 @@ void App::startSearch() {
 
 void App::newTerminal() {
     std::string cwd = !root_.empty() ? root_ : editor() && !editor()->doc->path.empty() ? dirName(editor()->doc->path) : !sys::home().empty() ? sys::home() : "/", err;
-    int cols = std::max(20, int(term_.grid.w / term_.cell)), rows = std::max(4, int(term_.grid.h / term_.line));
-    if (term_.grid.w <= 0) { cols = 100; rows = 16; }
+    Box grid = panel(Dock::Bottom).grid;
+    int cols = std::max(20, int(grid.w / term_.cell)), rows = std::max(4, int(grid.h / term_.line));
+    if (grid.w <= 0) { cols = 100; rows = 16; }
     auto t = Terminal::start(config_.settings.shell, cwd, cols, rows, err);
     if (!t) return toast(err, true);
     t->onUpdate = [this] { touch(); };
@@ -856,9 +875,32 @@ void App::newTerminal() {
 }
 void App::closeTerminal(int i) {
     if (i < 0 || i >= (int)term_.tabs.size()) return;
+    Dock dock = term_.tabs[i].dock;
     term_.tabs.erase(term_.tabs.begin() + i);
-    if (term_.active >= i && term_.active > 0) term_.active--;
+    if (term_.active == i) {  // go on with a neighbour in the same place
+        int next = -1;
+        for (int k = 0; k < (int)term_.tabs.size(); k++) if (term_.tabs[k].dock == dock && (next < 0 || k < i)) next = k;
+        term_.active = next >= 0 ? next : std::max(0, i - 1);
+    } else if (term_.active > i) term_.active--;
     if (term_.tabs.empty()) { term_.open = false; if (focus_ == Focus::Terminal) focus_ = Focus::Editor; }
+    touch();
+}
+int App::frontTerminal(Dock d) const {
+    int any = -1;
+    for (int i = 0; i < (int)term_.tabs.size(); i++) if (term_.tabs[i].dock == d) {
+        if (i == term_.active) return i;
+        if (any < 0 || term_.tabs[i].t.get() == term_.panels[(int)d].front) any = i;
+    }
+    return any;
+}
+void App::moveTerminal(int i, Dock to, bool all) {
+    if (i < 0 || i >= (int)term_.tabs.size() || to == Dock::None) return;
+    Dock from = term_.tabs[i].dock;
+    if (from == to) return;
+    for (int k = 0; k < (int)term_.tabs.size(); k++) if (k == i || (all && term_.tabs[k].dock == from)) term_.tabs[k].dock = to;
+    term_.active = i;
+    term_.open = true;
+    focus_ = Focus::Terminal;
     touch();
 }
 void App::toggleTerminal() {
@@ -963,6 +1005,7 @@ void App::tick(double now) {
     if (config_.filesChanged()) reloadConfig();
     watchGit();
     trimPictures();
+    trimNotes(false);
     if (scm_.next == 0 || (tree_.open && now > scm_.next)) refreshScm();
     // A new virtual environment or another pinned version restarts the Python servers.
     for (auto& d : docs()) {
@@ -1005,7 +1048,10 @@ Editor* App::target() const {
 std::set<std::string> App::contexts() const {
     std::set<std::string> c;
     auto on = [&](const char* n, bool v) { if (v) c.insert(n); };
-    bool text = focus_ == Focus::Editor && editor() && !editor()->pic.on;
+    bool note = focus_ == Focus::Editor && editor() && editor()->doc->notebook, command = note && editor()->note.command;
+    bool text = focus_ == Focus::Editor && editor() && !editor()->pic.on && !command;
+    on("notebookEditorFocused", note);
+    on("notebookCommandMode", command);
     on("editorTextFocus", text);
     on("svgIsOpen", editor() && !editor()->doc->binary && isSvg(editor()->doc->path));
     on("editorIsOpen", editor());
@@ -1206,7 +1252,7 @@ void App::insertText(const std::string& raw) {
         return term_.tabs[term_.active].t->write(raw);
     }
     auto* e = target();
-    if (!e) return;
+    if (!e || (!field() && e->note.command)) return;  // keys that mean nothing to whole cells
     if (field()) { e->type(raw); return afterCommand(false); }
     if (e->doc->view) { guarded(*e, [&](Editor& x) { x.type(raw); }); return touch(); }
     e->type(raw);
@@ -1332,7 +1378,7 @@ void App::registerCommands() {
     code("editor.action.smartSelect.shrink", "Shrink Selection", [](Editor& e) { e.shrinkSelection(); });
     code("editor.action.jumpToBracket", "Go to Bracket", [](Editor& e) { e.jumpBracket(); });
     code("cancelSelection", "", [](Editor& e) { e.singleCursor(); });
-    auto scrollBy = [&](const char* id, float lines, bool page) { add(id, "", [=, this] { if (auto* e = editor()) e->targetY = std::clamp(e->targetY + lines * lineH_ * (page ? pane().code.h / lineH_ : 1), 0.0, (e->doc->lineCount() - 1) * (double)lineH_); }); };
+    auto scrollBy = [&](const char* id, float lines, bool page) { add(id, "", [=, this] { if (auto* e = editor()) e->targetY = std::clamp(e->targetY + lines * lineH_ * (page ? pane().code.h / lineH_ : 1), 0.0, mostScroll(*e, pane().code.h)); }); };
     scrollBy("scrollLineUp", -1, false); scrollBy("scrollLineDown", 1, false); scrollBy("scrollPageUp", -1, true); scrollBy("scrollPageDown", 1, true);
 
     // Files
@@ -1499,6 +1545,8 @@ void App::registerCommands() {
     });
     add("workbench.action.terminal.toggleTerminal", "Toggle Terminal", [this] { toggleTerminal(); });
     add("workbench.action.terminal.new", "New Terminal", [this] { problems_.open = false; newTerminal(); });
+    for (auto& [id, title, to] : {std::tuple<const char*, const char*, Dock>{"workbench.action.positionPanelBottom", "Move Terminal to the Bottom", Dock::Bottom}, {"workbench.action.positionPanelLeft", "Move Terminal to the Left", Dock::Left}, {"workbench.action.positionPanelRight", "Move Terminal to the Right", Dock::Right}})
+        add(id, title, [this, to = to] { if (term_.tabs.empty()) newTerminal(); moveTerminal(term_.active, to, true); });
     add("workbench.action.terminal.kill", "Close Terminal", [this] { closeTerminal(term_.active); });
     add("workbench.action.terminal.focusNext", "", [this] { if (!term_.tabs.empty()) term_.active = (term_.active + 1) % (int)term_.tabs.size(); });
     add("workbench.action.terminal.focusPrevious", "", [this] { if (!term_.tabs.empty()) term_.active = (term_.active + (int)term_.tabs.size() - 1) % (int)term_.tabs.size(); });
@@ -1574,6 +1622,7 @@ void App::registerCommands() {
     add("editor.action.marker.prevInFiles", "Previous Problem", [this] { nextProblem(-1); });
     registerGit();
     registerPictures();
+    registerNotebooks();
 }
 
 std::string App::debugState() const {
@@ -1605,6 +1654,12 @@ std::string App::debugState() const {
         std::string g;
         if (hover_.open && hover_.git.on) { g = hover_.git.local ? "not committed" : hover_.git.commit.author + ": " + hover_.git.commit.body; for (auto& l : hover_.git.old) g += "|" + l; }
         j.set("card", g);
+        if (e->doc->notebook) {
+            j.set("cells", notebookState(*e));
+            j.set("cell", cellIndex(*e) + 1);
+            j.set("mode", e->note.command ? "cells" : "text");
+            j.set("kernel", kernelState(*e->doc));
+        }
     }
     Json s = Json::array(), p = Json::array();
     if (sug_.open) for (int i : sug_.shown) if (s.a.size() < 12) s.a.push_back(sug_.all[i].label);
@@ -1617,6 +1672,13 @@ std::string App::debugState() const {
         std::string t;
         for (auto& r : sc.grid) { std::string l; for (auto& c : r) l += c.ch.empty() ? " " : c.ch; while (!l.empty() && l.back() == ' ') l.pop_back(); if (!l.empty()) t += l + "\n"; }
         j.set("terminal", t);
+        std::string where;
+        for (Dock d : {Dock::Bottom, Dock::Left, Dock::Right}) {
+            int n = 0;
+            for (auto& v : term_.tabs) n += v.dock == d;
+            if (n) where += (where.empty() ? "" : ", ") + std::to_string(n) + (d == Dock::Bottom ? " bottom " : d == Dock::Left ? " left " : " right ") + std::to_string((int)panelSize(d));
+        }
+        j.set("terminals", where);
     }
     return j.dump(1);
 }

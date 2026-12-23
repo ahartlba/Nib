@@ -30,6 +30,7 @@ public:
 
     void openDoc(const std::string& path, const std::string& langId, const std::string& text);
     void changeDoc(const std::string& path, const Change& c);   // queued until flush
+    void replaceDoc(const std::string& path, const std::string& text);  // the whole text, queued as well
     void flush(const std::string& path);
     void saveDoc(const std::string& path);
     void closeDoc(const std::string& path);

@@ -24,4 +24,5 @@ The test `portable` fails when `src/core` or `src/ui` includes a system header o
 - `runAsync` and `Process::start` take leading `NAME=value` arguments as environment for the program.
 - `saveFile` never leaves half a file, and keeps permissions and links.
 - `canConfine` is false if the system cannot confine a program, and `confined` then returns an empty command. Lisp checks and LaTeX previews are off in that case, because both run code from the open file.
+- `loadPicture` also reads encoded pictures from memory (`PictureRequest::data`), and `openUrl` passes on `http` and `https` addresses only.
 - Callbacks from `runAsync` arrive on the main thread, through `postMain`.

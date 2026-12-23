@@ -21,6 +21,7 @@ struct PictureRequest {
     std::string path;
     std::shared_ptr<std::string> svg;  // the text to draw instead of reading the file
     float pixels = 2;                  // per unit of an SVG
+    std::shared_ptr<std::string> data = nullptr;  // a picture that is not in a file
 };
 struct LoadedPicture {
     int image = 0;  // 0 on failure
@@ -52,6 +53,7 @@ public:
     virtual std::string resource(const std::string& rel) = 0;
     virtual std::string stateDir() = 0;
     virtual void reveal(const std::string& path) = 0;
+    virtual void openUrl(const std::string& url) = 0;  // http and https only
     virtual bool trash(const std::string& path) = 0;
     virtual void windowTitle(const std::string& title, const std::string& path, bool edited) = 0;
     virtual void fullScreen() = 0;
@@ -127,12 +129,14 @@ public:
     std::string debugState() const;                         // for scripted UI tests
 
 private:
+    enum class Dock { Bottom, Left, Right, None };
     struct Command { std::string title; std::function<void()> fn; };
     struct DocInfo {
         std::vector<std::shared_ptr<LspClient>> clients;
         int syncGen = 0, lintGen = 0, gitGen = 0, saveGen = 0;
         bool conflict = false;
         std::string repo, gitDir, gitPath, gitKey, blameKey;  // gitKey names the committed version, as commit:path
+        int sentRev = -1;  // of a notebook, whose code is sent whole
         std::string python, pythonKey;  // version the servers check against, and what it was derived from
     };
     enum class Focus { Editor, Terminal, Palette, Find, Replace, Search, Tree, Problems, Scm, ScmText };
@@ -269,6 +273,47 @@ private:
     void drawPicture(Canvas& c, int pane);
     std::string pictureNote(const Document& d) const;
 
+    // ---- notebook.cpp: cells, their outputs and formatted Markdown
+    struct Note;
+    std::map<Document*, std::shared_ptr<Note>> notes_;
+    void registerNotebooks();
+    double lineTop(const Editor& e, int line) const;   // from the top of the text; also for other files
+    int lineAtY(const Editor& e, double y) const;
+    double textHeight(const Editor& e) const;
+    double mostScroll(const Editor& e, float view) const;
+    bool lineShown(const Editor& e, int line) const;
+    std::string placeName(const Document& d, int line) const;
+    int cellIndex(const Editor& e) const;
+    Note& noteOf(Document& d);
+    void dropNote(Document* d);
+    void trimNotes(bool lost);
+    void layoutCells(Canvas& c, Pane& p, Editor& e);
+    void drawCells(Canvas& c, int pane, double scroll);
+    void drawParts(Canvas& c, Document& d, const std::string& key, bool output, float x, float y, const Box& clip);
+    void selectCell(Editor& e, int cell, bool edit);
+    void cellMenu();
+    std::string outputText(Document& d, const std::string& key) const;
+    Json notebookState(const Editor& e) const;
+
+    // ---- kernel.cpp: running cells
+    struct Kernel;
+    std::map<Document*, std::shared_ptr<Kernel>> kernels_;
+    std::string notebookPython(const Document& d) const;
+    Kernel& kernel(Document& d);
+    const Kernel* kernelOf(const Document& d) const;
+    std::string kernelState(const Document& d) const;
+    char cellState(const Document& d, const std::string& key, double* took = nullptr) const;
+    void startKernel(Document& d);
+    void stopKernel(Document* d);
+    void kernelEnded(Document& d);
+    void kernelEvent(Document& d, const Json& event);
+    void runCells(Document& d, int from, int to);
+    void runNext(Document& d);
+    void interruptKernel(Document& d);
+    void listOutputs(Document& d, const std::string& key);
+    void outputsChanged(Document& d, const std::string& key);
+    void clearOutputs(Document& d, const std::string& key);
+
     // ---- scm.cpp: the current changes in the sidebar
     struct ScmRow { bool title, staged; GitFile file; };
     struct {
@@ -332,7 +377,7 @@ private:
     void drawTabs(Canvas& c, int index);
     void drawWelcome(Canvas& c, Box b);
     void drawTree(Canvas& c);
-    void drawTerminal(Canvas& c);
+    void drawTerminal(Canvas& c, Dock d);
     void drawProblems(Canvas& c);
     void drawPalette(Canvas& c);
     void drawFind(Canvas& c);
@@ -359,7 +404,8 @@ private:
     std::vector<Pane> panes_{1};  // in the reading order of the grid
     Grid grid_;
     int resize_ = 0, divider_ = 0;
-    struct { bool on = false, outside = false; float x = 0, y = 0; std::string label, path; std::weak_ptr<Editor> tab; std::function<void()> click; Box mark; } dnd_;
+    float held_ = 0;  // from the edge of a panel to where it was taken
+    struct { bool on = false, outside = false; float x = 0, y = 0; std::string label, path; std::weak_ptr<Editor> tab; std::weak_ptr<Terminal> term; bool all = false; std::function<void()> click; Box mark; } dnd_;
     int activePane_ = 0, untitled_ = 0;
     bool fullScreen_ = false;  // no window buttons to keep clear of
     float leftButtons_ = 84, rightButtons_ = 0;
@@ -391,6 +437,7 @@ private:
         float scroll = 0;
         std::function<void(const std::string&)> done;
         std::string themeBefore;
+        bool secret = false;  // a password, drawn as stars
         bool loading = false, enter = false;  // Enter pressed before the list arrived
     } pal_;
     struct { bool open = false, replace = false, regexError = false; FindOptions opt; std::shared_ptr<Editor> query, with; std::vector<Range> hits; int rev = -1; Document* doc = nullptr; std::string key; } find_;
@@ -410,8 +457,16 @@ private:
     struct TreeRow { std::string path, name; int depth; bool dir, open; };
     struct { bool open = false, automatic = false; std::vector<TreeRow> rows; std::set<std::string> expanded; std::string target; int sel = 0; float scroll = 0, anim = 0; } tree_;
     struct { bool open = false; int sel = 0; float scroll = 0, anim = 0; } problems_;
-    struct TermView { std::shared_ptr<Terminal> t; float scroll = 0; std::optional<std::pair<Pos, Pos>> sel; };
-    struct { bool open = false; std::vector<TermView> tabs; int active = 0; float anim = 0; Box grid; float cell = 8, line = 16; } term_;
+    // Terminals start at the bottom. Each can be dragged to a side of the window, by its name.
+    struct TermView { std::shared_ptr<Terminal> t; Dock dock = Dock::Bottom; float scroll = 0; std::optional<std::pair<Pos, Pos>> sel; };
+    struct TermPanel { float size = 0, anim = 0; Box grid, box; const Terminal* front = nullptr; };  // size: 0 is the usual one
+    struct { bool open = false; std::vector<TermView> tabs; int active = 0; TermPanel panels[3]; float cell = 8, line = 16; } term_;
+    TermPanel& panel(Dock d) { return term_.panels[(int)d]; }
+    TermPanel& panel() { return panel(term_.tabs.empty() ? Dock::Bottom : term_.tabs[term_.active].dock); }
+    int frontTerminal(Dock d) const;           // the one a side shows, or -1
+    float panelSize(Dock d) const;
+    Dock dockAt(float x, float y) const;
+    void moveTerminal(int i, Dock to, bool all);  // all: with those next to it
     struct { std::string text; bool error = false; double until = 0; float anim = 0; } toast_;
 
     // Frame state
@@ -419,7 +474,7 @@ private:
     int layer_ = 0;
     Mouse mouse_;
     bool mouseIn_ = false, hand_ = false, overText_ = false, active_ = true;
-    enum class Drag { None, Text, Word, Line, Column, Scrollbar, Terminal, Field, Item, Divider, Picture } drag_ = Drag::None;
+    enum class Drag { None, Text, Word, Line, Column, Scrollbar, Terminal, Field, Item, Divider, Picture, Panel } drag_ = Drag::None;
     Pos dragAnchor_;
     Range dragRange_;
     double dragCell_ = 0;

@@ -3,7 +3,7 @@
 
 Usage: ui_tests.py path/to/Nib [--shots DIR] [--part 1/3] [--repeat 20] [scenario...]
 """
-import concurrent.futures, json, os, shutil, subprocess, sys, tempfile, time
+import base64, concurrent.futures, json, math, os, shutil, struct, subprocess, sys, tempfile, time, zlib
 
 WINDOWS = os.name == "nt"
 
@@ -115,6 +115,33 @@ S = {
         ["until", "\"branch\": \"main\"", 5000], ["key", "ctrl+g"], ["text", "10:15"], ["key", "enter"], ["key", "f12"], ["until", "\"line\": 4", 9000], ["key", "ctrl+-"], ["expect", "line", 10],
         ["key", "cmd+k"], ["key", "cmd+i"], ["until", "int twice", 9000], ["wait", 200], ["shot", "hover"], ["key", "escape"], ["key", "shift+f12"], ["until", "return value", 4000] , ["key", "escape"],
         ["key", "f2"], ["text", "dbl"], ["key", "enter"], ["until", "dbl(21)", 9000], ["until", "3 changes in 1 file", 1000], ["key", "cmd+z"], ["until", "twice(21)", 1000]]),
+    "notebookview": ("nb/report.ipynb", [], [
+        ["expect", "mode", "cells"], ["expect", "cell", 1], ["wait", 900], ["shot", "notebook-1"], ["expect", "dirty", False], ["scroll", 0, 700], ["wait", 500], ["shot", "notebook-2"], ["scroll", 0, 700], ["wait", 400], ["shot", "notebook-3"],
+        ["dark", 0], ["scroll", 0, -3000], ["wait", 200], ["shot", "notebook-4"], ["key", "enter"], ["expect", "mode", "text"], ["wait", 300], ["shot", "notebook-5"], ["key", "escape"], ["expect", "mode", "cells"], ["expect", "dirty", False]]),
+    "notebookrun": ("nb/small.ipynb", [], [
+        ["expect", "kernel", "off"], ["expect", "cells", ["m # Title\ntext", "c7 x = 20\nprint('hi')", "c x + 1", "c import json\nundefined_name\nx"]], ["key", "shift+enter"], ["expect", "cell", 2], ["expect", "kernel", "off"],
+        ["key", "shift+enter"], ["until", "=> hi", 20000], ["expect", "cell", 3], ["key", "ctrl+enter"], ["until", "x + 1 => 21", 5000], ["expect", "kernel", "idle"], ["expect", "dirty", True], ["key", "shift+enter"], ["key", "shift+enter"], ["until", "=> NameError: name 'undefined_name' is not defined", 5000], ["wait", 200], ["shot", "notebook-run"],
+        # A failing cell stops the ones after it
+        ["expect", "cell", 5], ["expect", "mode", "text"], ["text", "import time\nfor i in range(400):\n"], ["text", "time.sleep(0.05)"], ["key", "ctrl+enter"], ["until", "\"kernel\": \"busy\"", 3000], ["wait", 200], ["shot", "notebook-busy"], ["key", "escape"], ["key", "i"], ["key", "i"], ["until", "KeyboardInterrupt", 5000], ["until", "\"kernel\": \"idle\"", 2000],
+        ["key", "b"], ["text", "name = input('Who?')\nprint('Hello', name)"], ["key", "alt+enter"], ["until", "\"prompt\": \"Who?\"", 5000], ["text", "Ada"], ["key", "enter"], ["until", "=> Hello Ada", 5000], ["text", "die()"], ["key", "ctrl+enter"], ["until", "The kernel has stopped", 9000], ["expect", "kernel", "off"],
+        ["key", "cmd+s"], ["until", "\"dirty\": false", 1000]]),
+    "notebookedit": ("nb/small.ipynb", [], [
+        ["text", "zz"], ["expect", "dirty", False], ["key", "down"], ["expect", "cell", 2], ["key", "j"], ["expect", "cell", 3], ["key", "k"], ["key", "up"], ["expect", "cell", 1], ["key", "b"], ["expect", "mode", "text"], ["text", "y = 1"], ["expect", "cells", ["m # Title\ntext", "c y = 1", "c7 x = 20\nprint('hi')", "c x + 1", "c import json\nundefined_name\nx"]],
+        ["key", "cmd+a"], ["text", "z = 2"], ["key", "escape"], ["key", "alt+down"], ["expect", "cell", 3], ["key", "m"], ["key", "d"], ["key", "d"], ["expect", "cells", ["m # Title\ntext", "c7 x = 20\nprint('hi')", "c x + 1", "c import json\nundefined_name\nx"]],
+        ["key", "z"], ["until", "m z = 2", 500], ["key", "shift+z"], ["key", "cmd+up"], ["key", "c"], ["key", "down"], ["key", "v"], ["expect", "cell", 3], ["until", "print('hi')\",\n  \"m # Title", 500], ["key", "x"], ["key", "cmd+up"], ["key", "enter"], ["key", "cmd+down"], ["key", "enter"], ["text", "more"], ["key", "escape"], ["wait", 300],
+        ["expect", "cells", ["m # Title\ntext\nmore", "c7 x = 20\nprint('hi')", "c x + 1", "c import json\nundefined_name\nx"]], ["until", "undefined_name", 1], ["key", "cmd+down"], ["until", "is not defined", 25000], ["wait", 300], ["shot", "notebook-edit"],
+        # Search and go to line reach the text of cells
+        ["key", "cmd+f"], ["text", "undefined"], ["expect", "find", 1], ["key", "enter"], ["key", "escape"], ["expect", "cell", 4], ["expect", "mode", "text"], ["key", "cmd+s"], ["expect", "dirty", False], ["key", "cmd+shift+f"], ["text", "print('hi')"], ["until", "\"hits\": 1", 5000], ["key", "enter"], ["expect", "cell", 2], ["expect", "mode", "text"]]),
+    # Commands of IPython are no mistakes
+    "notebookmagic": ("nb/small.ipynb", [], [
+        ["key", "cmd+down"], ["key", "enter"], ["key", "cmd+a"], ["text", "%time x\n!ls\nbad_name\nx"], ["until", "bad_name\\\" is not defined", 25000], ["until", "Undefined name `bad_name`", 9000], ["wait", 600], ["until", "\"problems\": [\n  \"12 ", 3000], ["shot", "notebook-magic"]]),
+    "notebookgit": ("nb/small.ipynb", [], [
+        ["until", "\"branch\": \"main\"", 5000], ["key", "cmd+down"], ["key", "enter"], ["text", "def f(a,b): return (a+b)\n"], ["key", "shift+alt+f"], ["until", "def f(a, b):\\n    return a + b", 9000], ["until", "c7 x = 20\\nprint(\\\"hi\\\")", 100], ["wait", 200], ["shot", "notebook-format"],
+        ["key", "cmd+s"], ["until", "\"dirty\": false", 2000], ["key", "ctrl+shift+g"], ["wait", 900], ["shot", "notebook-scm"], ["key", "ctrl+shift+g"], ["key", "cmd+1"], ["key", "cmd+z"], ["until", "import json\\nundefined_name\\nx\"", 500]]),
+    "notebookmouse": ("nb/small.ipynb", [], [
+        # Run by the button, edit with a click, add with a button, then drag over the text
+        ["wait", 300], ["click", 200, 383], ["expect", "cell", 5], ["expect", "mode", "text"], ["text", "added"], ["wait", 100], ["click", 200, 100], ["expect", "cell", 1], ["expect", "mode", "cells"], ["wait", 100], ["click", 154, 169], ["until", "=> hi", 20000], ["expect", "cell", 2],
+        ["wait", 100], ["drag", 187, 190, 225, 190], ["expect", "mode", "text"], ["wait", 100], ["text", "p"], ["key", "escape"], ["until", "x = 20\\np('hi')", 500], ["click", 200, 100, "", 2], ["expect", "mode", "text"], ["expect", "cell", 1], ["wait", 100], ["shot", "notebook-mouse"]]),
     "python": (P, [], [
         ["until", "not assignable", 25000], ["until", "imported but unused", 9000], ["key", "cmd+shift+m"], ["wait", 500], ["shot", "python"], ["key", "enter"], ["expect", "line", 1], ["key", "escape"], ["key", "escape"],
         ["key", "cmd+down"], ["text", "os.path.ex"], ["until", "\"exists\"", 15000], ["key", "enter"], ["until", "os.path.exists", 1000]]),
@@ -207,6 +234,17 @@ S = {
     "terminal": (M, [], [
         ["key", "ctrl+`"], ["expect", "focus", "terminal"], ["wait", 700], ["text", "echo $((6*7))-yes; ls"], ["key", "enter"], ["until", "42-yes", 8000], ["until", "README.md", 3000], ["text", "printf '\\033[32mgreen\\033[0m \\033[1;34mblue\\033[0m\\n'"], ["key", "enter"], ["wait", 400], ["shot", "terminal"],
         ["key", "ctrl+c"], ["key", "ctrl+`"], ["expect", "focus", "editor"], ["key", "ctrl+`"], ["text", "exit"], ["key", "enter"], ["until", "\"focus\": \"editor\"", 5000]]),
+    "terminalmove": (M, [], [
+        ["key", "ctrl+`"], ["wait", 700], ["expect", "terminals", "1 bottom 288"], ["text", "echo $((6*7))-yes"], ["key", "enter"], ["until", "42-yes", 8000],
+        # Taller, shorter, never too small, and the usual height with a double click
+        ["drag", 600, 460, 600, 300], ["wait", 100], ["expect", "terminals", "1 bottom 448"], ["shot", "terminal-tall"], ["drag", 600, 300, 600, 400], ["wait", 100], ["expect", "terminals", "1 bottom 348"], ["drag", 600, 400, 600, 755], ["wait", 100], ["expect", "terminals", "1 bottom 90"],
+        ["click", 600, 658, "", 2], ["wait", 100], ["expect", "terminals", "1 bottom 288"],
+        # To the right by its name. A new one starts at the bottom again
+        ["drag", 40, 478, 1100, 200], ["wait", 500], ["expect", "terminals", "1 right 424"], ["expect", "focus", "terminal"], ["until", "42-yes", 500], ["text", "echo $((2+3))-right"], ["key", "enter"], ["until", "5-right", 5000],
+        ["drag", 743, 300, 643, 300], ["wait", 100], ["expect", "terminals", "1 right 524"], ["key", "ctrl+shift+`"], ["wait", 700], ["expect", "terminals", "1 bottom 288, 1 right 524"], ["text", "echo $((3+4))-below"], ["key", "enter"], ["until", "7-below", 8000], ["wait", 200], ["shot", "terminal-two"],
+        # Beside the names: to the left, where it can be made wider as well. Dropped in the middle it stays
+        ["drag", 500, 478, 60, 300], ["wait", 500], ["expect", "terminals", "1 left 424, 1 right 524"], ["wait", 100], ["shot", "terminal-sides"], ["drag", 120, 60, 420, 380], ["wait", 200], ["expect", "terminals", "1 left 424, 1 right 524"],
+        ["key", "ctrl+`"], ["wait", 300], ["expect", "focus", "editor"], ["key", "ctrl+`"], ["wait", 400], ["expect", "terminals", "1 left 424, 1 right 524"], ["until", "7-below", 500], ["leave"]]),
     "layout": (M, ["--light"], [
         ["key", "cmd+shift+e"], ["expect", "focus", "tree"], ["wait", 400], ["key", "cmd+shift+e"], ["key", "cmd+\\"], ["open", P], ["until", "not assignable", 25000], ["expect", "panes", 2], ["key", "cmd+1"], ["expect", "file", "main.cpp"], ["open", "src/mesh.h"], ["wait", 500], ["shot", "light"],
         ["key", "cmd+b"], ["key", "ctrl+tab"], ["expect", "file", "main.cpp"], ["size", 620, 460], ["wait", 400], ["shot", "small"]]),
@@ -242,7 +280,7 @@ S = {
 }
 
 # Steps for a second start of the same scenario.
-AGAIN = {"folders": [["wait", 300], ["expect", "grid", "*main.cpp | main.cpp,*a.txt"], ["open", "tools"], ["expect", "grid", "*steps.py"], ["open", "../demo"], ["expect", "grid", "*main.cpp | main.cpp,*a.txt"]], "picturesvg": [["until", "Q40 0 60", 500], ["expect", "panes", 2], ["key", "cmd+2"], ["until", "120 \u00d7 80", 3000]], "gridsession": [["wait", 300], ["expect", "grid", "*main.cpp / (main.cpp,*mesh.h | *shape.h)"], ["expect", "file", "mesh.h"], ["expect", "line", 3]]}
+AGAIN = {"terminalmove": [["key", "ctrl+`"], ["wait", 500], ["expect", "terminals", "1 bottom 288"], ["drag", 40, 478, 1100, 200], ["wait", 400], ["expect", "terminals", "1 right 524"]], "folders": [["wait", 300], ["expect", "grid", "*main.cpp | main.cpp,*a.txt"], ["open", "tools"], ["expect", "grid", "*steps.py"], ["open", "../demo"], ["expect", "grid", "*main.cpp | main.cpp,*a.txt"]], "picturesvg": [["until", "Q40 0 60", 500], ["expect", "panes", 2], ["key", "cmd+2"], ["until", "120 \u00d7 80", 3000]], "gridsession": [["wait", 300], ["expect", "grid", "*main.cpp / (main.cpp,*mesh.h | *shape.h)"], ["expect", "file", "mesh.h"], ["expect", "line", 3]]}
 
 
 # ---- Windows: the scenarios are written with the Mac's shortcuts.
@@ -277,14 +315,17 @@ def for_windows(name, steps):
     return out
 
 
+def png_bytes(w, h, at):
+    rows = b"".join(b"\0" + b"".join(bytes(at(x, y)) for x in range(w)) for y in range(h))
+    part = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b"")
+
+
 def pictures(proj):
     """Writes a see-through PNG, and the same in other formats."""
-    import struct, zlib
     def png(path, w, h, at):
-        rows = b"".join(b"\0" + b"".join(bytes(at(x, y)) for x in range(w)) for y in range(h))
-        part = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
         with open(path, "wb") as f:
-            f.write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b""))
+            f.write(png_bytes(w, h, at))
     os.makedirs(proj + "/pics")
     png(proj + "/pics/ring.png", 600, 400, lambda x, y: (30, 90, 200, 255) if 100 < ((x - 300) ** 2 + (y - 200) ** 2) ** 0.5 < 160 else (0, 0, 0, 0))
     png(proj + "/pics/tiny.png", 8, 8, lambda x, y: (250, 240, 200, 255) if (x + y) % 2 else (0, 0, 0, 0))
@@ -301,6 +342,57 @@ def pictures(proj):
         f.write(SVG)
 
 
+INTRO = """# Measuring *fast*
+Some **bold**, `code`, a [link](https://example.com), $e^{i\\pi}$ and a line that is long enough to need a second one when the window is not very wide, which it is not here.
+
+- first
+- second with `x = 1`
+  1. nested
+- [x] done
+- [ ] open
+
+| name | value |
+|:-----|------:|
+| a    |     1 |
+| long name | 2.5 |
+
+> Quoted text
+
+```python
+def f(x):
+    return x + 1  # one more
+```
+"""
+
+
+def notebook(cells, minor=5):
+    """The text of a file, just as Jupyter writes it."""
+    out = []
+    for i, (kind, source, *more) in enumerate(cells):
+        c = {"cell_type": kind, "id": f"cell-{i}", "metadata": {}, "source": source.splitlines(True)}
+        if kind == "code":
+            c["execution_count"], c["outputs"] = more[0] if more else None, more[1] if len(more) > 1 else []
+        out.append(c)
+    meta = {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}, "language_info": {"name": "python", "version": "3.12.1"}}
+    return json.dumps({"cells": out, "metadata": meta, "nbformat": 4, "nbformat_minor": minor}, indent=1, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def notebooks(proj):
+    wave = lambda x, y: (66, 133, 244, 255) if abs(y - 100 - 70 * math.sin(x / 40)) < 2.5 else (90, 90, 90, 255) if x in (20, 21) or y in (180, 181) else (0, 0, 0, 0)
+    plot = base64.b64encode(png_bytes(400, 200, wave)).decode()
+    os.makedirs(proj + "/nb")
+    files = {
+        "report": [("markdown", INTRO), ("code", "import os\nimport sys", 1), ("code", "for i in range(60):\n    print('line', i)", 2, [{"name": "stdout", "output_type": "stream", "text": [f"line {i}\n" for i in range(60)]}]),
+                   ("code", "plot(waves)", 3, [{"data": {"image/png": plot, "text/plain": ["<Figure size 400x200 with 1 Axes>"]}, "metadata": {}, "output_type": "display_data"}]),
+                   ("code", "1 / 0", 4, [{"ename": "ZeroDivisionError", "evalue": "division by zero", "output_type": "error", "traceback": ["\x1b[31m" + "-" * 60 + "\x1b[39m", "\x1b[31mZeroDivisionError\x1b[39m                Traceback (most recent call last)", "\x1b[36mCell\x1b[39m\x1b[36m \x1b[39m\x1b[32mIn[4]\x1b[39m\x1b[32m, line 1\x1b[39m\n\x1b[32m----> \x1b[39m\x1b[32m1\x1b[39m \x1b[32;43m1\x1b[39;49m / 0", "\x1b[31mZeroDivisionError\x1b[39m: division by zero"]}]),
+                   ("markdown", "## The end\nNothing *more*."), ("raw", "raw text")],
+        "small": [("markdown", "# Title\ntext"), ("code", "x = 20\nprint('hi')", 7), ("code", "x + 1"), ("code", "import json\nundefined_name\nx")],
+    }
+    for name, cells in files.items():
+        with open(f"{proj}/nb/{name}.ipynb", "w", encoding="utf-8", newline="\n") as h:
+            h.write(notebook(cells))
+
+
 def run(nib, name, shots):
     file, extra, steps = S[name]
     if WINDOWS:
@@ -312,6 +404,11 @@ def run(nib, name, shots):
             os.makedirs(os.path.dirname(os.path.join(proj, f)), exist_ok=True)
             with open(os.path.join(proj, f), "w", encoding="utf-8", newline="\n") as h:
                 h.write(text)
+        if name.startswith("notebook"):
+            notebooks(proj)
+            os.makedirs(d + "/cfg")
+            with open(d + "/cfg/settings.json", "w") as h:
+                json.dump({"notebook.python": sys.executable.replace("\\", "/")}, h)
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", proj]
         subprocess.run(git + ["init", "-q", "-b", "main"], check=True)
         subprocess.run(git + ["config", "core.autocrlf", "false"], check=True)
@@ -367,6 +464,8 @@ def run(nib, name, shots):
             json.dump(prepare(steps), h)
         args = [nib, "--script", script, "--config", d + "/cfg", "--state", d + "/state"] + (extra or ["--dark"]) + ([] if name == "loose" else [proj]) + [os.path.join(proj, file)]
         env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
+        if name.startswith("notebook"):
+            env["PYTHONPATH"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jupyter")
         began = time.time()
         r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150 if WINDOWS else 55, env=env, stdin=subprocess.DEVNULL)
         if name in AGAIN and r.returncode == 0:

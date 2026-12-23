@@ -252,6 +252,173 @@ static void testRandomEdits() {
             CHECK(d->text() == final);
         }
 }
+static void testNotebook(const std::string& dir) {
+    // As Jupyter writes them: one space per level, sorted names. The numbers, escapes and unknown parts must survive.
+    const std::string file = R"nb({
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "aa-1",
+   "metadata": {},
+   "source": [
+    "# Title\n",
+    "Some \"text\" with ä and \u001b"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 3,
+   "id": "bb",
+   "metadata": {
+    "x": 1.10,
+    "y": 12345678901234567890,
+    "z": NaN
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "1\n"
+     ]
+    }
+   ],
+   "source": [
+    "import os\n",
+    "\n",
+    "def f(x):\n",
+    "    return '''a"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "cc",
+   "metadata": {},
+   "outputs": [],
+   "source": "print(1)\n%time f(2)"
+  },
+  {
+   "cell_type": "raw",
+   "id": "dd",
+   "metadata": {},
+   "source": []
+  }
+ ],
+ "metadata": {
+  "kernelspec": {
+   "display_name": "Python 3",
+   "language": "python",
+   "name": "python3"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
+)nb";
+    std::string err, path = dir + "/a.ipynb", back;
+    CHECK(sys::saveFile(path, file, err));
+    auto d = Document::open(path, err);
+    CHECK(d && d->notebook);
+    CHECK(d->cells().size() == 4 && d->cells()[1].type == 'c' && d->cells()[1].key == "bb" && d->cells()[3].type == 'r');
+    EQ(d->notebook->dump(*d), file);
+    Editor e(d);
+    CHECK((e.main().head == Pos{1, 0}));  // never on a border
+    // Each cell is read on its own: the open text in one does not colour the next.
+    int print = d->cells()[2].first;
+    CHECK(!d->tokens(print).empty() && d->tokens(print)[0].kind != Tok::String);
+    CHECK(d->bracketDepth(print) == 0);
+    // Code for language servers has the same lines, without the rest
+    auto code = split(notebookCode(*d), '\n');
+    CHECK((int)code.size() == d->lineCount());
+    EQ(code[1], ""); EQ(code[print], "print(1)"); EQ(code[print + 1], "pass");
+    auto texts = [&] { std::string s; for (auto& c : d->cells()) s += (s.empty() ? "" : "|") + std::string(1, c.type) + cellSource(*d, c); return s; };
+    const std::string start = texts();
+    // Keys at the edges
+    e.backspace(Editor::Char);
+    EQ(texts(), start);
+    e.setCursor({print, 0}); e.backspace(Editor::Char); e.backspace(Editor::Word); e.backspace(Editor::LineEdge);
+    EQ(texts(), start);
+    e.setCursor({print + 1, 10}); e.del(Editor::Char); e.del(Editor::Word); e.joinLines();
+    EQ(texts(), start);
+    e.moveLines(1); EQ(texts(), start);
+    e.move(Editor::Char, 1, false); CHECK((e.main().head == Pos{d->cells()[3].first, 0}));
+    e.move(Editor::Char, -1, false); CHECK((e.main().head == Pos{print + 1, 10}));
+    e.setCursor({print, 3}); e.move(Editor::Line, -1, false); CHECK((e.main().head == Pos{d->cells()[1].last, 3}));
+    e.move(Editor::Line, 1, false); CHECK((e.main().head == Pos{print, 3}));
+    e.move(Editor::Line, -1, true); CHECK(e.main().head.line == print);
+    e.move(Editor::Doc, -1, false); CHECK((e.main().head == Pos{d->cells()[2].first, 0}));  // stays in the cell
+    e.setCursor({1, 0});
+    e.move(Editor::Line, -1, false); CHECK((e.main().head == Pos{1, 0}));
+    e.setCursor({print, 0}); e.selectAll(); e.type("x"); EQ(cellSource(*d, d->cells()[2]), "x"); e.undo(); EQ(texts(), start);
+    e.setCursor({print + 1, 0}); e.deleteLines(); EQ(cellSource(*d, d->cells()[2]), "print(1)");
+    e.deleteLines(); EQ(cellSource(*d, d->cells()[2]), ""); e.undo(); e.undo(); EQ(texts(), start);
+    e.setCursor({print + 1, 0}); e.moveLines(-1); EQ(cellSource(*d, d->cells()[2]), "%time f(2)\nprint(1)"); e.undo(); EQ(texts(), start);
+    e.setCursor({print + 1, 0}); e.copyLines(1); EQ(cellSource(*d, d->cells()[2]), "print(1)\n%time f(2)\n%time f(2)"); e.undo();
+    // An import added at the top by a language server goes below the first border
+    e.applyEdits({{{{0, 0}, {0, 0}}, "import re\n"}}); CHECK(startsWith(texts(), "mimport re\n# Title")); e.undo(); EQ(texts(), start);
+    CHECK(!d->dirty());
+    // Whole cells
+    insertCell(e, 1, 'c', "new"); CHECK(d->cells().size() == 5 && e.main().head.line == d->cells()[1].first);
+    moveCell(e, 1, 1); EQ(cellSource(*d, d->cells()[2]), "new"); CHECK(e.main().head.line == d->cells()[2].first);
+    moveCell(e, 2, 1); moveCell(e, 3, 1); moveCell(e, 4, 1); EQ(cellSource(*d, d->cells()[4]), "new");
+    deleteCell(e, 4); EQ(texts(), start);
+    deleteCell(e, 1); CHECK(d->cells().size() == 3); e.undo(); EQ(texts(), start);
+    CHECK(d->notebook->records["bb"].json["outputs"].a.size() == 1);
+    e.setCursor({print, 5}); splitCell(e); EQ(cellSource(*d, d->cells()[2]), "print"); EQ(cellSource(*d, d->cells()[3]), "(1)\n%time f(2)");
+    joinCells(e, 2); EQ(cellSource(*d, d->cells()[2]), "print\n(1)\n%time f(2)"); e.undo(); e.undo(); EQ(texts(), start);
+    e.setCursor({print + 1, 0}); splitCell(e); EQ(cellSource(*d, d->cells()[2]), "print(1)"); EQ(cellSource(*d, d->cells()[3]), "%time f(2)"); e.undo();
+    e.setCursor({print, 8}); splitCell(e); EQ(cellSource(*d, d->cells()[2]), "print(1)"); EQ(cellSource(*d, d->cells()[3]), "%time f(2)"); e.undo(); EQ(texts(), start);
+    changeCell(e, 1, 'm'); CHECK(d->notebook->dump(*d).find("execution_count\": 3") == std::string::npos);
+    e.undo(); EQ(d->notebook->dump(*d), file);
+    e.setCursor({print + 1, 0}); while (d->cells().size() > 1) deleteCell(e, 0);
+    deleteCell(e, 0); EQ(texts(), "c");
+    while (d->dirty()) e.undo();
+    EQ(d->notebook->dump(*d), file);
+    // Changes made elsewhere come in as one step
+    std::string other = file; other.replace(other.find("import os"), 9, "import re");
+    CHECK(sys::saveFile(path, other, err) && d->reload(err)); EQ(d->notebook->dump(*d), other);
+    e.undo(); CHECK(texts() == start && d->dirty()); e.redo();
+    // Comparing with a commit works on the cells
+    { auto m = diffMarks(notebookLines(file), *d); CHECK(std::count_if(m.begin(), m.end(), [](char c) { return c != 0; }) == 1); }
+    // Other shapes
+    for (std::string bad : {"{", "[]", "{\"cells\": 3}", "{\"worksheets\": [], \"nbformat\": 3}", "{\"cells\": [1], \"nbformat\": 4}"}) { auto x = Document::fromText("/x.ipynb", bad); CHECK(!x->notebook && !x->notice.empty() && x->text() == bad); }
+    { auto x = Document::fromText("/x.ipynb", ""); CHECK(x->notebook && x->cells().size() == 1); auto y = Document::fromText("/x.ipynb", x->notebook->dump(*x)); CHECK(y->notebook && y->cells().size() == 1); }
+    { std::string flat = "{\"cells\":[{\"cell_type\":\"code\",\"metadata\":{},\"outputs\":[],\"source\":\"a\\nb\",\"execution_count\":null}],\"metadata\":{},\"nbformat\":4,\"nbformat_minor\":2}"; auto x = Document::fromText("/x.ipynb", flat); EQ(x->notebook->dump(*x), flat); }
+    // Whatever is typed, pasted or deleted, the borders stay as they are.
+    std::mt19937 rng(5);
+    const char* bits[] = {"a", "\n", "x\ny", "", "", "'''", "(", "b\n", "\n\n", "    "};
+    for (int round = 0; round < 60; round++) {
+        auto x = Document::fromText("/x.ipynb", file);
+        Editor w(x);
+        std::string before = x->text();
+        for (int k = 0; k < 60; k++) {
+            auto rnd = [&] { int l = rng() % x->lineCount(); return Pos{l, (int)(rng() % (x->line(l).size() + 1))}; };
+            std::vector<Edit> es;
+            for (int i = 0; i < 1 + (int)(rng() % 3); i++) { Pos a = rnd(), b = rnd(); if (b < a) std::swap(a, b); if (rng() % 2) b = a; es.push_back({{a, b}, bits[rng() % 10]}); }
+            int op = rng() % 9;
+            switch (op) {
+                case 0: w.applyEdits(es); break;
+                case 1: w.select(es[0].range); w.type(bits[rng() % 10]); break;
+                case 2: w.setCursor(es[0].range.start); w.deleteLines(); break;
+                case 3: w.setCursor(es[0].range.start); w.addCursor(Cursor::at(es[0].range.end)); w.backspace(Editor::Word); break;
+                case 4: w.setCursor(es[0].range.start); w.moveLines(rng() % 2 ? 1 : -1); break;
+                case 5: w.setCursor(es[0].range.start); w.addCursor(Cursor::at(es[0].range.end)); w.copyLines(1); break;
+                case 6: w.setCursor(es[0].range.start); w.joinLines(); w.del(Editor::Word); break;
+                case 7: w.setCursor(es[0].range.start); w.newline(); w.toggleComment(); break;
+                case 8: w.select(es[0].range); w.cut(); w.paste("p\n", true); break;
+            }
+            auto& c = x->cells();
+            bool ok = c.size() == 4 && c[0].head == 0 && c[0].key == "aa-1" && c[1].key == "bb" && c[2].key == "cc" && c[3].key == "dd";
+            for (auto& i : c) ok &= i.last >= i.first;
+            for (auto& i : w.cursors) ok &= !Notebook::marker(x->line(i.head.line)) && !Notebook::marker(x->line(i.anchor.line));
+            CHECK(ok);
+            if (!ok) { std::string t = x->text(); std::replace(t.begin(), t.end(), Notebook::kMark, '@'); printf("borders broken in round %d, step %d, change %d, caret in line %d:\n%s\n", round, k, op, w.main().head.line, t.c_str()); break; }
+        }
+        while (x->dirty()) { auto r = x->revision; w.undo(); if (r == x->revision) break; }
+        CHECK(x->text() == before);
+    }
+}
 static void testDiff() {
     auto run = [](std::vector<std::string> base, const std::string& now) { Document d; d.setText(now); auto m = diffMarks(base, d); std::string s; for (char c : m) s += "-AMD"[(int)c]; return s; };
     EQ(run({"a", "b", "c"}, "a\nb\nc"), "---");
@@ -384,9 +551,9 @@ static void testConfig(const std::string& dir) {
     }
     // A project folder must not be able to choose programs to run.
     makeDir((dir + "/evil")); makeDir((dir + "/evil/.nib"));
-    writeTextFile(dir + "/evil/.nib/settings.json", "{\"editor.tabSize\": 3, \"terminal.shell\": \"/tmp/x\", \"lint.sbclPath\": \"/tmp/x\", \"languages\": {\"python\": {\"servers\": [[\"/tmp/x\"]]}}}");
+    writeTextFile(dir + "/evil/.nib/settings.json", "{\"editor.tabSize\": 3, \"terminal.shell\": \"/tmp/x\", \"lint.sbclPath\": \"/tmp/x\", \"notebook.python\": \"/tmp/x\", \"languages\": {\"python\": {\"servers\": [[\"/tmp/x\"]]}}}");
     c.load(dir + "/evil");
-    CHECK(c.problems.size() == 3 && c.settings.tabSize == 3 && c.settings.shell.empty() && c.settings.sbcl == "sbcl" && c.settings.languages["python"].servers[0][0] == "pyright-langserver");
+    CHECK(c.problems.size() == 4 && c.settings.notebookPython.empty() && c.settings.tabSize == 3 && c.settings.shell.empty() && c.settings.sbcl == "sbcl" && c.settings.languages["python"].servers[0][0] == "pyright-langserver");
     writeTextFile(c.keysPath(), "[{\"key\":\"cmd+shift+x\",\"command\":\"a.b\",\"when\":\"x\"},{\"key\":\"" + std::string(sys::kWindows ? "ctrl+d" : "cmd+d") + "\",\"command\":\"-editor.action.addSelectionToNextFindMatch\"}]");
     c.load("");
     CHECK(c.bindings.back().command == "a.b" && c.bindings.back().chords[0] == "shift+cmd+x");
@@ -406,6 +573,19 @@ static void testScreen() {
     run(s, "\x1b]0;my title\x07\x1b[6n"); EQ(s.title, "my title"); CHECK(startsWith(s.reply, "\x1b["));
     run(s, "\x1b]0;Administrator: C:\\Program Files\\PowerShell\\7\\pwsh.exe\x07"); EQ(s.title, "pwsh");
     run(s, "\x1b[2;3r\x1b[2;1HA\r\nB\r\nC"); EQ(rowText(s.grid[1]), "BB"); EQ(rowText(s.grid[0]), "漢é !");
+    if (!sys::kWindows) {  // lines break again for another width, and nothing gets lost
+        Screen w(20, 4);
+        run(w, "one\r\nthe quick brown fox jumps\r\n\x1b[41m\xe6\xbc\xa2\xe6\xbc\xa2\x1b[0mx\r\n$ ab");
+        auto all = [&] { std::string r; for (int i = 0; i < w.lineTotal(); i++) r += rowText(w.lineAt(i)) + "|"; return r; };
+        EQ(all(), "one|the quick brown fox|jumps|\u6f22\u6f22x|$ ab|");
+        w.resize(8, 4);
+        EQ(all(), "one|the quic|k brown|fox jump|s|\u6f22\u6f22x|$ ab|"); CHECK(w.cx == 4 && rowText(w.grid[w.cy]) == "$ ab");
+        w.resize(3, 4); w.resize(60, 6);
+        EQ(all(), "one|the quick brown fox jumps|\u6f22\u6f22x|$ ab|||"); CHECK(w.cx == 4 && w.cy == 3);
+        run(w, "c"); EQ(rowText(w.grid[3]), "$ abc");
+        run(w, "\x1b[?1049h\x1b[Hfull"); w.resize(10, 6); EQ(rowText(w.grid[0]), "full"); run(w, "\x1b[?1049l"); w.resize(60, 6);
+        EQ(all(), "one|the quick brown fox jumps|\u6f22\u6f22x|$ abc|||");
+    }
     std::mt19937 rng(1);
     for (int i = 0; i < 400; i++) {  // garbage must never crash or break invariants
         std::string g;
@@ -749,7 +929,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> groups(argv + 1, argv + argc);
     if (groups.empty()) groups = {"unit", "git", "shell", "lisp", "tex", "clangd", "pyright-langserver", "ruff", "bench"};
     for (auto& g : groups) {
-        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testRandomEdits(); testDiff(); testTabOut(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); }
+        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testRandomEdits(); testDiff(); testNotebook(dir); testTabOut(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); }
         else if (g == "git") testGit(dir);
         else if (g == "shell") testShell(dir);
         else if (g == "lisp") testLisp();

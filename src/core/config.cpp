@@ -188,7 +188,7 @@ static Binding keyBinding(const std::string& keys, const std::string& cmd, const
     return b;
 }
 static std::vector<Binding> macBindings() {
-    const char *E = "editorTextFocus", *I = "inputFocus && !editorTextFocus", *T = "terminalFocus";
+    const char *E = "editorTextFocus", *I = "inputFocus && !editorTextFocus", *T = "terminalFocus", *N = "notebookEditorFocused", *C = "notebookCommandMode";
     return {
         // General
         keyBinding("cmd+shift+p", "workbench.action.showCommands"), keyBinding("f1", "workbench.action.showCommands"),
@@ -262,6 +262,19 @@ static std::vector<Binding> macBindings() {
         keyBinding("ctrl+-", "workbench.action.navigateBack"), keyBinding("ctrl+shift+-", "workbench.action.navigateForward"),
         keyBinding("alt+f5", "workbench.action.editor.nextChange", E), keyBinding("shift+alt+f5", "workbench.action.editor.previousChange", E),
         keyBinding("ctrl+shift+g", "workbench.view.scm"), keyBinding("cmd+k cmd+r", "git.revertSelectedRanges", E), keyBinding("cmd+k cmd+d", "git.openChange", E), keyBinding("cmd+k cmd+h", "gitlens.showQuickFileHistory", E), keyBinding("cmd+k cmd+g", "gitlens.showQuickCommitDetails", E), keyBinding("cmd+k cmd+b", "gitlens.toggleFileBlame", E),
+        // Notebooks: with the caret in a cell, and with whole cells selected
+        keyBinding("shift+enter", "notebook.cell.executeAndSelectBelow", N), keyBinding("ctrl+enter", "notebook.cell.execute", N), keyBinding("alt+enter", "notebook.cell.executeAndInsertBelow", N),
+        keyBinding("escape", "notebook.cell.quitEdit", "notebookEditorFocused && editorTextFocus && !editorHasSelection && !editorHasMultipleSelections"),
+        keyBinding("cmd+k shift+cmd+\\", "notebook.cell.split", N), keyBinding("enter", "notebook.cell.edit", C),
+        keyBinding("up", "notebook.focusPreviousEditor", C), keyBinding("k", "notebook.focusPreviousEditor", C), keyBinding("down", "notebook.focusNextEditor", C), keyBinding("j", "notebook.focusNextEditor", C),
+        keyBinding("cmd+up", "notebook.focusTop", C), keyBinding("cmd+down", "notebook.focusBottom", C), keyBinding("pageup", "scrollPageUp", C), keyBinding("pagedown", "scrollPageDown", C),
+        keyBinding("a", "notebook.cell.insertCodeCellAbove", C), keyBinding("b", "notebook.cell.insertCodeCellBelow", C), keyBinding("d d", "notebook.cell.delete", C),
+        keyBinding("m", "notebook.cell.changeToMarkdown", C), keyBinding("y", "notebook.cell.changeToCode", C), keyBinding("r", "notebook.cell.changeToRaw", C), keyBinding("o", "notebook.cell.toggleOutputs", C),
+        keyBinding("x", "notebook.cell.cut", C), keyBinding("c", "notebook.cell.copy", C), keyBinding("v", "notebook.cell.pasteBelow", C), keyBinding("shift+v", "notebook.cell.pasteAbove", C),
+        keyBinding("cmd+x", "notebook.cell.cut", C), keyBinding("cmd+c", "notebook.cell.copy", C), keyBinding("cmd+v", "notebook.cell.pasteBelow", C),
+        keyBinding("z", "undo", C), keyBinding("shift+z", "redo", C), keyBinding("cmd+z", "undo", C), keyBinding("shift+cmd+z", "redo", C),
+        keyBinding("alt+up", "notebook.cell.moveUp", C), keyBinding("alt+down", "notebook.cell.moveDown", C), keyBinding("shift+m", "notebook.cell.joinBelow", C),
+        keyBinding("shift+alt+f", "editor.action.formatDocument", C), keyBinding("i i", "notebook.cancelExecution", C), keyBinding("0 0", "jupyter.restartkernel", C),
         // Popups
         keyBinding("escape", "closeOverlay", "overlayVisible"),
         keyBinding("tab", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("enter", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"),
@@ -273,7 +286,7 @@ static std::vector<Binding> macBindings() {
 
 // VS Code's own shortcuts for Windows.
 static std::vector<Binding> windowsBindings() {
-    const char *E = "editorTextFocus", *I = "inputFocus && !editorTextFocus", *T = "terminalFocus";
+    const char *E = "editorTextFocus", *I = "inputFocus && !editorTextFocus", *T = "terminalFocus", *N = "notebookEditorFocused", *C = "notebookCommandMode";
     std::vector<Binding> b = {
         // General
         keyBinding("ctrl+shift+p", "workbench.action.showCommands"), keyBinding("f1", "workbench.action.showCommands"),
@@ -338,6 +351,19 @@ static std::vector<Binding> windowsBindings() {
         keyBinding("alt+left", "workbench.action.navigateBack"), keyBinding("alt+right", "workbench.action.navigateForward"),
         keyBinding("alt+f5", "workbench.action.editor.nextChange", E), keyBinding("shift+alt+f5", "workbench.action.editor.previousChange", E),
         keyBinding("ctrl+k ctrl+r", "git.revertSelectedRanges", E), keyBinding("ctrl+k ctrl+d", "git.openChange", E), keyBinding("ctrl+k ctrl+h", "gitlens.showQuickFileHistory", E), keyBinding("ctrl+k ctrl+g", "gitlens.showQuickCommitDetails", E), keyBinding("ctrl+k ctrl+b", "gitlens.toggleFileBlame", E),
+        // Notebooks: with the caret in a cell, and with whole cells selected
+        keyBinding("shift+enter", "notebook.cell.executeAndSelectBelow", N), keyBinding("ctrl+enter", "notebook.cell.execute", N), keyBinding("alt+enter", "notebook.cell.executeAndInsertBelow", N),
+        keyBinding("escape", "notebook.cell.quitEdit", "notebookEditorFocused && editorTextFocus && !editorHasSelection && !editorHasMultipleSelections"),
+        keyBinding("ctrl+k shift+ctrl+\\", "notebook.cell.split", N), keyBinding("enter", "notebook.cell.edit", C),
+        keyBinding("up", "notebook.focusPreviousEditor", C), keyBinding("k", "notebook.focusPreviousEditor", C), keyBinding("down", "notebook.focusNextEditor", C), keyBinding("j", "notebook.focusNextEditor", C),
+        keyBinding("ctrl+home", "notebook.focusTop", C), keyBinding("ctrl+end", "notebook.focusBottom", C), keyBinding("pageup", "scrollPageUp", C), keyBinding("pagedown", "scrollPageDown", C),
+        keyBinding("a", "notebook.cell.insertCodeCellAbove", C), keyBinding("b", "notebook.cell.insertCodeCellBelow", C), keyBinding("d d", "notebook.cell.delete", C),
+        keyBinding("m", "notebook.cell.changeToMarkdown", C), keyBinding("y", "notebook.cell.changeToCode", C), keyBinding("r", "notebook.cell.changeToRaw", C), keyBinding("o", "notebook.cell.toggleOutputs", C),
+        keyBinding("x", "notebook.cell.cut", C), keyBinding("c", "notebook.cell.copy", C), keyBinding("v", "notebook.cell.pasteBelow", C), keyBinding("shift+v", "notebook.cell.pasteAbove", C),
+        keyBinding("ctrl+x", "notebook.cell.cut", C), keyBinding("ctrl+c", "notebook.cell.copy", C), keyBinding("ctrl+v", "notebook.cell.pasteBelow", C),
+        keyBinding("z", "undo", C), keyBinding("shift+z", "redo", C), keyBinding("ctrl+z", "undo", C), keyBinding("ctrl+y", "redo", C),
+        keyBinding("alt+up", "notebook.cell.moveUp", C), keyBinding("alt+down", "notebook.cell.moveDown", C), keyBinding("shift+m", "notebook.cell.joinBelow", C),
+        keyBinding("shift+alt+f", "editor.action.formatDocument", C), keyBinding("i i", "notebook.cancelExecution", C), keyBinding("0 0", "jupyter.restartkernel", C),
         // Popups
         keyBinding("escape", "closeOverlay", "overlayVisible"),
         keyBinding("tab", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("enter", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"),
@@ -392,6 +418,9 @@ static const char* kSettingsTemplate = R"J(// Nib settings. Saved changes apply 
 
   "lint.enabled": true,
   "latex.hoverPreview": true,        // equations, TikZ drawings, tables and images
+
+  // The Python that runs the cells of notebooks. Empty: the one of the project.
+  "notebook.python": "",
 
   "git.blameLine": true,             // who changed the line, as a note after it
   "git.blameHover": true,            // the same with the full message on hover
@@ -509,6 +538,7 @@ struct Reader {
             else if (k == "lint.sbclPath") { if (allow(k)) t(k, v, s.sbcl); }
             else if (k == "latex.hoverPreview") b(k, v, s.texPreview);
             else if (k == "lint.chktexPath") { if (allow(k)) t(k, v, s.chktex); }
+            else if (k == "notebook.python") { if (allow(k)) t(k, v, s.notebookPython); }
             else if (k == "terminal.shell") { if (allow(k)) t(k, v, s.shell); }
             else if (k == "terminal.fontFamily") t(k, v, s.terminalFontFamily);
             else if (k == "terminal.fontSize") d(k, v, s.terminalFontSize, 6, 72);

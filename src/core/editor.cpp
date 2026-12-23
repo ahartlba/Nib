@@ -77,6 +77,7 @@ std::string Finder::expand(const std::string& r, const std::string& line, const 
 Editor::Editor(std::shared_ptr<Document> d) : doc(std::move(d)), cursors{Cursor{}} {
     std::weak_ptr<bool> alive = alive_;
     doc->listeners.push_back([this, alive](const Change& c) { if (!alive.expired()) onChange(c); });
+    if (doc->notebook) normalize();
 }
 Editor::~Editor() = default;
 
@@ -88,6 +89,14 @@ void Editor::onChange(const Change& c) {
 void Editor::normalize() {
     Pos keep = cursors[primary].head;
     for (auto& c : cursors) { c.anchor = doc->clamp(c.anchor); c.head = doc->clamp(c.head); }
+    if (doc->notebook)  // a selection stays inside the cell it began in
+        for (auto& c : cursors) {
+            auto& in = doc->cells()[doc->cellAt(c.anchor.line)];
+            Pos a{in.first, 0}, z = doc->clamp({in.last, 1 << 30});
+            c.anchor = std::clamp(c.anchor, a, z);
+            c.head = std::clamp(c.head, a, z);
+        }
+    keep = doc->notebook ? cursors[primary].head : keep;
     if (cursors.size() > 1) {
         std::sort(cursors.begin(), cursors.end(), [](auto& a, auto& b) { return a.lo() != b.lo() ? a.lo() < b.lo() : a.hi() < b.hi(); });
         std::vector<Cursor> out;
@@ -130,10 +139,12 @@ void Editor::setCursor(Pos p, bool extend) {
     cursors = {c};
     primary = 0;
     expansions_.clear();
+    if (doc->notebook) normalize();
 }
 void Editor::select(Range r) {
     setCursor(r.start);
     cursors[0] = {doc->clamp(r.start), doc->clamp(r.end), -1};
+    if (doc->notebook) normalize();
 }
 void Editor::addCursor(Cursor c) {
     pushHistory();
@@ -200,7 +211,9 @@ Pos Editor::movePos(Pos p, Unit unit, int dir) const {
                 int f = (int)std::min(s.find_first_not_of(" \t"), s.size());
                 return {p.line, p.col == f ? 0 : f};
             }
-        case Doc: return dir < 0 ? Pos{0, 0} : doc->end();
+        case Doc:
+            if (doc->notebook) { auto& c = doc->cells()[doc->cellAt(p.line)]; return dir < 0 ? Pos{c.first, 0} : Pos{c.last, (int)doc->line(c.last).size()}; }
+            return dir < 0 ? Pos{0, 0} : doc->end();
         default: return p;
     }
 }
@@ -221,11 +234,23 @@ void Editor::move(Unit unit, int dir, bool extend, int count) {
             else for (int i = 0; i < count; i++) c.head = movePos(c.head, unit, dir);
             c.want = unit == LineEdge && dir > 0 ? 1 << 29 : -1;
         }
+        if (doc->notebook && !extend && Notebook::marker(doc->line(c.head.line))) {  // on to the next cell
+            int l = c.head.line + (dir < 0 ? -1 : 1);
+            if (l < 0) l = 1;
+            if (unit == Line || unit == Page) c.head = {l, (int)byteFromVisual(doc->line(l), c.want, opt.tabSize)};
+            else c.head = {l, dir < 0 && c.head.line ? (int)doc->line(l).size() : 0};
+        }
         if (!extend) c.anchor = c.head;
     }
     normalize();
 }
-void Editor::selectAll() { select({{0, 0}, doc->end()}); }
+void Editor::selectAll() {
+    if (doc->notebook) {
+        auto& c = doc->cells()[doc->cellAt(main().head.line)];
+        return select({{c.first, 0}, {c.last, (int)doc->line(c.last).size()}});
+    }
+    select({{0, 0}, doc->end()});
+}
 void Editor::selectLine() {
     pushHistory();
     for (auto& c : cursors) {
@@ -666,8 +691,8 @@ void Editor::indentLines(int dir) {
     applyEdits(e);
 }
 void Editor::toggleComment(std::optional<bool> add) {
-    std::string m = doc->lang->lineComment;
-    if (m.empty()) return doc->lang->blockOpen.empty() ? void() : toggleBlockComment();
+    std::string m = doc->langAt(main().head.line)->lineComment;
+    if (m.empty()) return doc->langAt(main().head.line)->blockOpen.empty() ? void() : toggleBlockComment();
     auto lines = selectedLines();
     bool all = true, any = false;
     size_t col = std::string::npos;
@@ -697,7 +722,8 @@ void Editor::toggleComment(std::optional<bool> add) {
     applyEdits(e);
 }
 void Editor::toggleBlockComment() {
-    std::string o = doc->lang->blockOpen, z = doc->lang->blockClose;
+    const Lang* lang = doc->langAt(main().head.line);
+    std::string o = lang->blockOpen, z = lang->blockClose;
     if (o.empty()) return toggleComment();
     std::vector<Edit> e;
     for (auto& c : cursors) {
@@ -733,6 +759,7 @@ static std::vector<std::pair<int, int>> blocks(const std::vector<int>& l) {
 void Editor::moveLines(int dir) {
     auto bs = blocks(selectedLines());
     if (dir < 0 ? bs.front().first == 0 : bs.back().second == doc->lineCount() - 1) return;
+    if (doc->notebook) for (auto& [a, b] : bs) if (Notebook::marker(doc->line(dir < 0 ? a - 1 : b + 1))) return;
     std::vector<Edit> e;
     for (auto& [a, b] : bs) {
         int lo = dir < 0 ? a - 1 : a, hi = dir < 0 ? b : b + 1;
@@ -798,6 +825,7 @@ void Editor::deleteLines() {
     doc->apply(e);
     for (auto& c : after) {
         c.head = doc->clamp({c.head.line, 0});
+        if (doc->notebook && c.head.line && Notebook::marker(doc->line(c.head.line))) c.head.line--;
         c.head.col = (int)byteFromVisual(doc->line(c.head.line), c.anchor.col, opt.tabSize);
         c.anchor = c.head;
     }

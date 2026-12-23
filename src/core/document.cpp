@@ -20,7 +20,11 @@ std::string Document::name() const {
     if (path.empty()) return untitled.empty() ? "untitled" : untitled;
     return path.substr(path.rfind('/') + 1);
 }
-void Document::detectLang() { lang = langForFile(path, lines_[0]); lexed_ = 0; depth_ = {0}; revision++; }
+void Document::detectLang() {
+    lang = langForFile(path, lines_[0]);
+    if (notebook) if (lang = langById(notebook->language()); !lang) lang = plainLang();
+    lexed_ = 0; depth_ = {0}; revision++;
+}
 
 void Document::stamp() {
     auto f = sys::fileInfo(path);
@@ -92,17 +96,41 @@ std::shared_ptr<Document> Document::picture(const std::string& path) {
 std::shared_ptr<Document> Document::open(const std::string& path, std::string& error) {
     std::string t;
     if (!readFile(path, t, error)) return nullptr;
+    return fromText(path, std::move(t));
+}
+std::shared_ptr<Document> Document::fromText(const std::string& path, std::string t) {
     auto d = std::make_shared<Document>();
     d->path = path;
     d->stamp();
+    if (isNotebook(path)) {
+        auto n = std::make_shared<Notebook>();
+        std::string cells, why;
+        if (n->load(t, cells, why)) { d->notebook = n; t = std::move(cells); }
+        else d->notice = "Shown as text, because " + why;
+    }
     d->setText(t);
     return d;
+}
+void Document::makeNotebook() {
+    notebook = std::make_shared<Notebook>();
+    std::string text, error;
+    notebook->load("", text, error);
+    setText(text);
 }
 bool Document::reload(std::string& error) {
     if (binary) { stamp(); revision++; return true; }
     std::string t;
     if (!readFile(path, t, error)) return false;
     stamp();
+    if (notebook) {
+        auto n = std::make_shared<Notebook>();
+        std::string cells;
+        if (!n->load(t, cells, error)) return false;
+        for (auto& [k, r] : n->records) { auto old = notebook->records.find(k); r.rev = old == notebook->records.end() ? 0 : old->second.rev + 1; }
+        for (auto& [k, r] : notebook->records) n->records.emplace(k, r);  // for undo
+        *notebook = std::move(*n);
+        t = std::move(cells);
+    }
     Document fresh;
     fresh.parse(t);
     crlf = fresh.crlf; bom_ = fresh.bom_;
@@ -122,7 +150,9 @@ bool Document::reload(std::string& error) {
     }
     breakUndo();
     beginGroup({});
+    structural = true;
     apply({{r, ins}});
+    structural = false;
     endGroup({});
     breakUndo();
     savedAt_ = (long)undo_.size();
@@ -147,6 +177,7 @@ bool Document::save(std::string& error) {
         if (i) out += crlf ? "\r\n" : "\n";
         out += lines_[i];
     }
+    if (notebook) out = notebook->dump(*this);
     if (!sys::saveFile(path, out, error)) return false;
     stamp();
     savedAt_ = (long)undo_.size();
@@ -224,6 +255,7 @@ std::vector<Range> Document::apply(std::vector<Edit> edits) {
         for (size_t i = 0; i < edits.size(); i++) out[i] = {edits[i].range.start, edits[i].range.start};
         return out;
     }
+    if (notebook && !structural) protectCells(edits);
     bool own = groupDepth_ == 0;
     if (own) beginGroup({});
     for (size_t i = edits.size(); i-- > 0;) {
@@ -295,9 +327,86 @@ bool Document::redo(std::vector<Cursor>& cursors) {
     return true;
 }
 
+const Lang* Document::langAt(int line) const {
+    if (!notebook) return lang;
+    char t = cells()[cellAt(line)].type;
+    return t == 'c' ? lang : t == 'm' ? langById("markdown") : plainLang();
+}
+// Cells of a notebook are read one by one: the state says which kind of cell a line is in.
+int Document::lex(int l, std::vector<Token>* out) {
+    int state = l ? states_[l - 1] : 0;
+    if (!notebook) return lexLine(*lang, lines_[l], state, out);
+    const int kText = 1 << 28, kRaw = 1 << 29;
+    if (Notebook::marker(lines_[l])) return lines_[l][1] == 'm' ? kText : lines_[l][1] == 'r' ? kRaw : 0;
+    if (state & kRaw) return kRaw;
+    if (state & kText) return lexLine(*langById("markdown"), lines_[l], state & ~kText, out) | kText;
+    return lexLine(*lang, lines_[l], state, out);
+}
+const std::vector<Notebook::Cell>& Document::cells() const {
+    if (cellsRev_ == revision) return cells_;
+    cellsRev_ = revision;
+    cells_.clear();
+    if (!notebook) return cells_;
+    for (int l = 0; l < lineCount(); l++) {
+        if (Notebook::marker(lines_[l]) && lines_[l].size() > 1) cells_.push_back({lines_[l][1], lines_[l].substr(2), l, l + 1, l});
+        else if (!cells_.empty()) cells_.back().last = l;
+    }
+    return cells_;
+}
+int Document::cellAt(int line) const {
+    auto& c = cells();
+    auto it = std::upper_bound(c.begin(), c.end(), line, [](int l, const Notebook::Cell& x) { return l < x.head; });
+    return std::max(0, (int)(it - c.begin()) - 1);
+}
+bool Document::openBrackets(int line, int from) const {
+    int state = 0, depth = 0;
+    std::vector<Token> t;
+    for (int l = from; l < line; l++) {
+        t.clear();
+        state = lexLine(*lang, lines_[l], state, &t);
+        for (auto& x : t) if (x.kind == Tok::Bracket) depth = std::max(0, depth + (strchr("([{", lines_[l][x.start]) ? 1 : -1));
+    }
+    return state || depth;
+}
+// Keeps the borders between cells whole. Edits that end at a border stop before it, those that cross one are left out.
+void Document::protectCells(std::vector<Edit>& edits) const {
+    Pos before;  // end of the edit before
+    for (auto& e : edits) {
+        Pos &a = e.range.start, &z = e.range.end;
+        auto mark = [&](int l) { return Notebook::marker(lines_[l]); };
+        auto eol = [&](int l) { return Pos{l, (int)lines_[l].size()}; };
+        bool insert = a == z;
+        if (insert && a == Pos{0, 0} && !e.text.empty() && e.text.back() == '\n') a = z = {1, 0};  // lines for the top of the file
+        else if (mark(a.line) && !(insert && a.col == 0 && a.line)) {
+            a = {a.line + 1, 0};
+            if (z < a || !e.text.empty()) { z = a; e.text.clear(); }
+        }
+        int m = a.line;
+        while (m <= z.line && !mark(m)) m++;
+        if (m <= z.line) {
+            bool line = !e.text.empty() && e.text.back() == '\n';
+            if (insert) {
+                a = z = eol(m - 1);
+                if (line) e.text.pop_back();
+                e.text = "\n" + e.text;
+            } else {
+                bool ends = z == Pos{m, 0};
+                z = std::max(a, eol(m - 1));
+                if (ends && line) e.text.pop_back();
+                else if (!e.text.empty()) { z = a; e.text.clear(); }
+                // A deleted last line takes the line break before it along.
+                else if (e.text.empty() && a.col == 0 && a.line > 0 && !mark(a.line - 1) && before <= eol(a.line - 1)) a = eol(a.line - 1);
+            }
+        }
+        if (a < before) a = before;
+        if (z < a) z = a;
+        before = z;
+    }
+}
+
 void Document::ensureLexed(int line) {
     line = std::min(line, lineCount() - 1);
-    for (; lexed_ <= line; lexed_++) states_[lexed_] = lexLine(*lang, lines_[lexed_], lexed_ ? states_[lexed_ - 1] : 0, nullptr);
+    for (; lexed_ <= line; lexed_++) states_[lexed_] = lex(lexed_, nullptr);
 }
 const std::vector<Token>& Document::tokens(int line) {
     if (view && line < (int)view->rows.size()) return view->rows[line].tokens;
@@ -307,7 +416,7 @@ const std::vector<Token>& Document::tokens(int line) {
     slot.line = line;
     slot.rev = revision;
     slot.tokens.clear();
-    lexLine(*lang, lines_[line], line ? states_[line - 1] : 0, &slot.tokens);
+    lex(line, &slot.tokens);
     return slot.tokens;
 }
 
@@ -317,8 +426,8 @@ int Document::bracketDepth(int line) {
     std::vector<Token> t;
     for (int l = (int)depth_.size() - 1; l < line; l++) {
         t.clear();
-        lexLine(*lang, lines_[l], l ? states_[l - 1] : 0, &t);
-        int d = depth_[l];
+        lex(l, &t);
+        int d = notebook && Notebook::marker(lines_[l]) ? 0 : depth_[l];
         for (auto& x : t) if (x.kind == Tok::Bracket) d = strchr("([{", lines_[l][x.start]) ? d + 1 : std::max(0, d - 1);
         depth_.push_back(d);
     }

@@ -61,7 +61,7 @@ void App::updateGit(const std::shared_ptr<Document>& d, bool fetch) {
             auto d = w.lock();
             if (!d || !infos_.count(d.get()) || infos_[d.get()].gitKey != key) return;
             d->hasBase = st == 0;
-            d->base = st == 0 ? contentLines(std::move(text)) : std::vector<std::string>{};
+            d->base = st ? std::vector<std::string>{} : d->notebook ? notebookLines(std::move(text)) : contentLines(std::move(text));
             markChanges(*d);
         });
     });
@@ -79,7 +79,7 @@ void App::watchGit() {
 // Only for files that are on screen, because a long history takes a while to read.
 void App::wantBlame(Document& d) {
     auto& in = infos_[&d];
-    if (!d.hasBase || d.blame || in.gitKey.empty() || in.blameKey == in.gitKey || d.base.size() > 100000) return;
+    if (!d.hasBase || d.blame || d.notebook || in.gitKey.empty() || in.blameKey == in.gitKey || d.base.size() > 100000) return;
     in.blameKey = in.gitKey;
     askBlame(&d, in.gitKey, false);
 }
@@ -191,7 +191,7 @@ void App::showChanges(const std::string& path, const std::string& from) {
             if (!d) d = std::make_shared<Document>();
             auto v = std::make_shared<DiffView>();
             v->key = "work:" + path; v->root = top;
-            addChanges(*v, rel, contentLines(std::move(text)), *d);
+            addChanges(*v, rel, d->notebook ? notebookLines(std::move(text)) : contentLines(std::move(text)), *d);
             // Start at a change rather than at the file name.
             int at = v->rowFor(rel, line), n = (int)v->rows.size();
             for (int k = 0; k < n; k++) {
@@ -309,7 +309,13 @@ void App::revertChange() {
     markChanges(*e->doc);
     auto b = changeAt(*e->doc, e->main().head.line);
     if (!b.any()) return toast("This line has no uncommitted change");
+    e->doc->structural = true;  // whole lines, so cells come and go whole as well
+    e->doc->beginGroup(e->cursors);
     e->applyEdits({revertEdit(*e->doc, b)});
+    if (e->doc->notebook) repairCells(*e->doc);
+    e->doc->endGroup(e->cursors);
+    e->doc->structural = false;
+    if (e->doc->notebook) e->normalize();
     markChanges(*e->doc);
     afterCommand(true);
 }

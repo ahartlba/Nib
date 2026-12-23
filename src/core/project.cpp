@@ -84,9 +84,14 @@ std::shared_ptr<SearchJob> searchFiles(const std::string& root, std::vector<std:
             };
             for (size_t i; (i = next++) < files.size() && !job->cancel && total < limit;) {
                 std::string p = root + "/" + files[i];
-                if (auto info = sys::fileInfo(p); !info || !info->regular || info->size > 4 << 20) continue;
+                if (auto info = sys::fileInfo(p); !info || !info->regular || info->size > (isNotebook(p) ? 64 : 4) << 20) continue;
                 std::string t = readTextFile(p);
                 if (t.find('\0') != std::string::npos) continue;
+                if (isNotebook(p)) {  // the cells, as the editor shows them
+                    std::string cells;
+                    for (auto& l : notebookLines(std::move(t))) { cells += Notebook::marker(l) ? "" : l; cells += '\n'; }
+                    t = std::move(cells);
+                }
                 int ln = 0;
                 size_t before = hits.size();
                 for (size_t b = 0; b <= t.size() && total < limit; ln++) {

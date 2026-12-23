@@ -56,7 +56,7 @@ struct Settings {
     int lintDelay = 500;
     std::string sbcl = "sbcl", chktex = "chktex";
     bool texPreview = true;
-    std::string shell;
+    std::string shell, notebookPython;
     bool gitEnabled = true, gitBlameLine = true, gitBlameHover = true;
     std::map<std::string, LangSettings> languages;
     LangSettings forLang(const std::string& id) const;

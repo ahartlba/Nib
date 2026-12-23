@@ -204,6 +204,10 @@ void LspClient::changeDoc(const std::string& path, const Change& c) {
     auto pos = [](int l, int ch) { return Json::object({{"line", l}, {"character", ch}}); };
     it->second.changes.push_back(Json::object({{"range", Json::object({{"start", pos(c.start.line, c.startU16)}, {"end", pos(c.oldEnd.line, c.oldEndU16)}})}, {"text", c.text}}));
 }
+void LspClient::replaceDoc(const std::string& path, const std::string& text) {
+    auto it = docs_.find(path);
+    if (it != docs_.end()) it->second.changes = {Json::object({{"text", text}})};
+}
 void LspClient::flush(const std::string& path) {
     auto it = docs_.find(path);
     if (it == docs_.end() || it->second.changes.empty()) return;

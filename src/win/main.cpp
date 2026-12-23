@@ -335,6 +335,9 @@ public:
         if (headless) return;
         if (auto* id = ILCreateFromPathW(path(p).c_str())) { SHOpenFolderAndSelectItems(id, 0, nullptr, 0); ILFree(id); }
     }
+    void openUrl(const std::string& url) override {
+        if (!headless && (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0)) ShellExecuteW(nullptr, L"open", wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
     bool trash(const std::string& p) override {
         ComPtr<IFileOperation> op;
         ComPtr<IShellItem> item;

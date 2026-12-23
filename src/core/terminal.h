@@ -10,7 +10,7 @@ struct TermCell {
     int fg = -1, bg = -1;      // -1 default, 0..255 palette, 0x1000000 | rgb
     unsigned char attr = 0;    // Attr bits
     unsigned char width = 1;   // 0 for the right half of a wide cell
-    enum Attr { Bold = 1, Dim = 2, Italic = 4, Underline = 8, Inverse = 16, Strike = 32 };
+    enum Attr { Bold = 1, Dim = 2, Italic = 4, Underline = 8, Inverse = 16, Strike = 32, Wrapped = 64 };  // Wrapped: at the end of a row whose line goes on below
 };
 using Row = std::vector<TermCell>;
 
@@ -40,6 +40,7 @@ private:
     void newlineFeed();
     void erase(int y, int from, int to);
     void useAlt(bool on);
+    void reflow(std::vector<Row>& rows, int& x, int& y, int cols);
     int arg(size_t i, int def) const { return i < args_.size() && args_[i] > 0 ? args_[i] : def; }
     TermCell blank() const { TermCell c; c.bg = pen_.bg; return c; }
 
