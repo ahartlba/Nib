@@ -2,7 +2,7 @@
 
 For Windows 10 version 1809 or later, 64-bit. The window, the panels, the editor grid, themes, git and settings work as described in the [README](../README.md). This page lists what is different.
 
-This version is new. It is built and tested on GitHub's Windows machines, which have no screen, so expect rough edges in the window itself.
+This version is new. It is built and tested automatically on GitHub's Windows machines, but nobody has used it by hand yet, so expect rough edges in the window itself.
 
 ## Get it
 

@@ -197,7 +197,11 @@ void Screen::csi(char f) {
     }
 }
 void Screen::osc() {
-    if (startsWith(text_, "0;") || startsWith(text_, "2;")) title = text_.substr(2);
+    if (startsWith(text_, "0;") || startsWith(text_, "2;")) {
+        title = text_.substr(2);
+        // Windows names a console after its program: "Administrator: C:\\...\\pwsh.exe" says less than "pwsh".
+        if (size_t cut = title.rfind('\\'); cut != std::string::npos && endsWith(lower(title), ".exe")) title = title.substr(cut + 1, title.size() - cut - 5);
+    }
 }
 void Screen::feed(const char* p, size_t n) {
     for (size_t i = 0; i < n; i++) {

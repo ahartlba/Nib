@@ -617,7 +617,7 @@ void App::suggest(bool manual, const std::string& trigger) {
     sug_.trigger = trigger;
     askSuggestions(0);
 }
-void App::askSuggestions(int attempt) {
+void App::askSuggestions(int attempt, int waited) {
     auto* e = editor();
     if (!e || !sug_.open || e->main().head.line != sug_.start.line) return;
     auto d = e->doc;
@@ -626,10 +626,15 @@ void App::askSuggestions(int attempt) {
         platform_.after(attempt < 10 ? 80 : 250, [=, this] { if (!a.expired() && sug_.open && sug_.seq == seq && sug_.ask == ask) askSuggestions(attempt + 1); });
     };
     auto c = provider(*d, "completionProvider");
-    if (!c) { if (starting(*d) && attempt < 60) again(); return; }
+    if (!c) {
+        // Waiting for the server to start does not use up the attempts it gets for a good answer.
+        if (starting(*d) && waited < 240)
+            platform_.after(waited < 10 ? 80 : 250, [=, this, a = alive()] { if (!a.expired() && sug_.open && sug_.seq == seq && sug_.ask == ask) askSuggestions(0, waited + 1); });
+        return;
+    }
     c->flush(d->path);
     Json p = docPosition(*d, e->main().head);
-    std::string t = attempt || e->main().head != sug_.start ? "" : sug_.trigger;
+    std::string t = attempt || waited || e->main().head != sug_.start ? "" : sug_.trigger;
     p.set("context", t.empty() ? Json::object({{"triggerKind", 1}}) : Json::object({{"triggerKind", 2}, {"triggerCharacter", t.substr(t.size() - 1)}}));
     c->request("textDocument/completion", p, [this, d, seq, ask, line, attempt, again, asked = e->main().head, a = alive()](const Json& r, const std::string&) {
         if (a.expired() || seq != sug_.seq || ask != sug_.ask || !sug_.open || !editor() || editor()->doc != d) return;
@@ -657,7 +662,7 @@ void App::askSuggestions(int attempt) {
         // More was typed since the question, and the answer to the shorter text was nothing.
         if (v.empty() && editor()->main().head != asked) return askSuggestions(attempt);
         bool guess = d->lang->family == Lang::CLike && std::all_of(v.begin(), v.end(), [](const SItem& i) { return i.kind == 1; });
-        if (guess && attempt < 25) return again();
+        if (guess && attempt < 60) return again();
         std::set<std::string> have;
         for (auto& i : v) have.insert(i.insert);
         // Server results replace plain words, except keywords.

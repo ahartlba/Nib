@@ -1,6 +1,7 @@
 #include "win.h"
 #include <windowsx.h>
 #include <commctrl.h>
+#include <dbghelp.h>
 #include <dwmapi.h>
 #include <imm.h>
 #include <io.h>
@@ -810,6 +811,31 @@ static int runScript(App& app, WinPlatform& p, Renderer& r, const Options& o) {
     return std::max(code, 0);
 }
 
+// Tests only: says where it crashed, which nobody could see otherwise.
+static LONG WINAPI reportCrash(EXCEPTION_POINTERS* x) {
+    static LONG once = 0;
+    if (InterlockedExchange(&once, 1)) return EXCEPTION_CONTINUE_SEARCH;
+    printf("CRASH %08lx in thread %lu\n", x ? x->ExceptionRecord->ExceptionCode : 0, GetCurrentThreadId());
+    HANDLE p = GetCurrentProcess();
+    SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
+    SymInitialize(p, nullptr, TRUE);
+    CONTEXT c;
+    if (x) c = *x->ContextRecord; else RtlCaptureContext(&c);
+    STACKFRAME64 f{};
+    f.AddrPC = {c.Rip, 0, AddrModeFlat}; f.AddrFrame = {c.Rbp, 0, AddrModeFlat}; f.AddrStack = {c.Rsp, 0, AddrModeFlat};
+    for (int i = 0; i < 40 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, p, GetCurrentThread(), &f, &c, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr) && f.AddrPC.Offset; i++) {
+        alignas(SYMBOL_INFO) char room[sizeof(SYMBOL_INFO) + 500]{};
+        auto* n = (SYMBOL_INFO*)room;
+        n->SizeOfStruct = sizeof(SYMBOL_INFO); n->MaxNameLen = 500;
+        DWORD64 off = 0; DWORD col = 0;
+        IMAGEHLP_LINE64 l{sizeof l};
+        bool named = SymFromAddr(p, f.AddrPC.Offset, &off, n), placed = SymGetLineFromAddr64(p, f.AddrPC.Offset, &col, &l);
+        printf("  %s +%llx %s:%lu\n", named ? n->Name : "?", named ? off : f.AddrPC.Offset - SymGetModuleBase64(p, f.AddrPC.Offset), placed ? l.FileName : "", placed ? l.LineNumber : 0);
+    }
+    fflush(stdout);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     SetDllDirectoryW(L"");  // never from the current folder
     int argc = 0;
@@ -830,6 +856,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         else if (!a.empty() && a[0] != '-') o.paths.push_back(absolutePath(sys::typed(a)));
     }
     if (!o.fresh && o.script.empty() && o.config.empty() && o.state.empty() && handOver(o.paths)) return 0;
+    if (!o.script.empty()) {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        SetUnhandledExceptionFilter(reportCrash);
+        std::set_terminate([] { reportCrash(nullptr); TerminateProcess(GetCurrentProcess(), 99); });
+    }
     if (FAILED(OleInitialize(nullptr))) return 1;
     Mailbox::box().open();
     postMain = [](std::function<void()> f) { Mailbox::box().post(std::move(f)); };

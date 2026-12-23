@@ -29,6 +29,10 @@ jobs:
         with:
           name: Nib for Windows
           path: build/Nib
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Symbols
+          path: build/Nib.pdb
       - name: Language servers
         run: |
           npm install --global --silent pyright
@@ -52,6 +56,10 @@ jobs:
         with:
           name: Nib for Windows
           path: Nib
+      - uses: actions/download-artifact@v5
+        with:
+          name: Symbols
+          path: Nib
       - uses: actions/setup-python@v6
         with:
           python-version: |
@@ -72,16 +80,27 @@ jobs:
           pip install --quiet ruff pillow
       - name: Interface tests
         run: python tests/ci.py Interface python tests/ui_tests.py Nib/Nib.exe --shots shots --part ${{ matrix.part }}/3
-      - name: Screenshots
+      - name: Closing while work is going on
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: python tests/ci.py Closing python tests/ui_tests.py Nib/Nib.exe --repeat 20 texpairs session
+      - name: Real window
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: python tests/ci.py Window python tests/window_win.py Nib/Nib.exe --shots shots
+      - name: Real window pictures
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: python tests/ci.py --pictures shots/window.png shots/window-menu.png
+      - name: Screenshots 1
         if: ${{ !cancelled() }}
-        run: |
-          python tests/ci.py --pictures shots/palette.png shots/light.png
+        run: python tests/ci.py --pictures shots/terminal.png@20,920,1100,560 shots/jetbrains.png
       - name: Screenshots 2
         if: ${{ !cancelled() }}
-        run: |
-          python tests/ci.py --pictures shots/terminal.png shots/git-hover.png
-          python tests/ci.py --pictures shots/grid-tabs.png shots/jetbrains.png
-          python tests/ci.py --pictures shots/whitespace-tree.png shots/picture-svg.png
+        run: python tests/ci.py --pictures shots/grid-tabs.png shots/picture-svg.png
+      - name: Screenshots 3
+        if: ${{ !cancelled() }}
+        run: python tests/ci.py --pictures shots/welcome.png shots/scm.png
+      - name: Screenshots 4
+        if: ${{ !cancelled() }}
+        run: python tests/ci.py --pictures shots/git-diff.png@0,0,1300,700 shots/python.png@0,0,1300,700
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
         with:

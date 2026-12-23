@@ -209,7 +209,7 @@ private:
     std::shared_ptr<LspClient> provider(Document& d, const std::string& capability);
     Json docPosition(Document& d, Pos p) const;
     void suggest(bool manual, const std::string& trigger = "");
-    void askSuggestions(int attempt);
+    void askSuggestions(int attempt, int waited = 0);
     bool starting(Document& d);
     bool waitForServer(const std::string& cap, std::function<void()> again, int left = 125);
     void filterSuggestions();

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drives the real app without a window. Every scenario gets its own project, settings and process.
 
-Usage: ui_tests.py path/to/Nib [--shots DIR] [--part 1/3] [scenario...]
+Usage: ui_tests.py path/to/Nib [--shots DIR] [--part 1/3] [--repeat 20] [scenario...]
 """
 import concurrent.futures, json, os, shutil, subprocess, sys, tempfile, time
 
@@ -355,7 +355,7 @@ def run(nib, name, shots):
             with open(script, "w") as h:
                 json.dump(for_windows(name, AGAIN[name]) if WINDOWS else AGAIN[name], h)
             r = subprocess.run(args[:-2], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60 if WINDOWS else 30, env=env, stdin=subprocess.DEVNULL)
-        return r.returncode == 0 and "script ok" in r.stdout, (r.stdout + r.stderr)[-2500:], time.time() - began
+        return r.returncode == 0 and "script ok" in r.stdout, f"exit code {r.returncode:#x}\n" + (r.stdout + r.stderr)[-3500:], time.time() - began
     except subprocess.TimeoutExpired as e:
         return False, "timed out\n" + str(e.stdout)[-1500:], 55
     finally:
@@ -373,8 +373,12 @@ def main():
     if a and a[0] == "--part":  # e.g. 2/3
         part, parts = map(int, a[1].split("/"))
         a = a[2:]
+    repeat = 1
+    if a and a[0] == "--repeat":  # to catch what goes wrong only now and then
+        repeat = int(a[1])
+        a = a[2:]
     names = a or [n for n in S if not WINDOWS or n not in MAC_ONLY]
-    names = names[part - 1::parts]
+    names = names[part - 1::parts] * repeat
     if WINDOWS:
         sys.stdout.reconfigure(encoding="utf-8")
     bad = 0

@@ -75,7 +75,12 @@ else()
   FetchContent_Declare(lunasvg GIT_REPOSITORY https://github.com/sammycage/lunasvg.git GIT_TAG 470e78e2953dcf0d4b46322d64eed6ca84156fec)
   FetchContent_MakeAvailable(lunasvg)
   add_executable(Nib WIN32 src/win/main.cpp src/win/pictures.cpp src/win/renderer.cpp src/win/Nib.rc src/win/Nib.manifest ${NIB_UI})
-  target_link_libraries(Nib PRIVATE nibcore lunasvg::lunasvg d3d11 dxgi d3dcompiler dwrite windowscodecs dwmapi comctl32 imm32 propsys uuid gdi32 advapi32)
+  target_link_libraries(Nib PRIVATE nibcore lunasvg::lunasvg d3d11 dxgi d3dcompiler dwrite windowscodecs dwmapi comctl32 dbghelp imm32 propsys uuid gdi32 advapi32)
+  if(MSVC)  # names for crash reports, kept beside the build and not in the download
+    target_compile_options(Nib PRIVATE /Zi)
+    target_link_options(Nib PRIVATE /DEBUG /OPT:REF /OPT:ICF /INCREMENTAL:NO)
+    set_target_properties(Nib PROPERTIES PDB_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} PDB_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR})
+  endif()
   set_target_properties(Nib PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Nib RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/Nib)
   add_custom_command(TARGET Nib POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/resources $<TARGET_FILE_DIR:Nib>/resources

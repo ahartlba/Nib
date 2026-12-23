@@ -18,10 +18,14 @@ if sys.argv[1] == "--pictures":
     import base64, io, os
     from PIL import Image
     for f, kind in zip(sys.argv[2:], ("notice", "warning")):
+        f, _, part = f.partition("@")  # shot.png@x,y,w,h shows only that part, in full size
         if not os.path.exists(f):
             continue
         p = Image.open(f).convert("RGB")
-        for size, colours in ((2, 32), (2, 16), (2, 8), (3, 16), (3, 8), (4, 8)):
+        if part:
+            x, y, w, h = map(int, part.split(","))
+            p = p.crop((x, y, x + w, y + h))
+        for size, colours in ((1, 128), (1, 48), (2, 48), (2, 32), (2, 16), (2, 8), (3, 16), (3, 8), (4, 8)):
             out = io.BytesIO()
             p.resize((p.width // size, p.height // size), Image.LANCZOS).quantize(colours, dither=Image.Dither.NONE).save(out, "PNG", optimize=True)
             if out.tell() < 23000:
@@ -37,6 +41,6 @@ for line in p.stdout:
     lines.append(line)
 code = p.wait()
 if code:
-    found = list(dict.fromkeys(l.strip() for l in lines if re.search(r"\berror\b|FAIL|TIMEOUT|step \d+:|UNHANDLED", l)))
+    found = list(dict.fromkeys(l.strip() for l in lines if re.search(r"\berror\b|FAIL|TIMEOUT|step \d+:|UNHANDLED|CRASH", l)))
     note("error", title, f"exit code {code}\n" + ("\n".join(found)[:48000] if title == "Build" else "\n".join(found)[:20000] + "\n----\n" + "".join(lines)[-28000:]))
 sys.exit(code)

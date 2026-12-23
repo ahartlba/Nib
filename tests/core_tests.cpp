@@ -404,6 +404,7 @@ static void testScreen() {
     run(s, "\x1b[1;1H\x1b[2K漢é\x1b[5G!"); EQ(rowText(s.grid[0]), "漢é !");
     run(s, "\x1b[?1049h\x1b[Halt"); EQ(rowText(s.grid[0]), "alt"); run(s, "\x1b[?1049l"); EQ(rowText(s.grid[0]), "漢é !");
     run(s, "\x1b]0;my title\x07\x1b[6n"); EQ(s.title, "my title"); CHECK(startsWith(s.reply, "\x1b["));
+    run(s, "\x1b]0;Administrator: C:\\Program Files\\PowerShell\\7\\pwsh.exe\x07"); EQ(s.title, "pwsh");
     run(s, "\x1b[2;3r\x1b[2;1HA\r\nB\r\nC"); EQ(rowText(s.grid[1]), "BB"); EQ(rowText(s.grid[0]), "漢é !");
     std::mt19937 rng(1);
     for (int i = 0; i < 400; i++) {  // garbage must never crash or break invariants
