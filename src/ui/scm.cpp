@@ -151,6 +151,7 @@ void App::openScm(int i) {
     auto r = scm_.rows[i];
     std::string abs = scm_.top + "/" + r.file.path;
     if (isFolder(r.file) || isDir(abs)) return toast(baseName(trim(r.file.path)) + " is a repository of its own. Open it as a folder to see its changes");
+    if (isPicture(abs)) return showChanges(abs);  // there are no lines to compare
     if (r.staged) return sidePage(r.file, true, true);
     if (r.file.state == '?' || r.file.state == 'U' || r.file.state == 'A') { if (fileExists(abs)) openFile(abs); else toast(baseName(abs) + " no longer exists"); return; }
     for (auto& g : scm_.now.staged) if (g.path == r.file.path) return sidePage(r.file, false, true);

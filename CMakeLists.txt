@@ -31,7 +31,7 @@ foreach(group unit git shell lisp tex clangd pyright-langserver ruff)
 endforeach()
 
 add_executable(Nib MACOSX_BUNDLE
-  src/mac/main.mm src/mac/renderer.mm src/ui/app.cpp src/ui/git.cpp src/ui/lang.cpp src/ui/scm.cpp src/ui/view.cpp)
+  src/mac/main.mm src/mac/renderer.mm src/ui/app.cpp src/ui/git.cpp src/ui/lang.cpp src/ui/picture.cpp src/ui/scm.cpp src/ui/view.cpp)
 target_compile_options(Nib PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 target_link_libraries(Nib PRIVATE nibcore "-framework AppKit" "-framework Metal" "-framework QuartzCore"
   "-framework CoreText" "-framework ImageIO" "-framework UniformTypeIdentifiers" "-framework Carbon")

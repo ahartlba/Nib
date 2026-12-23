@@ -204,7 +204,7 @@ std::vector<Binding> defaultBindings() {
         keyBinding("cmd+n", "workbench.action.files.newUntitledFile"), keyBinding("cmd+o", "workbench.action.files.openFileFolder"),
         keyBinding("cmd+s", "workbench.action.files.save"), keyBinding("cmd+shift+s", "workbench.action.files.saveAs"), keyBinding("alt+cmd+s", "workbench.action.files.saveAll"),
         keyBinding("cmd+w", "workbench.action.closeActiveEditor"), keyBinding("cmd+k cmd+w", "workbench.action.closeAllEditors"), keyBinding("cmd+shift+t", "workbench.action.reopenClosedEditor"),
-        keyBinding("cmd+k p", "copyFilePath"), keyBinding("cmd+k r", "revealFileInOS"),
+        keyBinding("cmd+k p", "copyFilePath"), keyBinding("cmd+shift+v", "picture.toggleSource", "svgIsOpen"), keyBinding("cmd+k v", "picture.showBeside", "svgIsOpen"), keyBinding("cmd+k r", "revealFileInOS"),
         // Tabs and splits
         keyBinding("ctrl+tab", "workbench.action.nextEditor"), keyBinding("ctrl+shift+tab", "workbench.action.previousEditor"),
         keyBinding("shift+cmd+]", "workbench.action.nextEditor"), keyBinding("shift+cmd+[", "workbench.action.previousEditor"),

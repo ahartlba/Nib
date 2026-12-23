@@ -17,6 +17,22 @@
 #include "texlint.h"
 #include "texpreview.h"
 
+struct PictureRequest {
+    std::string path;
+    std::shared_ptr<std::string> svg;  // the text to draw instead of reading the file
+    float pixels = 2;                  // per unit of an SVG
+};
+struct LoadedPicture {
+    int image = 0;  // 0 on failure
+    float w = 0, h = 0;
+    bool opaque = true, pale = false;  // pale: mostly light, where it is not see-through
+    int frames = 1;
+    long long bytes = 0;
+    std::string kind, error;
+};
+bool isPicture(const std::string& path);  // by the name; SVG counts as text
+bool isSvg(const std::string& path);
+
 // Services the operating system provides.
 class Platform {
 public:
@@ -40,6 +56,8 @@ public:
     virtual void fullScreen() = 0;
     // Loads a PDF page or picture for Canvas::image. Empty margins are cut off when trim is set. Returns 0 on failure.
     virtual int loadImage(const std::string& path, float zoom, bool trim, float& w, float& h) = 0;
+    // Reads a picture without holding up the window, then calls back on the main thread.
+    virtual void loadPicture(const PictureRequest& q, std::function<void(LoadedPicture)> done) = 0;
     virtual void dropImage(int id) = 0;
     virtual void newWindow() = 0;
     virtual void quit() = 0;
@@ -230,6 +248,19 @@ private:
     void revertChange();
     void nextChange(int dir);
 
+    // ---- picture.cpp
+    struct Picture : LoadedPicture { int rev = -1; float pixels = 0; bool busy = false; double used = 0; };
+    std::map<Document*, Picture> pictures_;
+    float panX_ = 0, panY_ = 0;
+    void registerPictures();
+    void wantPicture(const std::shared_ptr<Document>& d, float pixels);
+    void dropPicture(Document* d);
+    void trimPictures();
+    void zoomPicture(int pane, double factor, float x, float y);
+    int pictureAt(float x, float y) const;
+    void drawPicture(Canvas& c, int pane);
+    std::string pictureNote(const Document& d) const;
+
     // ---- scm.cpp: the current changes in the sidebar
     struct ScmRow { bool title, staged; GitFile file; };
     struct {
@@ -378,7 +409,7 @@ private:
     int layer_ = 0;
     Mouse mouse_;
     bool mouseIn_ = false, hand_ = false, overText_ = false, active_ = true;
-    enum class Drag { None, Text, Word, Line, Column, Scrollbar, Terminal, Field, Item, Divider } drag_ = Drag::None;
+    enum class Drag { None, Text, Word, Line, Column, Scrollbar, Terminal, Field, Item, Divider, Picture } drag_ = Drag::None;
     Pos dragAnchor_;
     Range dragRange_;
     double dragCell_ = 0;

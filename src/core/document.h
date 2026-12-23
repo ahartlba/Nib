@@ -48,6 +48,7 @@ struct DiffView;
 class Document {
 public:
     Document();
+    static std::shared_ptr<Document> picture(const std::string& path);  // has no text and is never written
     static std::shared_ptr<Document> open(const std::string& path, std::string& error);
     bool save(std::string& error);
     bool reload(std::string& error);
@@ -96,6 +97,7 @@ public:
     std::vector<int> baseLine;       // the committed line each line stands for, or -1
     std::shared_ptr<Blame> blame;    // who last changed each committed line
     std::shared_ptr<DiffView> view;  // set for read-only pages of changes
+    bool binary = false;             // a picture
     bool refused = false;            // an edit of such a page was turned away
 
     bool crlf = false;

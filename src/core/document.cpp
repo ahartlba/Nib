@@ -104,6 +104,14 @@ void Document::setText(std::string_view t) {
     forcedDirty_ = false;
     detectLang();
 }
+std::shared_ptr<Document> Document::picture(const std::string& path) {
+    auto d = std::make_shared<Document>();
+    d->path = path;
+    d->binary = true;
+    d->stamp();
+    d->setText("");
+    return d;
+}
 std::shared_ptr<Document> Document::open(const std::string& path, std::string& error) {
     std::string t;
     if (!readFile(path, t, error)) return nullptr;
@@ -114,6 +122,7 @@ std::shared_ptr<Document> Document::open(const std::string& path, std::string& e
     return d;
 }
 bool Document::reload(std::string& error) {
+    if (binary) { stamp(); revision++; return true; }
     std::string t;
     if (!readFile(path, t, error)) return false;
     stamp();
@@ -155,6 +164,7 @@ std::string Document::text() const {
     return out;
 }
 bool Document::save(std::string& error) {
+    if (binary) { error = "pictures cannot be edited"; return false; }
     std::string out = bom_ ? "\xEF\xBB\xBF" : "";
     for (size_t i = 0; i < lines_.size(); i++) {
         if (i) out += crlf ? "\r\n" : "\n";

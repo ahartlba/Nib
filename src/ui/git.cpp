@@ -39,6 +39,11 @@ void App::updateGit(const std::shared_ptr<Document>& d, bool fetch) {
     std::weak_ptr<Document> w = d;
     std::string dir = dirName(d->path), name = baseName(d->path);
     if (!isDir(dir)) return;
+    auto rest = [this, dir] {
+        git(root_.empty() ? dir : root_, {"symbolic-ref", "--short", "HEAD"}, [this](int st, std::string out) { branch_ = st == 0 ? trim(out) : ""; touch(); });
+        refreshScm();
+    };
+    if (d->binary) return rest();
     git(dir, {"rev-parse", "--show-toplevel", "--absolute-git-dir", "--show-prefix", "HEAD"}, [=, this](int st, std::string out) {
         auto d = w.lock();
         if (!d || !infos_.count(d.get())) return;
@@ -61,8 +66,7 @@ void App::updateGit(const std::shared_ptr<Document>& d, bool fetch) {
             markChanges(*d);
         });
     });
-    git(root_.empty() ? dir : root_, {"symbolic-ref", "--short", "HEAD"}, [this](int st, std::string out) { branch_ = st == 0 ? trim(out) : ""; touch(); });
-    refreshScm();
+    rest();
 }
 void App::watchGit() {
     for (auto& [dir, state] : gitDirs_) {
@@ -172,6 +176,7 @@ void App::refreshChanges(Document& d) {
 }
 void App::showChanges(const std::string& path, const std::string& from) {
     if (path.empty() || isDir(path)) return showAllChanges();
+    if (isPicture(path)) { if (fileExists(path)) openFile(path); else toast(baseName(path) + " no longer exists"); return; }
     std::string dir = existingDir(dirName(path)), rest = path.substr(dir.size() + 1);
     int line = editor() && editor()->doc->path == path ? editor()->main().head.line + 1 : 1;
     git(dir, {"rev-parse", "--show-toplevel", "--show-prefix"}, [=, this](int st, std::string out) {

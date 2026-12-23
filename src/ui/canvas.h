@@ -36,7 +36,7 @@ public:
     virtual void shadow(Box r, Color c, float radius, float blur) = 0;
     virtual void line(float x0, float y0, float x1, float y1, Color c, float thickness = 1.25f) = 0;
     virtual void squiggle(float x, float y, float w, Color c) = 0;
-    virtual void image(int id, Box r) = 0;  // one image per frame, from Platform::loadImage
+    virtual void image(int id, Box r, bool crisp = false) = 0;  // from Platform; crisp keeps the pixels square
     virtual void pushClip(Box r) = 0;
     virtual void popClip() = 0;
 };

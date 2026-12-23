@@ -1,3 +1,4 @@
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <QuartzCore/CADisplayLink.h>
@@ -71,6 +72,72 @@ static std::vector<std::string> chordsFor(NSEvent* e) {
 @implementation NibMenuPick
 - (void)pick:(NSMenuItem*)i { self.chosen = i.tag; }
 @end
+
+// Decodes a picture, or draws an SVG, into premultiplied pixels. Runs in the background.
+static void readPicture(const PictureRequest& q, LoadedPicture& p, std::vector<uint32_t>& px, int& w, int& h) {
+    CGImageRef pic = nullptr;
+    NSImage* svg = nil;
+    if (q.svg) {
+        // macOS draws only what is in the text itself: files and addresses it refers to are not loaded.
+        svg = [[NSImage alloc] initWithData:[NSData dataWithBytes:q.svg->data() length:q.svg->size()]];
+        p.kind = "SVG";
+        p.bytes = (long long)q.svg->size();
+        if (!svg.isValid || svg.size.width <= 0 || svg.size.height <= 0) { p.error = "This is not a complete SVG drawing"; return; }
+        p.w = svg.size.width; p.h = svg.size.height;
+        float k = std::min(q.pixels, 4096 / std::max(p.w, p.h));
+        w = std::max(1, (int)std::lround(p.w * k)); h = std::max(1, (int)std::lround(p.h * k));
+    } else {
+        NSURL* url = [NSURL fileURLWithPath:ns(q.path)];
+        NSDictionary* a = [NSFileManager.defaultManager attributesOfItemAtPath:ns(q.path) error:nil];
+        p.bytes = (long long)a.fileSize;
+        CGImageSourceRef src = a && p.bytes <= 1LL << 29 ? CGImageSourceCreateWithURL((__bridge CFURLRef)url, nil) : nullptr;
+        size_t n = src ? CGImageSourceGetCount(src) : 0, best = 0;
+        double area = 0;
+        CFStringRef type = src ? CGImageSourceGetType(src) : nullptr;
+        UTType* ut = type ? [UTType typeWithIdentifier:(__bridge NSString*)type] : nil;
+        bool icon = [ut conformsToType:UTTypeICO] || [ut conformsToType:UTTypeICNS];
+        for (size_t i = 0; i < (icon ? n : std::min<size_t>(n, 1)); i++) {  // an icon holds several sizes
+            NSDictionary* d = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, i, nil));
+            double iw = [d[(id)kCGImagePropertyPixelWidth] doubleValue], ih = [d[(id)kCGImagePropertyPixelHeight] doubleValue];
+            if (iw * ih <= area) continue;
+            area = iw * ih; best = i;
+            bool turned = [d[(id)kCGImagePropertyOrientation] intValue] >= 5;
+            p.w = turned ? ih : iw; p.h = turned ? iw : ih;
+        }
+        if (area > 0) {
+            // Enough for any screen, and at most 200 MB of memory.
+            double side = std::max(p.w, p.h), most = std::min({side, 8192.0, side * std::sqrt(std::min(1.0, 5e7 / area))});
+            pic = CGImageSourceCreateThumbnailAtIndex(src, best, (__bridge CFDictionaryRef)@{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES, (id)kCGImageSourceThumbnailMaxPixelSize: @(ceil(most))});
+        }
+        if (src) CFRelease(src);
+        p.kind = str(ut.preferredFilenameExtension.uppercaseString ?: @"");
+        p.frames = icon ? 1 : (int)std::max<size_t>(n, 1);
+        if (!pic) { p.error = !a ? "The file is gone" : p.bytes > 1LL << 29 ? "This picture is larger than 500 MB" : "The file is damaged, or not a picture"; p.w = p.h = 0; return; }
+        w = (int)CGImageGetWidth(pic); h = (int)CGImageGetHeight(pic);
+    }
+    px.assign((size_t)w * h, 0);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef cg = CGBitmapContextCreate(px.data(), w, h, 8, w * 4, cs, (uint32_t)kCGImageAlphaPremultipliedFirst | (uint32_t)kCGBitmapByteOrder32Little);
+    CGContextSetInterpolationQuality(cg, kCGInterpolationHigh);
+    if (pic) CGContextDrawImage(cg, CGRectMake(0, 0, w, h), pic);
+    else {
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:cg flipped:NO];
+        [svg drawInRect:NSMakeRect(0, 0, w, h)];
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    CGContextRelease(cg);
+    CGColorSpaceRelease(cs);
+    if (pic) CGImageRelease(pic);
+    double light = 0, solid = 0;
+    for (uint32_t v : px) {
+        uint32_t al = v >> 24;
+        if (al < 250) p.opaque = false;
+        solid += al;
+        light += 0.2126 * ((v >> 16) & 255) + 0.7152 * ((v >> 8) & 255) + 0.0722 * (v & 255);
+    }
+    p.pale = solid > 0 && light / solid > 0.6;
+}
 
 class MacPlatform final : public Platform {
 public:
@@ -205,6 +272,22 @@ public:
             if (pdf) CGPDFDocumentRelease(pdf);
             return id;
         }
+    }
+    void loadPicture(const PictureRequest& request, std::function<void(LoadedPicture)> done) override {
+        PictureRequest q = request;  // blocks copy values, but keep references as they are
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                LoadedPicture p;
+                int w = 0, h = 0;
+                auto px = std::make_shared<std::vector<uint32_t>>();
+                readPicture(q, p, *px, w, h);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    LoadedPicture r = p;
+                    if (!px->empty() && !(r.image = renderer->addImage(px->data(), w, h, true))) r.error = "There is not enough graphics memory for this picture";
+                    done(r);
+                });
+            }
+        });
     }
     void dropImage(int id) override { renderer->dropImage(id); }
     void windowTitle(const std::string& t, const std::string& path, bool edited) override {

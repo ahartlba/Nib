@@ -47,6 +47,7 @@ public:
     std::vector<Cursor> cursors;  // sorted, disjoint; `primary` indexes the main one
     int primary = 0;
     EditorOptions opt;
+    struct { bool on = false; float zoom = 0, x = 0, y = 0, shown = 1; } pic;  // shown as a picture; zoom 0 fits it in
     double scrollX = 0, scrollY = 0, targetX = 0, targetY = 0;
 
     Cursor& main() { return cursors[primary]; }

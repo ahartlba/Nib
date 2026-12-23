@@ -209,7 +209,7 @@ bool App::frame(Canvas& c, double now) {
     if (problems_.anim > 0) drawProblems(c);
     if (term_.anim > 0) drawTerminal(c);
     drawPill(c);
-    if (find_.open && editor()) drawFind(c);
+    if (find_.open && editor() && !editor()->pic.on) drawFind(c);
     if (sug_.open && !sug_.shown.empty() && focus_ == Focus::Editor) drawSuggest(c);
     else if (hover_.open && editor()) drawHover(c);
     if (search_.open) drawSearch(c);
@@ -319,6 +319,7 @@ void App::drawPane(Canvas& c, int pi) {
         e->targetX = std::clamp(e->targetX + dx, 0.0, 100000.0 * cell_);
     }, false});
     if (!e) { drawWelcome(c, p.code); drawTabs(c, pi); return; }
+    if (e->pic.on) { drawPicture(c, pi); drawTabs(c, pi); return; }
     Document& d = *e->doc;
     int lines = d.lineCount(), tab = e->opt.tabSize;
 
@@ -835,11 +836,16 @@ void App::drawPill(Canvas& c) {
     if (errs) parts.push_back({std::to_string(errs) + (errs == 1 ? " error" : " errors"), t.error, "workbench.actions.view.problems"});
     if (warns) parts.push_back({std::to_string(warns) + (warns == 1 ? " warning" : " warnings"), t.warning, "workbench.actions.view.problems"});
     if (!branch_.empty()) parts.push_back({fit(c, fontSmall_, branch_, 140) + (scm_.rows.empty() ? "" : "*"), t.muted, "workbench.view.scm"});
-    if (!e->doc->view) parts.push_back({e->doc->lang->name + (e->doc->lang->id == "python" && !infos_[e->doc.get()].python.empty() ? " " + infos_[e->doc.get()].python : ""), t.muted, "workbench.action.editor.changeLanguageMode"});
+    if (!e->doc->binary && isSvg(e->doc->path)) parts.push_back({e->pic.on ? "Edit as Text" : "Show Picture", t.accent, "picture.toggleSource"});
+    if (e->pic.on) {
+        if (std::string note = pictureNote(*e->doc); !note.empty()) parts.push_back({note, t.muted, ""});
+        parts.push_back({std::to_string((int)std::lround(e->pic.shown * 100)) + "%", t.text, "workbench.action.zoomReset"});
+    }
+    if (!e->doc->view && !e->pic.on) parts.push_back({e->doc->lang->name + (e->doc->lang->id == "python" && !infos_[e->doc.get()].python.empty() ? " " + infos_[e->doc.get()].python : ""), t.muted, "workbench.action.editor.changeLanguageMode"});
     int sel = 0;
     if (e->cursors.size() == 1 && e->main().hasSelection() && e->main().hi().line - e->main().lo().line < 5000) { std::string s = e->doc->slice(e->main().range()); for (size_t i = 0; i < s.size(); i = nextGrapheme(s, i)) sel++; }
     Pos h = e->main().head;
-    parts.push_back({e->cursors.size() > 1 ? std::to_string(e->cursors.size()) + " cursors" : std::to_string(h.line + 1) + ":" + std::to_string(visualColumn(e->doc->line(h.line), h.col, e->opt.tabSize) + 1) + (sel ? " (" + std::to_string(sel) + ")" : ""), t.text, "workbench.action.gotoLine"});
+    if (!e->pic.on) parts.push_back({e->cursors.size() > 1 ? std::to_string(e->cursors.size()) + " cursors" : std::to_string(h.line + 1) + ":" + std::to_string(visualColumn(e->doc->line(h.line), h.col, e->opt.tabSize) + 1) + (sel ? " (" + std::to_string(sel) + ")" : ""), t.text, "workbench.action.gotoLine"});
     float w = 16;
     for (auto& p : parts) w += c.measure(fontSmall_, p.text) + 16;
     float bh = 28;
@@ -1304,6 +1310,7 @@ void App::mouseDrag(const Mouse& m) {
     auto& p = panes_[dragPane_];
     auto* e = p.current();
     if (!e) return;
+    if (drag_ == Drag::Picture) { e->pic.x = m.x - panX_; e->pic.y = m.y - panY_; return; }
     if (drag_ == Drag::Scrollbar) {
         double f = std::clamp((m.y - p.code.y - 4 - dragCell_ / 2) / std::max(1.0, p.code.h - 8 - dragCell_), 0.0, 1.0);
         e->targetY = e->scrollY = f * std::max(0.0, (e->doc->lineCount() - 1) * (double)lineH_);

@@ -89,7 +89,7 @@ void App::saveSession() {
             auto& e = *p.tabs[i];
             if (e.doc->path.empty()) continue;
             if (i == p.active) act = (int)tabs.a.size();
-            tabs.a.push_back(Json::object({{"path", e.doc->path}, {"line", e.main().head.line}, {"col", e.main().head.col}}));
+            tabs.a.push_back(Json::object({{"path", e.doc->path}, {"line", e.main().head.line}, {"col", e.main().head.col}, {"picture", e.pic.on}}));
         }
         panes.a.push_back(Json::object({{"tabs", tabs}, {"active", act}}));
     }
@@ -112,7 +112,7 @@ void App::restoreSession() {
         activePane_ = i;
         for (auto& t : jp["tabs"].a) {
             Pos p{t["line"].integer(), t["col"].integer()};
-            if (fileExists(t["path"].str())) openFile(t["path"].str(), Range{p, p});
+            if (fileExists(t["path"].str())) { if (auto* e = openFile(t["path"].str(), Range{p, p}); e && !e->doc->binary) e->pic.on = t["picture"].boolean() && isSvg(e->doc->path); }
         }
         if (!pane().tabs.empty()) pane().active = std::clamp(jp["active"].integer(), 0, (int)pane().tabs.size() - 1);
     }
@@ -154,6 +154,7 @@ void App::adopt(const std::shared_ptr<Document>& d) {
 void App::release(const std::shared_ptr<Document>& d) {
     for (auto& x : docs()) if (x == d) return;
     detach(*d);
+    dropPicture(d.get());
     infos_.erase(d.get());
 }
 Editor* App::show(std::shared_ptr<Document> d, bool activate) {
@@ -169,6 +170,7 @@ Editor* App::show(std::shared_ptr<Document> d, bool activate) {
     }
     auto e = std::make_shared<Editor>(d);
     applyOptions(*e);
+    e->pic.on = d->binary || (isSvg(d->path) && !d->text().empty());
     int at = std::min(p.active + 1, (int)p.tabs.size());
     p.tabs.insert(p.tabs.begin() + at, e);
     adopt(d);
@@ -183,11 +185,12 @@ Editor* App::openFile(const std::string& raw, std::optional<Range> at, bool acti
             d = std::make_shared<Document>();
             d->path = path;
             d->setText("");
-        } else d = Document::open(path, err);
+        } else d = isPicture(path) ? Document::picture(path) : Document::open(path, err);
         if (!d) { toast("Cannot open " + relative(path) + ": " + err, true); return nullptr; }
     }
     if (activate && editor()) pushPlace();
     Editor* e = show(d, activate);
+    if (at && !(*at == Range{}) && !d->binary) e->pic.on = false;  // a place in the text was asked for
     if (at) { e->select({d->clamp(at->start), d->clamp(at->end)}); revealCaret(*e, true); }
     recent_.erase(std::remove(recent_.begin(), recent_.end(), path), recent_.end());
     recent_.insert(recent_.begin(), path);
@@ -244,6 +247,7 @@ void App::newFile(const std::string& lang) {
 bool App::save(Editor& e, bool as) {
     auto d = e.doc;
     if (d->view) { toast("This page only shows changes"); return false; }
+    if (d->binary) { if (as) toast("Pictures cannot be saved under another name. Duplicate the file in the tree instead"); return !as; }
     bool fresh = as || d->path.empty();
     std::string old = d->path;
     if (fresh) {
@@ -314,6 +318,7 @@ void App::selectTab(int pi, int ti) {
 std::shared_ptr<Editor> App::copyOf(const Editor& e) const {
     auto c = std::make_shared<Editor>(e.doc);
     c->opt = e.opt;
+    c->pic = e.pic;
     c->cursors = {e.main()};
     c->scrollY = c->targetY = e.scrollY;
     return c;
@@ -548,6 +553,7 @@ void App::revealCaret(Editor& e, bool center) {
 }
 // Changes the size live and writes settings.json once the fingers rest.
 void App::zoomGesture(double factor, double points) {
+    if (int p = pictureAt(mouse_.x, mouse_.y); p >= 0) return zoomPicture(p, factor * std::pow(1.1, points), mouse_.x, mouse_.y);
     double now = config_.settings.fontSize;
     if (std::fabs(zoomSize_ - now) > 0.5) zoomSize_ = now;  // a new gesture, or the size was changed elsewhere
     zoomSize_ = std::clamp(zoomSize_ * factor + points, 6.0, 72.0);
@@ -568,6 +574,12 @@ void App::saveZoom() {
     if (!config_.setValue("editor.fontSize", config_.settings.fontSize, err)) toast("The text size was not saved. settings.json, " + err, true);
 }
 void App::zoom(double d) {
+    if (auto* e = editor(); e && e->pic.on) {
+        auto& b = pane().code;
+        if (d) zoomPicture(activePane_, d > 0 ? 1.25 : 0.8, b.x + b.w / 2, b.y + b.h / 2);
+        else e->pic.zoom = e->pic.x = e->pic.y = 0;
+        return touch();
+    }
     zoomPending_ = false;
     double size = d == 0 ? 13 : std::clamp(config_.settings.fontSize + d, 6.0, 72.0);
     std::string err;
@@ -717,7 +729,7 @@ void App::refreshPalette() {
 
 void App::openFind(bool replace) {
     auto* e = editor();
-    if (!e) return;
+    if (!e || e->pic.on) return;
     bool sel = e->main().hasSelection() && e->main().lo().line == e->main().hi().line;
     if (sel && focus_ == Focus::Editor) find_.query = makeField(e->doc->slice(e->main().range()));
     find_.open = true;
@@ -729,7 +741,7 @@ void App::openFind(bool replace) {
 }
 void App::updateFind(bool jump) {
     auto* e = editor();
-    if (!e || !find_.open) return;
+    if (!e || !find_.open || e->pic.on) return;
     std::string q = find_.query->doc->text();
     std::string key = q + (find_.opt.matchCase ? "c" : "-") + (find_.opt.wholeWord ? "w" : "-") + (find_.opt.regex ? "r" : "-");
     if (find_.rev != e->doc->revision || find_.doc != e->doc.get() || find_.key != key) {
@@ -893,6 +905,7 @@ void App::tick(double now) {
     lastFileCheck_ = now;
     if (config_.filesChanged()) reloadConfig();
     watchGit();
+    trimPictures();
     if (scm_.next == 0 || (tree_.open && now > scm_.next)) refreshScm();
     // A new virtual environment or another pinned version restarts the Python servers.
     for (auto& d : docs()) {
@@ -929,14 +942,17 @@ Editor* App::field() const {
 }
 Editor* App::target() const {
     if (auto* f = field()) return f;
-    return focus_ == Focus::Editor ? editor() : nullptr;
+    auto* e = focus_ == Focus::Editor ? editor() : nullptr;
+    return e && !e->pic.on ? e : nullptr;
 }
 std::set<std::string> App::contexts() const {
     std::set<std::string> c;
     auto on = [&](const char* n, bool v) { if (v) c.insert(n); };
-    on("editorTextFocus", focus_ == Focus::Editor && editor());
+    bool text = focus_ == Focus::Editor && editor() && !editor()->pic.on;
+    on("editorTextFocus", text);
+    on("svgIsOpen", editor() && !editor()->doc->binary && isSvg(editor()->doc->path));
     on("editorIsOpen", editor());
-    on("inputFocus", field() || (focus_ == Focus::Editor && editor()));
+    on("inputFocus", field() || text);
     on("findInputFocus", focus_ == Focus::Find);
     on("replaceInputFocus", focus_ == Focus::Replace);
     on("findWidgetVisible", find_.open);
@@ -1168,7 +1184,7 @@ void App::run(const std::string& id) {
     fn();
     touch();
 }
-void App::withEditor(const std::function<void(Editor&)>& f) { if (auto* e = editor()) { guarded(*e, f); afterCommand(true); } }
+void App::withEditor(const std::function<void(Editor&)>& f) { if (auto* e = editor(); e && !e->pic.on) { guarded(*e, f); afterCommand(true); } }
 void App::guarded(Editor& e, const std::function<void(Editor&)>& f) {
     if (!e.doc->view) return f(e);
     auto d = e.doc;
@@ -1491,6 +1507,7 @@ void App::registerCommands() {
     add("editor.action.marker.nextInFiles", "Next Problem", [this] { nextProblem(1); });
     add("editor.action.marker.prevInFiles", "Previous Problem", [this] { nextProblem(-1); });
     registerGit();
+    registerPictures();
 }
 
 std::string App::debugState() const {
@@ -1518,6 +1535,7 @@ std::string App::debugState() const {
         std::string v;
         if (e->doc->view) for (auto& r : e->doc->view->rows) v += r.kind;
         j.set("view", v);
+        if (e->pic.on) { auto i = pictures_.find(e->doc.get()); j.set("picture", i == pictures_.end() ? "" : !i->second.image ? "none: " + i->second.error : pictureNote(*e->doc) + (i->second.opaque ? "" : i->second.pale ? ", pale" : ", clear") + (i->second.error.empty() ? "" : ": " + i->second.error)); j.set("pictureZoom", (int)std::lround(e->pic.shown * 100)); }
         std::string g;
         if (hover_.open && hover_.git.on) { g = hover_.git.local ? "not committed" : hover_.git.commit.author + ": " + hover_.git.commit.body; for (auto& l : hover_.git.old) g += "|" + l; }
         j.set("card", g);

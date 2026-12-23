@@ -72,6 +72,11 @@ BIB = '''@book{knuth,
 }
 @misc{knuth, note = {again}}
 '''
+SVG = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80">
+  <path d="M10 70 V10 M10 70 H110" stroke="#222" fill="none"/>
+  <path d="M10 60 Q40 0 60 40 T110 20" stroke="#c43" stroke-width="3" fill="none"/>
+</svg>
+'''
 LISP = '''(defpackage :shapes (:use :cl))
 (in-package :shapes)
 
@@ -163,6 +168,15 @@ S = {
         ["write", "new.txt", "n\n"], ["until", "D README.md, ? new.txt", 6000], ["choose", "Discard Changes\u2026"], ["click", 60, 193, "right"], ["until", "\"open\": \"? new.txt\"", 4000],
         ["key", "ctrl+shift+g"], ["expect", "focus", "editor"], ["key", "ctrl+shift+g"], ["expect", "focus", "scmtext"], ["text", "Add a note"], ["click", 100, 130], ["until", "\"open\": \"\"", 5000], ["until", "1/0 origin/main", 4000],
         ["run", "workbench.view.explorer"], ["expect", "sidebar", "files"], ["run", "gitlens.showQuickRepoHistory"], ["until", "Use a second mesh", 3000]]),
+    "picture": ("pics/ring.png", [], [
+        ["until", "600 \u00d7 400  PNG", 4000], ["expect", "pictureZoom", 100], ["wait", 200], ["shot", "picture-png"], ["text", "abc"], ["clip", "x"], ["run", "editor.action.clipboardPasteAction"], ["run", "lineBreakInsert"], ["run", "editor.action.commentLine"], ["key", "cmd+s"], ["expect", "dirty", False], ["expect", "text", ""],
+        ["key", "cmd+="], ["wait", 100], ["expect", "pictureZoom", 125], ["key", "cmd+0"], ["wait", 100], ["expect", "pictureZoom", 100], ["click", 590, 380, "", 2], ["move", 590, 380], ["pinch", 1.0], ["wait", 100], ["expect", "pictureZoom", 200], ["expect", "fontSize", 13], ["drag", 590, 380, 690, 420], ["wait", 100], ["shot", "picture-zoomed"],
+        ["open", "pics/tiny.png"], ["until", "8 \u00d7 8  PNG", 3000], ["until", ", pale", 100], ["move", 590, 380], ["pinch", 40.0], ["wait", 200], ["shot", "picture-tiny"],
+        ["open", "pics/full.jpg"], ["until", "300 \u00d7 200  JPEG", 3000], ["open", "pics/full.gif"], ["until", "300 \u00d7 200  GIF", 3000], ["open", "pics/full.tiff"], ["until", "300 \u00d7 200  TIFF", 3000], ["open", "pics/full.bmp"], ["until", "300 \u00d7 200  BMP", 3000], ["open", "pics/full.heic"], ["until", "300 \u00d7 200  HEIC", 3000],
+        ["open", "pics/broken.png"], ["until", "not a picture", 3000], ["wait", 100], ["shot", "picture-broken"], ["open", "pics/ring.png"], ["key", "cmd+\\"], ["open", "pics/full.jpg"], ["wait", 400], ["shot", "picture-grid"], ["expect", "tabs", 2], ["key", "cmd+f"], ["expect", "focus", "editor"]]),
+    "picturesvg": ("pics/plot.svg", ["--light"], [
+        ["until", "120 \u00d7 80", 4000], ["wait", 300], ["expect", "pictureZoom", 267], ["shot", "picture-svg"], ["key", "cmd+shift+v"], ["expect", "col", 1], ["key", "cmd+down"], ["expect", "line", 5], ["key", "cmd+k"], ["key", "v"], ["expect", "panes", 2], ["expect", "line", 5], ["wait", 300],
+        ["key", "cmd+up"], ["text", "<!-- live -->"], ["wait", 300], ["expect", "dirty", True], ["shot", "picture-beside"], ["key", "cmd+z"], ["key", "cmd+z"], ["key", "cmd+z"], ["key", "cmd+z"], ["expect", "dirty", False], ["key", "cmd+a"], ["text", "<svg"], ["wait", 300], ["shot", "picture-typing"], ["key", "cmd+2"], ["until", "120 \u00d7 80, clear: This is not a complete", 1000], ["key", "cmd+1"], ["key", "cmd+z"], ["leave"]]),
     "gittree": (M, ["--light"], [["key", "cmd+b"], ["write", "notes/fresh.txt", "x"], ["until", "? notes/fresh.txt", 6000], ["wait", 300], ["shot", "git-tree"], ["key", "ctrl+shift+g"], ["wait", 300], ["shot", "scm-light"]]),
     "treescroll": (M, [], [["run", "workbench.view.explorer"], ["wait", 300]] + [["key", "down"]] * 50 + [["wait", 100], ["until", "\"treeTop\": \"7", 500], ["shot", "treescroll"]]),
     "gitrevert": (M, ["--light"], [
@@ -214,7 +228,27 @@ S = {
 }
 
 # Steps for a second start of the same scenario.
-AGAIN = {"gridsession": [["wait", 300], ["expect", "grid", "*main.cpp / (main.cpp,*mesh.h | *shape.h)"], ["expect", "file", "mesh.h"], ["expect", "line", 3]]}
+AGAIN = {"picturesvg": [["until", "Q40 0 60", 500], ["expect", "panes", 2], ["key", "cmd+2"], ["until", "120 \u00d7 80", 3000]], "gridsession": [["wait", 300], ["expect", "grid", "*main.cpp / (main.cpp,*mesh.h | *shape.h)"], ["expect", "file", "mesh.h"], ["expect", "line", 3]]}
+
+
+def pictures(proj):
+    """Writes a see-through PNG, and the same in other formats."""
+    import struct, zlib
+    def png(path, w, h, at):
+        rows = b"".join(b"\0" + b"".join(bytes(at(x, y)) for x in range(w)) for y in range(h))
+        part = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+        with open(path, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b""))
+    os.makedirs(proj + "/pics")
+    png(proj + "/pics/ring.png", 600, 400, lambda x, y: (30, 90, 200, 255) if 100 < ((x - 300) ** 2 + (y - 200) ** 2) ** 0.5 < 160 else (0, 0, 0, 0))
+    png(proj + "/pics/tiny.png", 8, 8, lambda x, y: (250, 240, 200, 255) if (x + y) % 2 else (0, 0, 0, 0))
+    png(proj + "/pics/full.png", 300, 200, lambda x, y: (x * 255 // 300, y * 255 // 200, 120, 255))
+    for kind, ext in (("jpeg", "jpg"), ("gif", "gif"), ("tiff", "tiff"), ("bmp", "bmp"), ("heic", "heic")):
+        subprocess.run(["sips", "-s", "format", kind, proj + "/pics/full.png", "--out", proj + "/pics/full." + ext], check=True, capture_output=True)
+    with open(proj + "/pics/broken.png", "w") as f:
+        f.write("not a picture")
+    with open(proj + "/pics/plot.svg", "w") as f:
+        f.write(SVG)
 
 
 def run(nib, name, shots):
@@ -246,6 +280,8 @@ def run(nib, name, shots):
             os.remove(os.path.join(proj, "README.md"))
             for k, v in (("user.name", "Eve"), ("user.email", "eve@example.com"), ("commit.gpgsign", "false")):
                 subprocess.run(git + ["config", k, v], check=True)
+        if name.startswith("picture"):
+            pictures(proj)
         if name == "gitscm":
             subprocess.run(["git", "init", "-q", "--bare", d + "/remote.git"], check=True)
             subprocess.run(git + ["remote", "add", "origin", d + "/remote.git"], check=True)

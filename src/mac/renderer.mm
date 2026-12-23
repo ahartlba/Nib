@@ -26,7 +26,7 @@ vertex V vs(uint v [[vertex_id]], uint i [[instance_id]], const device Inst* in 
 }
 static float box(float2 p, float2 half_, float r) { float2 q = abs(p) - half_ + r; return length(max(q, 0)) + min(max(q.x, q.y), 0.0) - r; }
 fragment float4 fs(V v [[stage_in]], const device Inst* in [[buffer(0)]], texture2d<float> mono [[texture(0)]], texture2d<float> color [[texture(1)]], texture2d<float> image [[texture(2)]]) {
-    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    constexpr sampler smooth(filter::linear, mip_filter::linear, address::clamp_to_edge);
     constexpr sampler s(filter::nearest, coord::pixel);
     const device Inst& q = in[v.id];
     float2 p = v.at;
@@ -45,7 +45,7 @@ fragment float4 fs(V v [[stage_in]], const device Inst* in [[buffer(0)]], textur
         a = t * t * (3 - 2 * t);
     } else if (kind == 3) a = mono.sample(s, v.uv).r;
     else if (kind == 4) return color.sample(s, v.uv) * q.color.a;
-    else if (kind == 7) return image.sample(smooth, v.uv);
+    else if (kind == 7) return q.p.y > 0 ? image.sample(s, v.uv * float2(image.get_width(), image.get_height())) : image.sample(smooth, v.uv);
     else if (kind == 5) {
         float2 pa = p - q.uv.xy, ba = q.uv.zw - q.uv.xy;
         float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
@@ -315,22 +315,29 @@ public:
         push({{(std::min(x0, x1)) * s - w, std::min(y0, y1) * s - w, fabsf(x1 - x0) * s + 2 * w, fabsf(y1 - y0) * s + 2 * w}, {}, {}, {x0 * s, y0 * s, x1 * s, y1 * s}, {5, w}}, c);
     }
     void squiggle(float x, float y, float w, Color c) override { push({{x * scale, (y - 2.5f) * scale, w * scale, 5 * scale}, {}, {}, {}, {6, 2.6f * scale, 1.1f * scale, 1.15f * scale}}, c); }
-    int addImage(const void* bgra, int w, int h) override {
-        MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
+    int addImage(const void* bgra, int w, int h, bool shrinks) override {
+        MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:shrinks];
         d.storageMode = MTLStorageModeShared;
         id<MTLTexture> t = [dev_ newTextureWithDescriptor:d];
         if (!t) return 0;
         [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:bgra bytesPerRow:w * 4];
+        if (t.mipmapLevelCount > 1) {
+            id<MTLCommandBuffer> cb = [queue_ commandBuffer];
+            id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+            [e generateMipmapsForTexture:t];
+            [e endEncoding];
+            [cb commit];
+        }
         images_[++lastImage_] = t;
         return lastImage_;
     }
     void dropImage(int id) override { images_.erase(id); }
-    void image(int id, Box r) override {
+    void image(int id, Box r, bool crisp) override {
         auto it = images_.find(id);
         if (it == images_.end()) return;
-        shown_ = it->second;
+        shown_.push_back({insts_.size(), it->second});
         Box p = px(r);
-        push({{p.x, p.y, p.w, p.h}, {}, {}, {0, 0, 1, 1}, {7}}, {1, 1, 1, 1});
+        push({{p.x, p.y, p.w, p.h}, {}, {}, {0, 0, 1, 1}, {7, crisp ? 1.f : 0.f}}, {1, 1, 1, 1});
     }
     void pushClip(Box r) override {
         Box p = px(r), k = clips_.back();
@@ -345,7 +352,7 @@ public:
         for (int attempt = 0; attempt < 2; attempt++) {
             width = w; height = h; scale = s;
             insts_.clear();
-            shown_ = nil;
+            shown_.clear();
             clips_ = {{0, 0, w * s, h * s}};
             full_ = false;
             draw(*this);
@@ -369,8 +376,13 @@ public:
             [e setFragmentBuffer:buf offset:0 atIndex:0];
             [e setFragmentTexture:mono_.tex atIndex:0];
             [e setFragmentTexture:color_.tex atIndex:1];
-            [e setFragmentTexture:shown_ ?: color_.tex atIndex:2];
-            [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:insts_.size()];
+            // One run per picture, because each needs its own texture.
+            for (size_t k = 0, from = 0; k <= shown_.size(); k++) {
+                size_t to = k < shown_.size() ? shown_[k].first : insts_.size();
+                [e setFragmentTexture:k ? shown_[k - 1].second : color_.tex atIndex:2];
+                if (to > from) [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:to - from baseInstance:from];
+                from = to;
+            }
         }
         [e endEncoding];
     }
@@ -430,7 +442,7 @@ private:
     id<MTLRenderPipelineState> pipe_;
     Atlas mono_, color_;
     std::unordered_map<int, id<MTLTexture>> images_;
-    id<MTLTexture> shown_;
+    std::vector<std::pair<size_t, id<MTLTexture>>> shown_;  // pictures of this frame, by their place in insts_
     int lastImage_ = 0;
     bool full_ = false;
     std::vector<CTFontRef> cts_;
