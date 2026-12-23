@@ -4,6 +4,7 @@
 #include <cmath>
 #include "app.h"
 #include "text.h"
+#include "words.h"
 
 static const float kTitle = 40, kGap = 12, kRow = 26;
 static std::string baseName(const std::string& p) { return p.substr(p.rfind('/') + 1); }
@@ -175,7 +176,7 @@ void App::gitWrite(const std::string& label, std::vector<std::string> args, cons
         for (auto& d : docs()) updateGit(d, true);
         refreshScm();
         touch();
-    }, 600000);
+    }, 600000, true);
 }
 std::vector<GitFile> App::scmFiles(int i) const {  // one file, or all under a heading
     if (i < 0 || i >= (int)scm_.rows.size()) return {};
@@ -205,12 +206,12 @@ void App::discard(const std::vector<GitFile>& files) {
     if (!n) return toast(files.size() == 1 && files[0].state == 'U' ? "Solve the conflict in the file, then stage it" : "Nothing here can be discarded");
     std::string what = n == 1 ? baseName((back.empty() ? fresh : back)[0].path) : plural(n, "file"), detail;
     if (!back.empty()) detail = (back.size() == 1 ? "The file goes" : std::to_string(back.size()) + " files go") + std::string(" back to the staged version, or to the last commit. This cannot be undone.");
-    if (!fresh.empty()) detail += (detail.empty() ? "" : " ") + (back.empty() && fresh.size() == 1 ? "The file is" : plural(fresh.size(), "new file") + (fresh.size() == 1 ? " is" : " are")) + " not in git yet and will be moved to the Trash.";
-    if (platform_.confirm(back.empty() ? "Move " + what + " to the Trash?" : "Discard the changes in " + what + "?", detail, {back.empty() ? "Move to Trash" : "Discard Changes", "Cancel"}) != 0) return;
+    if (!fresh.empty()) detail += (detail.empty() ? "" : " ") + (back.empty() && fresh.size() == 1 ? "The file is" : plural(fresh.size(), "new file") + (fresh.size() == 1 ? " is" : " are")) + " not in git yet and will be moved to the " + words::kTrash + ".";
+    if (platform_.confirm(back.empty() ? "Move " + what + " to the " + words::kTrash + "?" : "Discard the changes in " + what + "?", detail, {back.empty() ? words::kMoveToTrash : "Discard Changes", "Cancel"}) != 0) return;
     auto rest = [=, this] {
         for (auto& g : fresh) {
             std::string p = scm_.top + "/" + g.path;
-            if (platform_.trash(p)) closeTabsOf(p); else toast("Cannot move " + baseName(p) + " to the Trash", true);
+            if (platform_.trash(p)) closeTabsOf(p); else toast("Cannot move " + baseName(p) + " to the " + words::kTrash, true);
         }
         if (tree_.open) refreshTree();
     };
@@ -281,7 +282,7 @@ void App::scmMenu(int i) {
     auto files = scmFiles(i);
     std::string abs = scm_.top + "/" + r.file.path;
     std::vector<std::pair<std::string, std::function<void()>>> items;
-    auto add = [&](const char* name, std::function<void()> f) { items.push_back({name, std::move(f)}); };
+    auto add = [&](const std::string& name, std::function<void()> f) { items.push_back({name, std::move(f)}); };
     if (!r.title) {
         if (r.file.state != '?') add("Show Changes", [=, this] { openScm(i); });
         if (fileExists(abs)) add("Open File", [=, this] { openFile(abs); });
@@ -290,12 +291,12 @@ void App::scmMenu(int i) {
     if (r.staged) add(r.title ? "Unstage All" : "Unstage", [=, this] { stage(files, false); });
     else {
         add(r.title ? "Stage All" : "Stage", [=, this] { stage(files, true); });
-        add(r.title ? "Discard All Changes\u2026" : r.file.state == '?' ? "Move to Trash\u2026" : "Discard Changes\u2026", [=, this] { discard(files); });
+        add(r.title ? std::string("Discard All Changes\u2026") : r.file.state == '?' ? words::kMoveToTrash + "\u2026" : std::string("Discard Changes\u2026"), [=, this] { discard(files); });
     }
     if (!r.title) {
         add("", nullptr);
         if (r.file.state != '?') add("File History\u2026", [=, this] { history(abs); });
-        if (fileExists(abs)) add("Reveal in Finder", [=, this] { platform_.reveal(abs); });
+        if (fileExists(abs)) add(words::kReveal, [=, this] { platform_.reveal(abs); });
     }
     std::vector<std::string> names;
     for (auto& x : items) names.push_back(x.first);

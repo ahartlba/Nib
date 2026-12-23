@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <map>
 #include "process.h"
+#include "system.h"
 #include "text.h"
 
 std::vector<Diagnostic> parseChktex(const std::string& report) {
@@ -31,7 +32,7 @@ std::vector<Diagnostic> parseChktex(const std::string& report) {
 }
 void lintTex(const std::string& chktex, const std::string& text, std::function<void(std::vector<Diagnostic>, std::string)> done) {
     std::string prog = findProgram(chktex);
-    if (prog.empty()) return done({}, "chktex is not installed, so LaTeX files are not checked. It comes with MacTeX: brew install --cask mactex-no-gui");
+    if (prog.empty()) return done({}, "chktex is not installed, so LaTeX files are not checked. " + sys::installHint("latex"));
     std::string in = text;
     std::replace(in.begin(), in.end(), '\t', ' ');  // chktex counts a tab as eight columns
     // Runs outside the project, whose own .chktexrc could make chktex write files.

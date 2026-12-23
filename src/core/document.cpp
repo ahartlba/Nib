@@ -1,12 +1,8 @@
 #include "document.h"
 #include "git.h"
-#include <fcntl.h>
-#include <limits.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <algorithm>
-#include <cerrno>
 #include <cstring>
+#include "system.h"
 #include "text.h"
 
 Pos adjustPos(Pos p, const Change& c) {
@@ -26,38 +22,19 @@ std::string Document::name() const {
 }
 void Document::detectLang() { lang = langForFile(path, lines_[0]); lexed_ = 0; depth_ = {0}; revision++; }
 
-static bool statOf(const std::string& p, long long& mtime, long long& size) {
-    struct stat st;
-    if (stat(p.c_str(), &st)) return false;
-    mtime = st.st_mtimespec.tv_sec * 1000000000LL + st.st_mtimespec.tv_nsec;
-    size = st.st_size;
-    return true;
+void Document::stamp() {
+    auto f = sys::fileInfo(path);
+    mtime_ = f ? f->modified : 0;
+    size_ = f ? f->size : 0;
 }
-void Document::stamp() { if (!statOf(path, mtime_, size_)) mtime_ = size_ = 0; }
 bool Document::changedOnDisk() const {
-    long long m, s;
-    if (path.empty() || !statOf(path, m, s)) return false;
-    return m != mtime_ || s != size_;
+    auto f = path.empty() ? std::nullopt : sys::fileInfo(path);
+    return f && (f->modified != mtime_ || f->size != size_);
 }
 
 static bool readFile(const std::string& path, std::string& out, std::string& error) {
-    struct stat st;
-    int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
-    if (fd < 0 || fstat(fd, &st)) { error = strerror(errno); if (fd >= 0) close(fd); return false; }
-    if (!S_ISREG(st.st_mode)) { close(fd); error = "not a regular file"; return false; }
-    if (st.st_size > 1LL << 30) { close(fd); error = "larger than 1 GB"; return false; }
-    out.resize(st.st_size);
-    size_t n = 0;
-    while (n < out.size()) {
-        ssize_t k = read(fd, out.data() + n, out.size() - n);
-        if (k < 0 && errno == EINTR) continue;
-        if (k < 0) { error = strerror(errno); close(fd); return false; }
-        if (!k) break;
-        n += k;
-    }
-    out.resize(n);
-    close(fd);
-    if (memchr(out.data(), 0, std::min<size_t>(n, 65536))) { error = "looks like a binary file"; return false; }
+    if (!sys::readFile(path, out, error)) return false;
+    if (memchr(out.data(), 0, std::min<size_t>(out.size(), 65536))) { error = "looks like a binary file"; return false; }
     return true;
 }
 
@@ -170,38 +147,7 @@ bool Document::save(std::string& error) {
         if (i) out += crlf ? "\r\n" : "\n";
         out += lines_[i];
     }
-    char real[PATH_MAX];
-    std::string target = realpath(path.c_str(), real) ? real : path;
-    struct stat st;
-    bool existed = !stat(target.c_str(), &st);
-    mode_t mode = existed ? st.st_mode & 07777 : 0644;
-    if (existed && access(target.c_str(), W_OK)) { error = strerror(errno); return false; }
-    auto writeAll = [&](int fd) {
-        for (size_t n = 0; n < out.size();) {
-            ssize_t k = write(fd, out.data() + n, out.size() - n);
-            if (k < 0 && errno == EINTR) continue;
-            if (k <= 0) return false;
-            n += k;
-        }
-        return true;
-    };
-    // Write next to the target and rename, so a crash never leaves half a file.
-    // Hard links and unwritable folders fall back to writing in place.
-    std::string tmp = target + ".nib-XXXXXX";
-    int fd = existed && st.st_nlink > 1 ? -1 : mkstemp(tmp.data());
-    if (fd >= 0) {
-        fchmod(fd, mode);
-        bool ok = writeAll(fd) && !fsync(fd);
-        int e = errno;
-        ok = !close(fd) && ok;
-        if (!ok || rename(tmp.c_str(), target.c_str())) { error = strerror(ok ? errno : e); unlink(tmp.c_str()); return false; }
-    } else {
-        fd = ::open(target.c_str(), O_WRONLY | O_CREAT | O_TRUNC, mode);
-        if (fd < 0) { error = strerror(errno); return false; }
-        bool ok = writeAll(fd);
-        if (!ok) error = strerror(errno);
-        if (close(fd) || !ok) return false;
-    }
+    if (!sys::saveFile(path, out, error)) return false;
     stamp();
     savedAt_ = (long)undo_.size();
     forcedDirty_ = false;

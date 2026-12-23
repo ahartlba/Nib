@@ -1,12 +1,10 @@
-#include <copyfile.h>
 #include "app.h"
-#include <sys/stat.h>
-#include <unistd.h>
 #include <algorithm>
-#include <cerrno>
 #include <cmath>
 #include <cstring>
+#include "system.h"
 #include "text.h"
+#include "words.h"
 
 static std::shared_ptr<Editor> makeField(const std::string& text = "") {
     auto d = std::make_shared<Document>();
@@ -35,8 +33,7 @@ void App::toast(const std::string& t, bool error) {
 }
 std::string App::relative(const std::string& p) const {
     if (!root_.empty() && startsWith(p, root_ + "/")) return p.substr(root_.size() + 1);
-    const char* h = getenv("HOME");
-    if (h && startsWith(p, std::string(h) + "/")) return "~" + p.substr(strlen(h));
+    if (auto h = sys::home(); !h.empty() && startsWith(p, h + "/")) return "~" + p.substr(h.size());
     return p;
 }
 
@@ -780,7 +777,7 @@ void App::startSearch() {
 // ---------------------------------------------------------------- terminal and tree
 
 void App::newTerminal() {
-    std::string cwd = !root_.empty() ? root_ : editor() && !editor()->doc->path.empty() ? dirName(editor()->doc->path) : getenv("HOME") ? getenv("HOME") : "/", err;
+    std::string cwd = !root_.empty() ? root_ : editor() && !editor()->doc->path.empty() ? dirName(editor()->doc->path) : !sys::home().empty() ? sys::home() : "/", err;
     int cols = std::max(20, int(term_.grid.w / term_.cell)), rows = std::max(4, int(term_.grid.h / term_.line));
     if (term_.grid.w <= 0) { cols = 100; rows = 16; }
     auto t = Terminal::start(config_.settings.shell, cwd, cols, rows, err);
@@ -852,8 +849,8 @@ void App::fileMenu(const std::string& path) {
     for (size_t i = 0; i < tree_.rows.size(); i++) if (tree_.rows[i].path == path) tree_.sel = (int)i;
     touch();
     std::vector<std::pair<std::string, std::string>> items = {{"New File\u2026", "explorer.newFile"}, {"New Folder\u2026", "explorer.newFolder"}, {"", ""}};
-    if (!root) for (auto& x : {std::pair<std::string, std::string>{"Rename\u2026", "renameFile"}, {"Duplicate", "explorer.duplicate"}, {"Move to Trash", "deleteFile"}, {"", ""}}) items.push_back(x);
-    for (auto& x : {std::pair<std::string, std::string>{"Copy Path", "copyFilePath"}, {"Copy Relative Path", "copyRelativeFilePath"}, {"Reveal in Finder", "revealFileInOS"}}) if (!root || x.first != "Copy Relative Path") items.push_back(x);
+    if (!root) for (auto& x : {std::pair<std::string, std::string>{"Rename\u2026", "renameFile"}, {"Duplicate", "explorer.duplicate"}, {words::kMoveToTrash, "deleteFile"}, {"", ""}}) items.push_back(x);
+    for (auto& x : {std::pair<std::string, std::string>{"Copy Path", "copyFilePath"}, {"Copy Relative Path", "copyRelativeFilePath"}, {words::kReveal, "revealFileInOS"}}) if (!root || x.first != "Copy Relative Path") items.push_back(x);
     if (!branch_.empty() && !dirExists(path)) for (auto& x : {std::pair<std::string, std::string>{"", ""}, {"Show Changes", "git.openChange"}, {"File History\u2026", "gitlens.showQuickFileHistory"}}) items.push_back(x);
     if (!dirExists(path)) items.insert(items.begin(), {{"Open to the Side", "explorer.openToSide"}, {"", ""}});
     std::vector<std::string> titles;
@@ -1297,7 +1294,7 @@ void App::registerCommands() {
     add("workbench.action.reopenClosedEditor", "Reopen Closed Tab", [this] { if (closed_.empty()) return; auto c = closed_.back(); closed_.pop_back(); if (fileExists(c.first)) openFile(c.first, Range{c.second, c.second}); });
     add("copyFilePath", "Copy Path", [this] { if (auto p = fileTarget(); !p.empty()) { platform_.setClipboard(p); toast("Path copied"); } });
     add("copyRelativeFilePath", "Copy Relative Path", [this] { if (auto p = fileTarget(); !p.empty()) { platform_.setClipboard(startsWith(p, root_ + "/") ? p.substr(root_.size() + 1) : p); toast("Path copied"); } });
-    add("revealFileInOS", "Reveal in Finder", [this] { if (auto p = fileTarget(); !p.empty()) platform_.reveal(p); });
+    add("revealFileInOS", words::kReveal, [this] { if (auto p = fileTarget(); !p.empty()) platform_.reveal(p); });
     auto treeDir = [this] {
         std::string p = !tree_.target.empty() || focus_ == Focus::Tree ? fileTarget() : root_;
         return p.empty() || p == root_ ? root_ : dirExists(p) ? p : dirName(p);
@@ -1308,9 +1305,9 @@ void App::registerCommands() {
         prompt("New file, relative to the project", rel, [this](const std::string& v) {
             std::string name = trim(v);
             if (name.empty() || name.back() == '/') return;
-            std::string p = name[0] == '/' ? name : root_ + "/" + name, part;
+            std::string p = sys::isAbsolute(name) ? name : root_ + "/" + name;
             if (fileExists(p)) return void(openFile(p));
-            for (size_t i = 1; (i = p.find('/', i)) != std::string::npos; i++) mkdir(p.substr(0, i).c_str(), 0755);
+            sys::makeFolders(dirName(p));
             if (!writeTextFile(p, "")) return toast("Cannot create " + name, true);
             openFile(p);
             refreshTree(); reindex();
@@ -1322,10 +1319,10 @@ void App::registerCommands() {
         std::string dir = treeDir();
         prompt("New folder in " + dir.substr(dir.rfind('/') + 1), "", [this, dir](const std::string& v) {
             std::string name = trim(v), p = dir + "/" + name;
-            if (name.empty() || name[0] == '/') return;
+            if (name.empty() || sys::isAbsolute(name)) return;
             if (fileExists(p)) return toast(name + " already exists", true);
-            for (size_t i = dir.size() + 1; (i = p.find('/', i)) != std::string::npos; i++) mkdir(p.substr(0, i).c_str(), 0755);
-            if (mkdir(p.c_str(), 0755)) return toast("Cannot create " + name + ": " + strerror(errno), true);
+            sys::makeFolders(dirName(p));
+            if (std::string err; !sys::makeFolder(p, err)) return toast("Cannot create " + name + ": " + err, true);
             tree_.expanded.insert(dir);
             refreshTree();
         });
@@ -1339,7 +1336,7 @@ void App::registerCommands() {
         if (size_t c = name.rfind(" copy"); c != std::string::npos && c && name.find_first_not_of(" 0123456789", c + 5) == std::string::npos) name.resize(c);
         std::string to;
         for (int i = 1; to.empty() || fileExists(to); i++) to = dirName(from) + "/" + name + " copy" + (i > 1 ? " " + std::to_string(i) : "") + ext;
-        if (copyfile(from.c_str(), to.c_str(), nullptr, COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_EXCL | COPYFILE_CLONE)) return toast("Cannot duplicate: " + std::string(strerror(errno)), true);
+        if (std::string err; !sys::duplicate(from, to, err)) return toast("Cannot duplicate: " + err, true);
         refreshTree(); reindex();
         for (size_t i = 0; i < tree_.rows.size(); i++) if (tree_.rows[i].path == to) tree_.sel = (int)i;
     });
@@ -1350,15 +1347,15 @@ void App::registerCommands() {
             std::string name = trim(v), to = dirName(from) + "/" + name;
             if (name.empty() || name.find('/') != std::string::npos || to == from) return;
             if (fileExists(to) && lower(to) != lower(from)) return toast(name + " already exists", true);
-            if (::rename(from.c_str(), to.c_str())) return toast("Cannot rename: " + std::string(strerror(errno)), true);
+            if (std::string err; !sys::move(from, to, err)) return toast("Cannot rename: " + err, true);
             moved(from, to);
             refreshTree(); reindex(); updateTitle();
         });
     });
-    add("deleteFile", "Move File to Trash", [this] {
+    add("deleteFile", "Move File to " + words::kTrash, [this] {
         std::string p = fileTarget();
-        if (p.empty() || p == root_ || platform_.confirm("Move " + p.substr(p.rfind('/') + 1) + " to the Trash?", "You can restore it from the Trash.", {"Move to Trash", "Cancel"}) != 0) return;
-        if (!platform_.trash(p)) return toast("Cannot move the file to the Trash", true);
+        if (p.empty() || p == root_ || platform_.confirm("Move " + p.substr(p.rfind('/') + 1) + " to the " + words::kTrash + "?", "You can restore it from the " + words::kTrash + ".", {words::kMoveToTrash, "Cancel"}) != 0) return;
+        if (!platform_.trash(p)) return toast("Cannot move the file to the " + words::kTrash, true);
         closeTabsOf(p);
         refreshTree(); reindex();
     });

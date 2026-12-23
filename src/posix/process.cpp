@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
@@ -52,7 +53,15 @@ struct Process::State {
     std::deque<std::string> queue;
     bool closing = false, dead = false;
 };
-static bool spawn(const std::vector<std::string>& argv, const std::string& cwd, pid_t& pid, int& in, int& out, std::string& error) {
+static bool isAssignment(const std::string& s) {
+    size_t eq = s.find('=');
+    if (eq == std::string::npos || !eq || isdigit((unsigned char)s[0])) return false;
+    return std::all_of(s.begin(), s.begin() + eq, [](unsigned char c) { return isalnum(c) || c == '_'; });
+}
+static bool spawn(const std::vector<std::string>& argvIn, const std::string& cwd, pid_t& pid, int& in, int& out, std::string& error, bool withErrors = false) {
+    size_t vars = 0;
+    while (vars < argvIn.size() && isAssignment(argvIn[vars])) vars++;
+    std::vector<std::string> argv(argvIn.begin() + vars, argvIn.end());
     std::string prog = findProgram(argv.empty() ? "" : argv[0]);
     if (prog.empty()) { error = (argv.empty() ? "program" : argv[0]) + " is not installed"; return false; }
     int a[2], b[2];
@@ -63,7 +72,8 @@ static bool spawn(const std::vector<std::string>& argv, const std::string& cwd, 
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_adddup2(&fa, a[0], 0);
     posix_spawn_file_actions_adddup2(&fa, b[1], 1);
-    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    if (withErrors) posix_spawn_file_actions_adddup2(&fa, b[1], 2);
+    else posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
     if (!cwd.empty()) posix_spawn_file_actions_addchdir_np(&fa, cwd.c_str());
     posix_spawnattr_t at;
     posix_spawnattr_init(&at);
@@ -78,6 +88,11 @@ static bool spawn(const std::vector<std::string>& argv, const std::string& cwd, 
     for (auto& s : argv) av.push_back((char*)s.c_str());
     av.push_back(nullptr);
     auto env = toolEnvironment();
+    for (size_t i = 0; i < vars; i++) {
+        std::string name = argvIn[i].substr(0, argvIn[i].find('=') + 1);
+        env.erase(std::remove_if(env.begin(), env.end(), [&](auto& e) { return startsWith(e, name); }), env.end());
+        env.push_back(argvIn[i]);
+    }
     for (auto& s : env) ev.push_back((char*)s.c_str());
     ev.push_back(nullptr);
     int rc = posix_spawn(&pid, prog.c_str(), &fa, &at, av.data(), ev.data());
@@ -147,10 +162,10 @@ void Process::kill() {
 }
 Process::~Process() { if (s_) { closeInput(); kill(); } }
 
-void runAsync(std::vector<std::string> argv, std::string cwd, std::string input, std::function<void(int, std::string)> done, int timeoutMs) {
+void runAsync(std::vector<std::string> argv, std::string cwd, std::string input, std::function<void(int, std::string)> done, int timeoutMs, bool withErrors) {
     std::thread([=] {
         pid_t pid; int in, out; std::string err, result;
-        if (!spawn(argv, cwd, pid, in, out, err)) { postMain([=] { done(-1, err); }); return; }
+        if (!spawn(argv, cwd, pid, in, out, err, withErrors)) { postMain([=] { done(-1, err); }); return; }
         fcntl(in, F_SETFL, O_NONBLOCK);
         size_t sent = 0;
         if (input.empty()) { close(in); in = -1; }

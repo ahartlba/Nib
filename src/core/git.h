@@ -34,7 +34,7 @@ struct GitChanges {
 };
 GitChanges parseChanges(const std::string& out);  // of git status --porcelain=v1 -b -z
 // A git command line that changes the repository the way the terminal would, hooks and filters included.
-// Error messages come with the output.
+// Run it with its errors in the output.
 std::vector<std::string> gitWriteArgs(std::vector<std::string> args, bool literalPaths);
 
 std::string timeAgo(long long then, long long now);

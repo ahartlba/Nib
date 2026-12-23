@@ -1,7 +1,4 @@
 #include "texpreview.h"
-#include <limits.h>
-#include <stdlib.h>
-#include <unistd.h>
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -9,6 +6,7 @@
 #include "config.h"
 #include "process.h"
 #include "project.h"
+#include "system.h"
 #include "text.h"
 
 static bool letter(char c) { return isalpha((unsigned char)c) || c == '@'; }
@@ -152,11 +150,11 @@ std::vector<std::string> texImageCandidates(const TexSetup& s, const std::string
         for (; i < s.preamble.size(); i++) {
             char c = s.preamble[i];
             if (c == '{') { depth++; cur.clear(); }
-            else if (c == '}') { if (depth == 2) dirs.push_back(cur[0] == '/' ? cur : s.folder + "/" + cur); if (--depth <= 0) break; }
+            else if (c == '}') { if (depth == 2) dirs.push_back(sys::isAbsolute(cur) ? cur : s.folder + "/" + cur); if (--depth <= 0) break; }
             else cur += c;
         }
     }
-    if (name[0] == '/') dirs = {""};
+    if (sys::isAbsolute(name)) dirs = {""};
     for (auto& d : dirs) for (auto* x : {"", ".pdf", ".png", ".jpg", ".jpeg", ".PDF", ".PNG", ".JPG"}) out.push_back(d + (d.empty() || d.back() == '/' ? "" : "/") + name + x);
     return out;
 }
@@ -182,25 +180,20 @@ std::string texSource(const TexSetup& s, const TexShot& shot, const std::string&
 
 void compileTex(const std::string& source, const TexSetup& s, std::function<void(std::string, std::string)> done) {
     std::string prog = findProgram(s.engine);
-    if (prog.empty()) return done("", s.engine + " is not installed. It comes with MacTeX: brew install --cask mactex-no-gui");
-    const char *t = getenv("TMPDIR"), *h = getenv("HOME");
-    std::string dir = std::string(t ? t : "/tmp") + "/nib-tex-XXXXXX";
-    if (!mkdtemp(dir.data())) return done("", "Could not create a temporary folder");
-    char real[PATH_MAX];
-    std::string where = realpath(dir.c_str(), real) ? real : dir;
+    if (prog.empty()) return done("", s.engine + " is not installed. " + sys::installHint("latex"));
+    if (sys::confined({prog}, {}).empty()) return done("", "No preview: this system cannot keep LaTeX from changing files");
+    std::string where = sys::tempFolder("nib-tex");
+    if (where.empty()) return done("", "Could not create a temporary folder");
     writeTextFile(where + "/p.tex", source);
     // LuaLaTeX needs a folder for its font index, which takes seconds to rebuild.
-    std::string cache = std::string(h ? h : where) + "/Library/Caches/dev.nib.editor/tex";
-    std::error_code ec;
-    std::filesystem::create_directories(cache, ec);
-    if (realpath(cache.c_str(), real)) cache = real;
+    std::string cache = (sys::cacheFolder().empty() ? where : sys::cacheFolder()) + "/tex";
+    sys::makeFolders(cache);
+    if (auto real = sys::realPath(cache); !real.empty()) cache = real;
     // Looking at a document must be safe: no commands, no network, and no writes outside these two folders.
-    auto quoted = [](std::string p) { for (size_t i = 0; (i = p.find_first_of("\"\\", i)) != p.npos; i += 2) p.insert(i, "\\"); return "\"" + p + "\""; };
-    std::string profile = "(version 1)(allow default)(deny network*)(deny appleevent-send)(deny file-write*)(allow file-write* (subpath " + quoted(where) + ") (subpath " + quoted(cache) + ") (literal \"/dev/null\"))";
-    std::vector<std::string> cmd = {"/usr/bin/sandbox-exec", "-p", profile, "/usr/bin/env", "max_print_line=1000"};
+    std::vector<std::string> cmd = {"max_print_line=1000"};
     if (s.engine == "lualatex") { cmd.push_back("TEXMFVAR=" + cache); cmd.push_back("TEXMFCACHE=" + cache); }
     for (auto& a : {prog, std::string("-no-shell-escape"), std::string("-interaction=nonstopmode"), "-output-directory=" + where, where + "/p.tex"}) cmd.push_back(a);
-    runAsync(cmd, dirExists(s.folder) ? s.folder : where, "", [=](int status, std::string out) {
+    runAsync(sys::confined(cmd, {where, cache}), dirExists(s.folder) ? s.folder : where, "", [=](int status, std::string out) {
         std::string error, pdf = where + "/p.pdf";
         for (auto& l : split(out, '\n')) {
             if (l.empty() || l[0] != '!') continue;
@@ -209,10 +202,10 @@ void compileTex(const std::string& source, const TexSetup& s, std::function<void
             break;
         }
         if (status == -2) error = "LaTeX took too long";
-        bool ok = status != -2 && fileExists(pdf) && std::filesystem::file_size(pdf) > 0;
+        bool ok = status != -2 && fileExists(pdf) && sys::fileInfo(pdf)->size > 0;
         if (!ok && error.empty()) error = "LaTeX produced no output";
         done(ok ? pdf : "", error);
         std::error_code ignored;
-        std::filesystem::remove_all(where, ignored);
+        std::filesystem::remove_all(sys::native(where), ignored);
     }, 15000);
 }

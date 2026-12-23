@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include "document.h"
+#include "system.h"
 
 struct FindOptions {
     bool matchCase = false, wholeWord = false, regex = false;
@@ -25,7 +26,7 @@ public:
 private:
     std::string query_, folded_;
     FindOptions opt_;
-    void* re_ = nullptr;
+    std::unique_ptr<sys::Regex> re_;
 };
 
 struct EditorOptions {

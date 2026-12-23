@@ -1,11 +1,9 @@
 #include "lisplint.h"
-#include <limits.h>
-#include <stdlib.h>
-#include <unistd.h>
 #include <algorithm>
 #include <cstring>
 #include "config.h"
 #include "process.h"
+#include "system.h"
 #include "text.h"
 
 namespace {
@@ -127,19 +125,16 @@ std::vector<Diagnostic> parseLispReport(const std::string& report, const std::st
 
 void lintLisp(const std::string& sbcl, const std::string& script, const std::string& text, std::function<void(std::vector<Diagnostic>, std::string)> done) {
     std::string prog = findProgram(sbcl);
-    if (prog.empty()) return done({}, "SBCL is not installed. Run: brew install sbcl");
-    const char* t = getenv("TMPDIR");
-    std::string dir = std::string(t ? t : "/tmp") + "/nib-lint-XXXXXX";
-    if (!mkdtemp(dir.data())) return done({}, "could not create a temporary folder");
-    char real[PATH_MAX];
-    std::string where = realpath(dir.c_str(), real) ? real : dir;
+    if (prog.empty()) return done({}, "SBCL is not installed. " + sys::installHint("sbcl"));
+    if (sys::confined({prog}, {}).empty()) return done({}, "Lisp files are not checked: this system cannot keep their macros from changing files");
+    std::string where = sys::tempFolder("nib-lint");
+    if (where.empty()) return done({}, "could not create a temporary folder");
     writeTextFile(where + "/buffer.lisp", text);
     // Compiling runs the file's macros. Deny network access and writes outside the scratch folder.
-    std::string profile = "(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath \"" + where + "\"))(allow file-write* (literal \"/dev/null\"))";
-    runAsync({"/usr/bin/sandbox-exec", "-p", profile, prog, "--noinform", "--no-sysinit", "--no-userinit", "--disable-debugger", "--script", script, where + "/buffer.lisp", where + "/buffer.fasl"},
+    runAsync(sys::confined({prog, "--noinform", "--no-sysinit", "--no-userinit", "--disable-debugger", "--script", script, where + "/buffer.lisp", where + "/buffer.fasl"}, {where}),
              where, "", [=](int status, std::string out) {
-        for (auto* f : {"/buffer.lisp", "/buffer.fasl", "/buffer.fasl-tmp"}) unlink((where + f).c_str());
-        rmdir(where.c_str());
+        for (auto* f : {"/buffer.lisp", "/buffer.fasl", "/buffer.fasl-tmp"}) sys::removeFile(where + f);
+        sys::removeEmptyFolder(where);
         if (status == -2) return done({}, "SBCL took too long on this file");
         done(parseLispReport(out, text), "");
     }, 10000);

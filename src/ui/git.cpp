@@ -1,7 +1,7 @@
 // Git: change marks, who changed a line, and read-only pages for changes and commits.
-#include <sys/stat.h>
 #include <ctime>
 #include "app.h"
+#include "system.h"
 #include "text.h"
 
 static const std::vector<std::string> kPatch = {"--no-ext-diff", "--no-textconv", "--submodule=short", "-M", "-U3", "--src-prefix=a/", "--dst-prefix=b/"};
@@ -16,8 +16,7 @@ static std::vector<std::string> contentLines(std::string s) {
 static std::string gitDirState(const std::string& dir) {
     std::string r;
     for (auto* f : {"/HEAD", "/logs/HEAD", "/index", "/FETCH_HEAD"}) {
-        struct stat st {};
-        if (!stat((dir + f).c_str(), &st)) r += std::to_string(st.st_mtimespec.tv_sec) + "." + std::to_string(st.st_mtimespec.tv_nsec) + "/" + std::to_string(st.st_size) + " ";
+        if (auto x = sys::fileInfo(dir + f)) r += std::to_string(x->modified) + "/" + std::to_string(x->size) + " ";
     }
     return r;
 }

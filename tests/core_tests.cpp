@@ -638,7 +638,7 @@ static void testGit(const std::string& tmp) {
     // Staging, unstaging and the two sides of a file that has both
     auto write = [&](std::vector<std::string> args, const std::string& in, bool literal = true) {
         std::string o; int code = -9; bool end = false;
-        runAsync(gitWriteArgs(args, literal), repo, in, [&](int st, std::string s) { code = st; o = s; end = true; });
+        runAsync(gitWriteArgs(args, literal), repo, in, [&](int st, std::string s) { code = st; o = s; end = true; }, 20000, true);
         CHECK(pump([&] { return end; }, 20000));
         return std::pair<int, std::string>(code, o);
     };

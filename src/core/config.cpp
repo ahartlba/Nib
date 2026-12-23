@@ -1,14 +1,13 @@
 #include "config.h"
-#include <dirent.h>
-#include <sys/stat.h>
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
+#include "system.h"
 #include "text.h"
 
 std::string readTextFile(const std::string& path, bool* ok) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(sys::native(path), std::ios::binary);
     if (ok) *ok = (bool)f;
     std::stringstream s;
     s << f.rdbuf();
@@ -17,11 +16,11 @@ std::string readTextFile(const std::string& path, bool* ok) {
 bool writeTextFile(const std::string& path, const std::string& text) {
     std::string tmp = path + ".tmp";
     {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        std::ofstream f(sys::native(tmp), std::ios::binary | std::ios::trunc);
         f << text;
         if (!f.flush()) return false;
     }
-    return !rename(tmp.c_str(), path.c_str());
+    return sys::replaceFile(tmp, path);
 }
 
 bool Color::parse(const std::string& s, Color& out) {
@@ -332,18 +331,13 @@ static const char* kKeysTemplate = R"J(// Your own shortcuts, in the same format
 )J";
 
 void Config::createDefaults() {
-    std::string part;
-    for (auto& p : split(dir_ + "/themes", '/')) { part += p + "/"; mkdir(part.c_str(), 0755); }
-    struct stat st;
-    if (stat(settingsPath().c_str(), &st)) writeTextFile(settingsPath(), kSettingsTemplate);
-    if (stat(keysPath().c_str(), &st)) writeTextFile(keysPath(), kKeysTemplate);
+    sys::makeFolders(dir_ + "/themes");
+    if (!sys::fileInfo(settingsPath())) writeTextFile(settingsPath(), kSettingsTemplate);
+    if (!sys::fileInfo(keysPath())) writeTextFile(keysPath(), kKeysTemplate);
 }
 static std::vector<std::string> themeFiles(const std::string& dir) {
     std::vector<std::string> r;
-    if (DIR* d = opendir((dir + "/themes").c_str())) {
-        while (auto* e = readdir(d)) if (endsWith(e->d_name, ".json")) r.push_back(dir + "/themes/" + e->d_name);
-        closedir(d);
-    }
+    for (auto& e : sys::entries(dir + "/themes")) if (endsWith(e.name, ".json")) r.push_back(dir + "/themes/" + e.name);
     std::sort(r.begin(), r.end());
     return r;
 }
@@ -354,8 +348,7 @@ std::string Config::signature() const {
     files.push_back(keysPath());
     if (!project_.empty()) files.push_back(project_ + "/.nib/settings.json");
     for (auto& f : files) {
-        struct stat st;
-        if (!stat(f.c_str(), &st)) s += f + ":" + std::to_string(st.st_mtimespec.tv_sec) + "." + std::to_string(st.st_mtimespec.tv_nsec) + ":" + std::to_string(st.st_size) + ";";
+        if (auto x = sys::fileInfo(f)) s += f + ":" + std::to_string(x->modified) + ":" + std::to_string(x->size) + ";";
     }
     return s;
 }

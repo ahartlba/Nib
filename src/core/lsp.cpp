@@ -1,9 +1,8 @@
 #include "lsp.h"
-#include <dirent.h>
-#include <unistd.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include "system.h"
 #include "text.h"
 
 std::string pathToUri(const std::string& p) {
@@ -83,7 +82,7 @@ bool LspClient::start(std::string& error) {
         {"diagnostic", Json::object({{"dynamicRegistration", false}})},
     });
     Json params = Json::object({
-        {"processId", (int)getpid()}, {"clientInfo", Json::object({{"name", "Nib"}})},
+        {"processId", sys::processId()}, {"clientInfo", Json::object({{"name", "Nib"}})},
         {"rootUri", pathToUri(root_)}, {"rootPath", root_},
         {"workspaceFolders", Json::array({Json::object({{"uri", pathToUri(root_)}, {"name", root_.substr(root_.rfind('/') + 1)}})})},
         {"capabilities", Json::object({{"textDocument", text}, {"general", Json::object({{"positionEncodings", Json::array({"utf-16"})}})}, {"workspace", Json::object({{"configuration", true}, {"workspaceFolders", true}, {"applyEdit", false}, {"workspaceEdit", Json::object({{"documentChanges", true}})}})}})},

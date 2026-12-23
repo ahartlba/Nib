@@ -4,10 +4,11 @@
 #include <ctime>
 #include <map>
 #include "project.h"
+#include "system.h"
 #include "text.h"
 
 std::vector<std::string> gitArgs(std::vector<std::string> args, const std::vector<std::string>& environment) {
-    std::vector<std::string> r = {"env", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_LITERAL_PATHSPECS=1"};
+    std::vector<std::string> r = {"GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_LITERAL_PATHSPECS=1"};
     r.insert(r.end(), environment.begin(), environment.end());
     for (auto* a : {"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "log.showSignature=false", "-c", "core.quotePath=false", "-c", "color.ui=false"}) r.push_back(a);
     r.insert(r.end(), args.begin(), args.end());
@@ -136,7 +137,7 @@ GitChanges parseChanges(const std::string& out) {
     return r;
 }
 std::vector<std::string> gitWriteArgs(std::vector<std::string> args, bool literalPaths) {
-    std::vector<std::string> r = {"/bin/sh", "-c", "exec \"$@\" 2>&1", "sh", "env", "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"};
+    std::vector<std::string> r = {"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"};
     if (literalPaths) r.push_back("GIT_LITERAL_PATHSPECS=1");
     r.push_back("git");
     r.insert(r.end(), args.begin(), args.end());
@@ -158,7 +159,7 @@ std::string timeAgo(long long then, long long now) {
 std::string timeText(long long t) {
     time_t s = (time_t)t;
     struct tm tm {};
-    if (!localtime_r(&s, &tm)) return "";
+    if (!sys::localTime(s, tm)) return "";
     char buf[64];
     strftime(buf, sizeof buf, "%e %b %Y, %H:%M", &tm);
     return trim(buf);

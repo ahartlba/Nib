@@ -1,5 +1,4 @@
 #pragma once
-#include <sys/types.h>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -73,5 +72,4 @@ public:
 private:
     struct Shared;
     std::shared_ptr<Shared> io_;
-    pid_t pid_ = -1;
 };

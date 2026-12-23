@@ -1,5 +1,4 @@
 #include "editor.h"
-#include <regex.h>
 #include <algorithm>
 #include <cstring>
 #include <map>
@@ -15,41 +14,35 @@ static std::string escapeRegex(const std::string& s) {
 Finder::Finder(const std::string& q, FindOptions o) : query_(q), folded_(o.matchCase ? q : lower(q)), opt_(o) {
     bool ascii = std::all_of(q.begin(), q.end(), [](unsigned char c) { return c < 0x80; });
     if (q.empty() || (!o.regex && (o.matchCase || ascii))) return;
-    auto* re = new regex_t;
-    int rc = regcomp(re, (o.regex ? q : escapeRegex(q)).c_str(), REG_EXTENDED | REG_ENHANCED | (o.matchCase ? 0 : REG_ICASE));
-    if (rc) {
-        char b[200];
-        regerror(rc, re, b, sizeof b);
-        error = b;
-        delete re;
-    } else re_ = re;
+    auto re = std::make_unique<sys::Regex>(o.regex ? q : escapeRegex(q), o.matchCase, error);
+    if (error.empty()) re_ = std::move(re);
 }
-Finder::~Finder() {
-    if (re_) { regfree((regex_t*)re_); delete (regex_t*)re_; }
-}
+Finder::~Finder() = default;
 bool Finder::next(const std::string& line, size_t from, size_t& st, size_t& en, std::vector<std::pair<int, int>>* groups) const {
     if (!valid()) return false;
     while (from <= line.size()) {
         if (re_) {
-            regmatch_t m[10];
-            m[0].rm_so = (regoff_t)from;
-            m[0].rm_eo = (regoff_t)line.size();
-            if (regexec((regex_t*)re_, line.c_str(), 10, m, REG_STARTEND | (from ? REG_NOTBOL : 0))) return false;
-            st = m[0].rm_so; en = m[0].rm_eo;
+            std::vector<std::pair<int, int>> m;
+            if (!re_->find(line, from, m)) return false;
+            st = m[0].first; en = m[0].second;
             if (en == st) {  // skip empty matches
                 if (st >= line.size()) return false;
                 from = nextGrapheme(line, st);
                 continue;
             }
-            if (groups) { groups->clear(); for (auto& g : m) groups->push_back({(int)g.rm_so, (int)g.rm_eo}); }
+            if (groups) *groups = std::move(m);
         } else {
             const char *b = line.data(), *hit = nullptr;
             size_t n = folded_.size();
-            if (opt_.matchCase) hit = (const char*)memmem(b + from, line.size() - from, folded_.data(), n);
+            if (opt_.matchCase) { size_t at = line.find(folded_, from); if (at != line.npos) hit = b + at; }
             else if (line.size() >= n) {
+                auto same = [&](const char* p) {
+                    for (size_t k = 0; k < n; k++) if ((p[k] >= 'A' && p[k] <= 'Z' ? p[k] + 32 : p[k]) != folded_[k]) return false;
+                    return true;
+                };
                 char lo = folded_[0], up = lo >= 'a' && lo <= 'z' ? lo - 32 : lo;
                 for (size_t i = from; i + n <= line.size(); i++)
-                    if ((b[i] == lo || b[i] == up) && !strncasecmp(b + i, folded_.data(), n)) { hit = b + i; break; }
+                    if ((b[i] == lo || b[i] == up) && same(b + i)) { hit = b + i; break; }
             }
             if (!hit) return false;
             st = hit - b; en = st + n;

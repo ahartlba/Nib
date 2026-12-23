@@ -1,14 +1,11 @@
 // Language servers, linting, completion and git markers.
-#include <sys/stat.h>
 #include <algorithm>
 #include <cstring>
 #include "app.h"
 #include "lisplint.h"
+#include "system.h"
 #include "texlint.h"
 #include "text.h"
-
-static const std::map<std::string, std::string> kInstall = {
-    {"clangd", "brew install llvm"}, {"pyright-langserver", "brew install pyright"}, {"ruff", "brew install ruff"}, {"sbcl", "brew install sbcl"}, {"digestif", "sudo tlmgr install digestif"}};
 
 std::vector<std::shared_ptr<LspClient>> App::clientsFor(Document& d) {
     std::vector<std::shared_ptr<LspClient>> out;
@@ -22,7 +19,7 @@ std::vector<std::shared_ptr<LspClient>> App::clientsFor(Document& d) {
         infos_[&d].python = env.version;
         infos_[&d].pythonKey = root + env.signature();
         if (!env.version.empty() && env.interpreter.empty() && hinted_.insert("python" + env.version).second)
-            toast("This project uses Python " + env.version + ", which is not installed, so Pyright checks against its default version. Run: brew install python@" + env.version, true);
+            toast("This project uses Python " + env.version + ", which is not installed, so Pyright checks against its default version. " + sys::installHint("python@" + env.version), true);
     }
     for (auto cmd : config_.settings.forLang(d.lang->id).servers) {
         std::string key = root + (py ? "\n" + env.signature() : "");
@@ -52,8 +49,8 @@ std::vector<std::shared_ptr<LspClient>> App::clientsFor(Document& d) {
             crashes_[key] = 3;
             c = nullptr;
             if (hinted_.insert(cmd[0]).second) {
-                auto it = kInstall.find(cmd[0]);
-                toast(err + (it == kInstall.end() ? "" : ". Run: " + it->second), true);
+                std::string how = sys::installHint(cmd[0]);
+                toast(err + (how.empty() ? "" : ". " + how), true);
             }
             continue;
         }
@@ -202,7 +199,7 @@ TexSetup App::texSetupFor(Document& d) {
     auto read = [&](const std::string& p) { auto o = findDoc(p); return o ? o->text() : readTextFile(p); };
     if (!texPreamble(text).empty()) return texSetup(text, dir);
     if (!hint.empty()) {
-        std::string p = absolutePath(hint[0] == '/' ? hint : dir + "/" + hint);
+        std::string p = absolutePath(sys::isAbsolute(hint) ? hint : dir + "/" + hint);
         if (!fileExists(p)) p += ".tex";
         if (std::string t = read(p); !texPreamble(t).empty()) return texSetup(t, dirName(p));
     }
@@ -232,14 +229,14 @@ bool App::requestPreview(Pos p) {
     std::string key = std::to_string(zoom) + setup.engine + "\n" + setup.folder + "\n";
     if (shot.kind == TexShot::Image) {
         std::string file;
-        struct stat st{};
-        for (auto& f : texImageCandidates(setup, dirName(e->doc->path), shot.source)) if (!stat(f.c_str(), &st) && S_ISREG(st.st_mode)) { file = f; break; }
-        key += file + std::to_string(st.st_mtimespec.tv_sec) + shot.source;
+        std::optional<sys::FileInfo> info;
+        for (auto& f : texImageCandidates(setup, dirName(e->doc->path), shot.source)) if (info = sys::fileInfo(f); info && info->regular) { file = f; break; }
+        key += file + (file.empty() ? "" : std::to_string(info->modified)) + shot.source;
         if (!previews_.count(key)) {
             Preview v;
             v.busy = false; v.paper = true;
             if (file.empty()) v.error = "Cannot find the image " + shot.source;
-            else if (st.st_size > 100 << 20 || !(v.image = platform_.loadImage(file, 1, false, v.w, v.h))) v.error = "Cannot show " + file.substr(file.rfind('/') + 1);
+            else if (info->size > 100 << 20 || !(v.image = platform_.loadImage(file, 1, false, v.w, v.h))) v.error = "Cannot show " + file.substr(file.rfind('/') + 1);
             previews_[key] = v;
         }
     } else {
@@ -336,8 +333,8 @@ std::vector<App::TexHit> App::texHits(TexArg kind) {
     for (auto& f : files_) if (wanted(f)) files.push_back(root_ + "/" + f);
     if (root_.empty() || !startsWith(dir + "/", root_ + "/")) for (auto& f : listDir(dir)) if (!f.dir && wanted(f.name)) files.push_back(dir + "/" + f.name);
     for (auto& f : files) {
-        struct stat st;
-        if (done.size() > 400 || !done.insert(f).second || stat(f.c_str(), &st) || st.st_size > 8 << 20) continue;
+        if (done.size() > 400 || !done.insert(f).second) continue;
+        if (auto info = sys::fileInfo(f); !info || info->size > 8 << 20) continue;
         add(f, readTextFile(f));
     }
     return out;

@@ -1,10 +1,9 @@
 #include "python.h"
-#include <dirent.h>
-#include <stdlib.h>
 #include <algorithm>
 #include "config.h"
 #include "process.h"
 #include "project.h"
+#include "system.h"
 #include "text.h"
 
 std::string PythonEnv::signature() const {
@@ -23,10 +22,7 @@ std::string pythonVersionIn(const std::string& t) {
 }
 static std::vector<std::string> names(const std::string& dir) {
     std::vector<std::string> r;
-    if (DIR* d = opendir(dir.c_str())) {
-        while (auto* e = readdir(d)) r.push_back(e->d_name);
-        closedir(d);
-    }
+    for (auto& e : sys::entries(dir)) r.push_back(e.name);
     std::sort(r.begin(), r.end());
     return r;
 }
@@ -47,18 +43,15 @@ static std::string value(const std::string& text, const std::string& key) {
     return "";
 }
 static std::string interpreterFor(const std::string& v, const std::string& project) {
-    std::string home = getenv("HOME") ? getenv("HOME") : "", exe = "python" + v;
-    std::vector<std::string> dirs = {"/opt/homebrew/opt/python@" + v + "/bin", "/usr/local/opt/python@" + v + "/bin", "/Library/Frameworks/Python.framework/Versions/" + v + "/bin"};
-    for (auto& [base, prefix] : std::vector<std::pair<std::string, std::string>>{{home + "/.local/share/uv/python", "cpython-" + v}, {home + "/.pyenv/versions", v}})
-        for (auto& n : names(base)) if (startsWith(n, prefix) && (n.size() == prefix.size() || !isdigit((unsigned char)n[prefix.size()]))) dirs.push_back(base + "/" + n + "/bin");
-    for (auto& d : dirs) if (!findProgram(d + "/" + exe).empty()) return d + "/" + exe;
+    std::string exe = "python" + v;
+    for (auto& d : sys::pythonFolders(v)) if (!findProgram(d + "/" + exe).empty()) return d + "/" + exe;
     std::string p = findProgram(exe);
     // Not one from the project itself, nor a shim that decides by the current folder.
     return p.empty() || startsWith(p, project + "/") || p.find("/shims/") != std::string::npos || p.find("/.venv/") != std::string::npos || p.find("/venv/") != std::string::npos ? "" : p;
 }
 PythonEnv pythonEnv(const std::string& root) {
     PythonEnv e;
-    std::string pin, pinFile, need, needFile, home = getenv("HOME") ? getenv("HOME") : "";
+    std::string pin, pinFile, need, needFile, home = sys::home();
     for (std::string d = root; d.size() > 1 && d != home; d = dirName(d)) {
         if (e.packages.empty()) for (auto* v : {"/.venv", "/venv"}) {
             if (!fileExists(d + v + "/pyvenv.cfg")) continue;

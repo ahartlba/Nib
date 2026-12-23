@@ -1,58 +1,44 @@
 #include "project.h"
-#include <dirent.h>
-#include <fnmatch.h>
-#include <limits.h>
-#include <stdlib.h>
-#include <sys/stat.h>
 #include <algorithm>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
 #include "config.h"
 #include "process.h"
+#include "system.h"
 #include "text.h"
 
-bool isDir(const std::string& p) { struct stat st; return !stat(p.c_str(), &st) && S_ISDIR(st.st_mode); }
-bool fileExists(const std::string& p) { struct stat st; return !stat(p.c_str(), &st); }
-bool dirExists(const std::string& p) { struct stat st; return !stat(p.c_str(), &st) && S_ISDIR(st.st_mode); }
+bool isDir(const std::string& p) { auto f = sys::fileInfo(p); return f && f->folder; }
+bool fileExists(const std::string& p) { return sys::fileInfo(p).has_value(); }
+bool dirExists(const std::string& p) { return isDir(p); }
 std::string dirName(const std::string& p) { size_t s = p.rfind('/'); return s == std::string::npos ? "." : s ? p.substr(0, s) : "/"; }
 std::string absolutePath(const std::string& p) {
-    char r[PATH_MAX];
-    if (realpath(p.c_str(), r)) return r;
-    std::string d = dirName(p);
-    if (realpath(d.c_str(), r)) return std::string(r) + "/" + p.substr(p.rfind('/') + 1);
+    if (auto r = sys::realPath(p); !r.empty()) return r;
+    if (auto r = sys::realPath(dirName(p)); !r.empty()) return r + "/" + p.substr(p.rfind('/') + 1);
     return p;
 }
 bool excluded(const std::string& name, const std::vector<std::string>& patterns) {
-    for (auto& p : patterns) if (!fnmatch(p.c_str(), name.c_str(), 0)) return true;
+    for (auto& p : patterns) if (sys::matches(p, name)) return true;
     return false;
 }
 std::vector<FileEntry> listDir(const std::string& path) {
     std::vector<FileEntry> v;
-    if (DIR* d = opendir(path.c_str())) {
-        while (auto* e = readdir(d)) {
-            std::string n = e->d_name;
-            if (n == "." || n == ".." || n == ".git" || n == ".DS_Store") continue;
-            v.push_back({n, e->d_type == DT_DIR || (e->d_type == DT_LNK && isDir(path + "/" + n))});
-        }
-        closedir(d);
+    for (auto& e : sys::entries(path)) {
+        if (e.name == ".git" || e.name == ".DS_Store") continue;
+        v.push_back({e.name, e.kind == sys::Entry::Folder || (e.kind == sys::Entry::Link && isDir(path + "/" + e.name))});
     }
     std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.dir != b.dir ? a.dir : lower(a.name) < lower(b.name); });
     return v;
 }
 static void walk(const std::string& root, const std::string& rel, const std::vector<std::string>& ex, std::vector<std::string>& out, int depth) {
     if (depth > 24 || out.size() > 200000) return;
-    DIR* d = opendir((root + "/" + rel).c_str());
-    if (!d) return;
     std::vector<std::string> dirs;
-    while (auto* e = readdir(d)) {
-        std::string n = e->d_name;
-        if (n == "." || n == ".." || excluded(n, ex)) continue;
-        std::string r = rel.empty() ? n : rel + "/" + n;
-        if (e->d_type == DT_DIR) dirs.push_back(r);  // links to folders are skipped, which also avoids cycles
-        else if (e->d_type == DT_REG) out.push_back(r);
+    for (auto& e : sys::entries(root + "/" + rel)) {
+        if (excluded(e.name, ex)) continue;
+        std::string r = rel.empty() ? e.name : rel + "/" + e.name;
+        if (e.kind == sys::Entry::Folder) dirs.push_back(r);  // links to folders are skipped, which also avoids cycles
+        else if (e.kind == sys::Entry::File) out.push_back(r);
     }
-    closedir(d);
     for (auto& r : dirs) walk(root, r, ex, out, depth + 1);
 }
 void indexFiles(const std::string& root, std::vector<std::string> ex, std::function<void(std::vector<std::string>)> done) {
@@ -93,9 +79,8 @@ std::shared_ptr<SearchJob> searchFiles(const std::string& root, std::vector<std:
                 hits.clear();
             };
             for (size_t i; (i = next++) < files.size() && !job->cancel && total < limit;) {
-                struct stat st;
                 std::string p = root + "/" + files[i];
-                if (stat(p.c_str(), &st) || !S_ISREG(st.st_mode) || st.st_size > 4 << 20) continue;
+                if (auto info = sys::fileInfo(p); !info || !info->regular || info->size > 4 << 20) continue;
                 std::string t = readTextFile(p);
                 if (t.find('\0') != std::string::npos) continue;
                 int ln = 0;

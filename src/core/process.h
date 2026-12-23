@@ -12,6 +12,8 @@ extern std::function<void(std::function<void()>)> postMain;
 std::string findProgram(const std::string& name);
 std::vector<std::string> toolEnvironment();
 
+// Leading NAME=value arguments are added to the environment of the program that follows them.
+
 // Child process with piped stdio. Output callbacks run on a reader thread.
 class Process {
 public:
@@ -27,4 +29,5 @@ private:
     std::shared_ptr<State> s_;
 };
 // Runs a program to completion on a worker thread, then calls done on the main thread.
-void runAsync(std::vector<std::string> argv, std::string cwd, std::string input, std::function<void(int status, std::string out)> done, int timeoutMs = 20000);
+// Status -1: did not start, out says why. -2: took too long. withErrors mixes its error messages into out.
+void runAsync(std::vector<std::string> argv, std::string cwd, std::string input, std::function<void(int status, std::string out)> done, int timeoutMs = 20000, bool withErrors = false);
