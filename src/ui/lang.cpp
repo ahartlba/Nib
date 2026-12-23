@@ -715,7 +715,12 @@ void App::askSuggestions(int attempt, int waited) {
         sug_.incomplete = r["isIncomplete"].boolean();
         // More was typed since the question, and the answer to the shorter text was nothing.
         if (v.empty() && editor()->main().head != asked) return askSuggestions(attempt);
-        bool guess = d->lang->family == Lang::CLike && std::all_of(v.begin(), v.end(), [](const SItem& i) { return i.kind == 1; });
+        // Names it already knows can be among them, but after a dot or an arrow only members make sense.
+        auto& text = d->line(line);
+        int at = sug_.start.col;
+        bool member = at && at <= (int)text.size() && (text[at - 1] == '.' || (at > 1 && text[at - 1] == '>' && text[at - 2] == '-'));
+        auto isMember = [](const SItem& i) { return i.kind == 2 || i.kind == 4 || i.kind == 5 || i.kind == 10 || i.kind == 24; };
+        bool guess = d->lang->family == Lang::CLike && (v.empty() || std::any_of(v.begin(), v.end(), [](const SItem& i) { return i.kind == 1; }) || (r["isIncomplete"].boolean() && member && std::none_of(v.begin(), v.end(), isMember)));
         if (guess && attempt < 60) return again();
         std::set<std::string> have;
         for (auto& i : v) have.insert(i.insert);

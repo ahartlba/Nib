@@ -14,5 +14,6 @@
 - Jupyter notebooks: cells, outputs, Markdown and plots, run by the Python of the project
 - Terminals can be resized and moved to the sides of the window with the mouse, and long lines wrap again
 - A search typed right after opening a folder no longer comes back empty
+- Completion after a dot in C and C++ no longer stops at guesses while clangd still reads the headers
 - Windows version with Direct3D, VS Code's Windows shortcuts and PowerShell in the terminal (`docs/windows.md`)
 - System-specific code gathered in one place (`docs/porting.md`)

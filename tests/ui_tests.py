@@ -111,9 +111,12 @@ S = {
         ["key", "cmd+s"], ["until", "AA", 3000], ["key", "shift+cmd+k"], ["until", "\"problems\": []", 9000]]),
     "header": ("src/shape.h", [], [["until", "annot initialize", 9000], ["expect", "problems", ["6 clang: Cannot initialize a member subobject of type 'int' with an lvalue of type 'const char[2]'"]]]),
     "session": (M, [], [["key", "cmd+j"], ["wait", 200], ["key", "cmd+b"], ["wait", 200], ["key", "cmd+b"], ["key", "cmd+j"], ["expect", "focus", "editor"]]),
+    # The first answers are guesses, as from clangd while it reads the headers
+    "slowserver": (M, [], [
+        ["key", "ctrl+g"], ["text", "9"], ["key", "enter"], ["key", "cmd+enter"], ["text", "m."], ["until", "\"sides", 5000], ["key", "tab"], ["until", "m.sides", 500]]),
     "navigate": (M, [], [
         ["until", "\"branch\": \"main\"", 5000], ["key", "ctrl+g"], ["text", "10:15"], ["key", "enter"], ["key", "f12"], ["until", "\"line\": 4", 9000], ["key", "ctrl+-"], ["expect", "line", 10],
-        ["key", "cmd+k"], ["key", "cmd+i"], ["until", "int twice", 9000], ["wait", 200], ["shot", "hover"], ["key", "escape"], ["key", "shift+f12"], ["until", "return value", 4000] , ["key", "escape"],
+        ["key", "cmd+k"], ["key", "cmd+i"], ["until", "int twice", 9000], ["wait", 200], ["shot", "hover"], ["key", "escape"], ["key", "shift+f12"], ["until", "\"prompt\": \"3 references", 4000] , ["key", "escape"],
         ["key", "f2"], ["text", "dbl"], ["key", "enter"], ["until", "dbl(21)", 9000], ["until", "3 changes in 1 file", 1000], ["key", "cmd+z"], ["until", "twice(21)", 1000]]),
     "notebookview": ("nb/report.ipynb", [], [
         ["expect", "mode", "cells"], ["expect", "cell", 1], ["wait", 900], ["shot", "notebook-1"], ["expect", "dirty", False], ["scroll", 0, 700], ["wait", 500], ["shot", "notebook-2"], ["scroll", 0, 700], ["wait", 400], ["shot", "notebook-3"],
@@ -140,8 +143,8 @@ S = {
         ["key", "cmd+s"], ["until", "\"dirty\": false", 2000], ["key", "ctrl+shift+g"], ["wait", 900], ["shot", "notebook-scm"], ["key", "ctrl+shift+g"], ["key", "cmd+1"], ["key", "cmd+z"], ["until", "import json\\nundefined_name\\nx\"", 500]]),
     "notebookmouse": ("nb/small.ipynb", [], [
         # Run by the button, edit with a click, add with a button, then drag over the text
-        ["wait", 300], ["click", 200, 383], ["expect", "cell", 5], ["expect", "mode", "text"], ["text", "added"], ["wait", 100], ["click", 200, 100], ["expect", "cell", 1], ["expect", "mode", "cells"], ["wait", 100], ["click", 154, 169], ["until", "=> hi", 20000], ["expect", "cell", 2],
-        ["wait", 100], ["drag", 187, 190, 225, 190], ["expect", "mode", "text"], ["wait", 100], ["text", "p"], ["key", "escape"], ["until", "x = 20\\np('hi')", 500], ["click", 200, 100, "", 2], ["expect", "mode", "text"], ["expect", "cell", 1], ["wait", 100], ["shot", "notebook-mouse"]]),
+        ["wait", 300], ["click", 200, 383], ["expect", "cell", 5], ["expect", "mode", "text"], ["text", "added"], ["wait", 100], ["click", 200, 100], ["expect", "cell", 1], ["expect", "mode", "cells"], ["wait", 100], ["click", 118, 169], ["until", "=> hi", 20000], ["expect", "cell", 2],
+        ["wait", 100], ["drag", 151, 190, 189, 190], ["expect", "mode", "text"], ["wait", 100], ["text", "p"], ["key", "escape"], ["until", "x = 20\\np('hi')", 500], ["click", 200, 100, "", 2], ["expect", "mode", "text"], ["expect", "cell", 1], ["wait", 100], ["shot", "notebook-mouse"]]),
     "python": (P, [], [
         ["until", "not assignable", 25000], ["until", "imported but unused", 9000], ["key", "cmd+shift+m"], ["wait", 500], ["shot", "python"], ["key", "enter"], ["expect", "line", 1], ["key", "escape"], ["key", "escape"],
         ["key", "cmd+down"], ["text", "os.path.ex"], ["until", "\"exists\"", 15000], ["key", "enter"], ["until", "os.path.exists", 1000]]),
@@ -437,6 +440,10 @@ def run(nib, name, shots):
             os.makedirs(d + "/cfg")
             with open(d + "/cfg/settings.json", "w") as h:
                 h.write('{"languages": {"python": {"servers": [["no-such-server"]]}}}')
+        if name == "slowserver":
+            os.makedirs(d + "/cfg")
+            with open(d + "/cfg/settings.json", "w") as h:
+                json.dump({"languages": {"cpp": {"servers": [[sys.executable.replace("\\", "/"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "slow_server.py").replace("\\", "/")]]}}}, h)
         if name == "gitscm":
             subprocess.run(["git", "init", "-q", "--bare", d + "/remote.git"], check=True)
             subprocess.run(git + ["remote", "add", "origin", d + "/remote.git"], check=True)
