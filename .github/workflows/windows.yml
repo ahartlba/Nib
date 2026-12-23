@@ -15,12 +15,15 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - name: Configure
-        run: python tests/ci.py Configure cmake -S . -B build -A x64
+      - uses: actions/checkout@v5
       - name: Build
-        run: python tests/ci.py Build cmake --build build --config Release --parallel -- /nologo /v:minimal
-      - uses: actions/upload-artifact@v4
+        id: build
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" >nul
+          python tests/ci.py Configure cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release || exit /b 1
+          python tests/ci.py Build cmake --build build -- -k 0 || exit /b 1
+      - uses: actions/upload-artifact@v5
         with:
           name: Nib for Windows
           path: build/Nib
@@ -29,16 +32,16 @@ jobs:
           npm install --global --silent pyright
           pip install --quiet ruff pillow
       - name: Engine tests
-        if: ${{ !cancelled() }}
-        run: python tests/ci.py Engine ctest --test-dir build -C Release -E "^ui$" -j 4 --output-on-failure --timeout 180
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python tests/ci.py Engine ctest --test-dir build -E "^ui$" -j 4 --output-on-failure --timeout 180
       - name: Interface tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python tests/ci.py Interface python tests/ui_tests.py build/Nib/Nib.exe --shots shots
       - name: Screenshots
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python tests/ci.py --pictures shots/palette.png shots/light.png shots/grid-tabs.png shots/terminal.png shots/jetbrains.png shots/picture-svg.png shots/git-hover.png shots/whitespace-tree.png shots/welcome.png shots/scm.png
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         with:
           name: Screenshots
           path: shots

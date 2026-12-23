@@ -10,4 +10,5 @@
 - Editor grid with drag and drop
 - Git: authors of lines, history, changes, and a source control panel to stage, commit, push and pull
 - Pictures in tabs, and SVG as picture and text side by side
-- System-specific code gathered in one place, as preparation for a Windows version (`docs/porting.md`)
+- Windows version with Direct3D, VS Code's Windows shortcuts and PowerShell in the terminal (`docs/windows.md`)
+- System-specific code gathered in one place (`docs/porting.md`)

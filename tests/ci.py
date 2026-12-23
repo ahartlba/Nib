@@ -39,5 +39,5 @@ for line in p.stdout:
 code = p.wait()
 if code:
     found = list(dict.fromkeys(l.strip() for l in lines if re.search(r"\berror\b|FAIL|TIMEOUT|step \d+:|UNHANDLED", l)))
-    note("error", title, f"exit code {code}\n" + "\n".join(found)[:24000] + "\n----\n" + "".join(lines)[-24000:])
+    note("error", title, f"exit code {code}\n" + ("\n".join(found)[:48000] if title == "Build" else "\n".join(found)[:20000] + "\n----\n" + "".join(lines)[-28000:]))
 sys.exit(code)

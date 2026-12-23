@@ -1,11 +1,13 @@
 # Nib
 
-A small, fast code editor for macOS, written in C++20 with a thin Cocoa and Metal layer. The code fills the window. The file tree, search, problems, terminal and command palette float in only when you call them, on VS Code's shortcuts.
+A small, fast code editor for macOS and Windows, written in C++20 with a thin system layer: Cocoa and Metal, or Win32 and Direct3D. The code fills the window. The file tree, search, problems, terminal and command palette float in only when you call them, on VS Code's shortcuts.
 
 ![Dark theme](docs/dark.png)
 ![Light theme](docs/light.png)
 
 ## Build and run
+
+This page describes the macOS version. [Nib on Windows](docs/windows.md) says how to get the Windows version and what is different there.
 
 You need Xcode's command line tools and CMake.
 
@@ -161,4 +163,4 @@ cd build && ctest -j6
 
 ## Licence
 
-Nib is under the [MIT License](LICENSE). The bundled fonts are under the SIL Open Font License; the texts are in `resources/fonts/licenses`. SF Mono is not bundled: it is read from macOS.
+Nib is under the [MIT License](LICENSE). The bundled fonts are under the SIL Open Font License; the texts are in `resources/fonts/licenses`. SF Mono is not bundled: it is read from macOS. The Windows version draws SVGs with [LunaSVG](https://github.com/sammycage/lunasvg) and PlutoVG (MIT), which contain parts of the FreeType project; their texts are in its `resources/licenses`.
