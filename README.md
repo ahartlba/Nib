@@ -66,6 +66,8 @@ The defaults are VS Code's. The ones used most:
 
 Your own go in `~/.config/nib/keybindings.json`, in VS Code's format, with `when` clauses. A `-` before a command removes a default. On keyboards where a key needs `Shift` or `Option`, both ways work: `⌘/` is `⌘⇧7` on a German layout.
 
+Tabs belong to their folder. Opening another folder puts them away, and they come back with their panes when you return. Nib asks about unsaved changes first.
+
 Right-click in the file tree for new files and folders, rename, duplicate, move to Trash, copy path and Reveal in Finder.
 
 ## Settings

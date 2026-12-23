@@ -186,7 +186,10 @@ private:
     void drawDrag(Canvas& c);
     void reindex();
     void saveSession();
-    void restoreSession();
+    void restoreSession(const Json& session);
+    Json layout() const;
+    void applyLayout(const Json& layout);
+    Editor* reopen(const Json& tab);
     void jumpTo(Pos p);
     void pushPlace();
     void navigate(int dir);
@@ -363,6 +366,7 @@ private:
     std::map<Document*, DocInfo> infos_;
     std::vector<std::pair<std::string, Pos>> closed_;
     std::vector<std::string> files_, recent_, folders_;
+    std::map<std::string, Json> layouts_;  // of the folders opened before
     bool indexing_ = false;
 
     struct Place { std::string path; std::weak_ptr<Document> doc; Pos pos; };
@@ -390,7 +394,7 @@ private:
         bool loading = false, enter = false;  // Enter pressed before the list arrived
     } pal_;
     struct { bool open = false, replace = false, regexError = false; FindOptions opt; std::shared_ptr<Editor> query, with; std::vector<Range> hits; int rev = -1; Document* doc = nullptr; std::string key; } find_;
-    struct { bool open = false, running = false; FindOptions opt; std::shared_ptr<Editor> query; std::vector<SearchHit> hits; std::shared_ptr<SearchJob> job; int sel = 0; float scroll = 0; int gen = 0; std::string title; } search_;
+    struct { bool open = false, running = false, stale = false; FindOptions opt; std::shared_ptr<Editor> query; std::vector<SearchHit> hits; std::shared_ptr<SearchJob> job; int sel = 0; float scroll = 0; int gen = 0; std::string title; } search_;
     struct SItem { std::string label, insert, detail, filter, sort; int kind = 0, score = 0; std::optional<Range> range; std::vector<Json> extra; std::vector<int> hits; bool word = false; };
     struct { bool open = false, manual = false; std::vector<SItem> all; std::vector<int> shown; int sel = 0, seq = 0, ask = 0; float scroll = 0; Pos start; bool incomplete = false; std::string trigger; } sug_;
     struct { bool open = false; std::string text; std::vector<Diagnostic> diags; Pos at; int seq = 0; Box box; TexShot shot; std::string preview; float x = -1; struct { bool on = false, local = false; Commit commit; int orig = 0; std::vector<std::string> old; } git; } hover_;

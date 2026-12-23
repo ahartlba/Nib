@@ -44,8 +44,18 @@ void App::start(const std::vector<std::string>& paths, bool restore) {
     reloadConfig(true);
     Json s = Json::parse(readTextFile(platform_.stateDir() + "/session.json"));
     for (auto& f : s["folders"].a) if (isDir(f.str())) folders_.push_back(f.str());
-    if (paths.empty() && restore) restoreSession();
+    auto remember = [&] {
+        for (auto& f : folders_) if (s["layouts"][f].isObject()) layouts_[f] = s["layouts"][f];
+        if (auto root = s["root"].str(); !root.empty()) {  // the folder that was open last
+            Json j = Json::object({});
+            for (auto* k : {"panes", "active", "grid"}) j.set(k, s[k]);
+            layouts_[root] = j;
+        }
+    };
+    if (restore) remember();
+    if (paths.empty() && restore) restoreSession(s);
     for (auto& p : paths) openPath(p);
+    if (!restore) remember();  // a new window starts empty, but must not forget the others
     updateTitle();
 }
 void App::reloadConfig(bool first) {
@@ -75,10 +85,9 @@ void App::applyOptions(Editor& e) {
     e.opt.tabOut = s.tabOut;
     e.opt.autoIndent = s.autoIndent;
 }
-void App::saveSession() {
-    saveZoom();
-    Json j = Json::object({{"root", root_}, {"active", activePane_}});
-    Json panes = Json::array(), folders = Json::array();
+// The open files and how they are arranged.
+Json App::layout() const {
+    Json panes = Json::array();
     for (auto& p : panes_) {
         Json tabs = Json::array();
         int act = 0;
@@ -90,36 +99,49 @@ void App::saveSession() {
         }
         panes.a.push_back(Json::object({{"tabs", tabs}, {"active", act}}));
     }
-    for (auto& f : folders_) folders.a.push_back(f);
-    j.set("panes", panes);
-    j.set("grid", grid_.save());
-    j.set("folders", folders);
-    j.set("tree", tree_.open);
-    j.set("scm", scm_.on);
-    writeTextFile(platform_.stateDir() + "/session.json", j.dump(1));
+    return Json::object({{"panes", panes}, {"active", activePane_}, {"grid", grid_.save()}});
 }
-void App::restoreSession() {
-    Json j = Json::parse(readTextFile(platform_.stateDir() + "/session.json"));
-    if (isDir(j["root"].str())) openFolder(j["root"].str());
+Editor* App::reopen(const Json& tab) {
+    Pos p{tab["line"].integer(), tab["col"].integer()};
+    if (!fileExists(tab["path"].str())) return nullptr;
+    auto* e = openFile(tab["path"].str(), Range{p, p});
+    if (e && !e->doc->binary) e->pic.on = tab["picture"].boolean() && isSvg(e->doc->path);
+    return e;
+}
+void App::applyLayout(const Json& j) {
     int n = (int)std::clamp<size_t>(j["panes"].a.size(), 1, 16);
     panes_.assign(n, {});
     if (!grid_.load(j["grid"], n)) grid_.row(n);
     for (int i = 0; i < n && i < (int)j["panes"].a.size(); i++) {
         auto& jp = j["panes"].a[i];
         activePane_ = i;
-        for (auto& t : jp["tabs"].a) {
-            Pos p{t["line"].integer(), t["col"].integer()};
-            if (fileExists(t["path"].str())) { if (auto* e = openFile(t["path"].str(), Range{p, p}); e && !e->doc->binary) e->pic.on = t["picture"].boolean() && isSvg(e->doc->path); }
-        }
+        for (auto& t : jp["tabs"].a) reopen(t);
         if (!pane().tabs.empty()) pane().active = std::clamp(jp["active"].integer(), 0, (int)pane().tabs.size() - 1);
     }
     // Files that are gone leave no empty panes behind.
     int active = j["active"].integer();
     for (int i = n; i-- > 0;) if (panes_[i].tabs.empty() && panes_.size() > 1) { removePane(i); active -= active >= i && active; }
     activePane_ = std::clamp(active, 0, (int)panes_.size() - 1);
+    back_.clear();
+    forward_.clear();
+}
+void App::saveSession() {
+    saveZoom();
+    Json j = layout();
+    if (!root_.empty()) layouts_[root_] = j;
+    Json folders = Json::array(), layouts = Json::object({});
+    for (auto& f : folders_) { folders.a.push_back(f); if (auto it = layouts_.find(f); it != layouts_.end() && f != root_) layouts.set(f, it->second); }
+    j.set("root", root_);
+    j.set("folders", folders);
+    j.set("layouts", layouts);
+    j.set("tree", tree_.open);
+    j.set("scm", scm_.on);
+    writeTextFile(platform_.stateDir() + "/session.json", j.dump(1));
+}
+void App::restoreSession(const Json& j) {
+    if (isDir(j["root"].str())) openFolder(j["root"].str()); else applyLayout(j);
     tree_.open = j["tree"].boolean() && !root_.empty();
     scm_.on = j["scm"].boolean();
-    back_.clear();
     focus_ = Focus::Editor;
 }
 void App::updateTitle() {
@@ -195,25 +217,60 @@ Editor* App::openFile(const std::string& raw, std::optional<Range> at, bool acti
     touch();
     return e;
 }
+// Tabs belong to their folder: the ones of the last folder are put away, the ones this folder had come back.
 void App::openFolder(const std::string& raw) {
     std::string path = absolutePath(raw);
+    if (path == root_) { scm_.on = false; tree_.open = true; refreshTree(); return; }
+    if (!root_.empty()) {
+        for (auto& d : docs()) if (!confirmClose(*d)) return;
+        layouts_[root_] = layout();
+    }
+    // Files opened without a folder stay, as nothing would bring them back.
+    auto open = docs();
+    bool keep = root_.empty() && std::any_of(open.begin(), open.end(), [](auto& d) { return !d->path.empty() || d->dirty(); });
+    if (!keep) {
+        panes_.assign(1, {});
+        grid_.row(1);
+        activePane_ = 0;
+        for (auto& d : open) release(d);
+        dnd_ = {};
+        resize_ = divider_ = 0;
+        back_.clear();
+        forward_.clear();
+        recent_.clear();
+        find_.rev = -1;
+    }
+    closeSuggest();
+    hover_.open = false;
     scm_.on = false;
-    if (path == root_) { tree_.open = true; refreshTree(); return; }
     root_ = path;
     folders_.erase(std::remove(folders_.begin(), folders_.end(), path), folders_.end());
     folders_.insert(folders_.begin(), path);
     if (folders_.size() > 12) folders_.pop_back();
     tree_.expanded.clear();
     tree_.sel = 0; tree_.scroll = 0;
-    // Panels show up when called. A folder on its own is the exception: there would be nothing to look at.
-    tree_.open = tree_.automatic = !editor();
     files_.clear();
     reloadConfig();
     refreshTree();
     reindex();
     // Servers are started per project root, so move open files over.
     for (auto& d : docs()) { detach(*d); attach(d); }
+    if (auto it = layouts_.find(path); it != layouts_.end()) {
+        Json j = it->second;
+        if (!keep) applyLayout(j);
+        else {
+            auto front = pane().current();
+            for (auto& p : j["panes"].a) for (auto& t : p["tabs"].a) if (!findDoc(t["path"].str())) reopen(t);
+            for (int i = 0; i < (int)pane().tabs.size(); i++) if (pane().tabs[i].get() == front) pane().active = i;
+        }
+    }
+    // Panels show up when called. A folder on its own is the exception: there would be nothing to look at.
+    if (!tree_.open || tree_.automatic) tree_.open = tree_.automatic = !editor();
+    search_.hits.clear();
+    search_.stale = true;  // repeated once the files here are known
+    focus_ = Focus::Editor;
     updateTitle();
+    touch();
 }
 void App::openPath(const std::string& p) {
     if (isDir(p)) openFolder(p);
@@ -495,6 +552,7 @@ void App::reindex() {
         indexing_ = false;
         if (root != root_) return reindex();
         files_ = std::move(f);
+        if (search_.stale) startSearch();
         if (pal_.open && pal_.mode == PMode::Files) refreshPalette();
         touch();
     });
@@ -754,6 +812,7 @@ void App::updateFind(bool jump) {
 }
 void App::startSearch() {
     int gen = ++search_.gen;
+    search_.stale = false;
     if (search_.job) search_.job->cancel = true;
     std::string q = search_.query->doc->text();
     search_.sel = 0; search_.scroll = 0;

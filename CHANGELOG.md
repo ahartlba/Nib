@@ -8,6 +8,7 @@
 - LaTeX typing help, with previews of formulas, TikZ pictures and tables on hover
 - File tree with file operations, project search, terminal and command palette
 - Editor grid with drag and drop
+- Tabs belong to their folder and come back when it is opened again
 - Git: authors of lines, history, changes, and a source control panel to stage, commit, push and pull
 - Pictures in tabs, and SVG as picture and text side by side
 - Windows version with Direct3D, VS Code's Windows shortcuts and PowerShell in the terminal (`docs/windows.md`)

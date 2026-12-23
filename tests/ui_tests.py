@@ -219,6 +219,14 @@ S = {
         ["key", "ctrl+tab"], ["pinch", 9], ["expect", "fontSize", 72], ["wait", 50], ["pinch", -0.95], ["expect", "fontSize", 6], ["wait", 50], ["key", "cmd+0"], ["expect", "fontSize", 13], ["wheel", 1, "ctrl"], ["expect", "fontSize", 14]]),
     # Zooming with the pointer below a short text leaves the text where it is.
     "zoomshort": ("notes/a.txt", [], [["move", 500, 600], ["wheel", 1, "ctrl"], ["wait", 50], ["wheel", 1, "ctrl"], ["wait", 100], ["expect", "fontSize", 15], ["expect", "top", 1]]),
+    # Each folder has its own tabs. "../demo" is the project itself.
+    "folders": (M, [], [["key", "ctrl+g"], ["text", "5"], ["key", "enter"], ["key", "cmd+\\"], ["wait", 50], ["open", "notes/a.txt"], ["expect", "grid", "*main.cpp | main.cpp,*a.txt"],
+        ["open", "tools"], ["expect", "grid", ""], ["expect", "tabs", 0], ["open", P], ["expect", "grid", "*steps.py"],
+        ["open", "../demo"], ["expect", "grid", "*main.cpp | main.cpp,*a.txt"], ["key", "cmd+1"], ["expect", "file", "main.cpp"], ["expect", "line", 5], ["key", "cmd+2"],
+        ["text", "new "], ["answer", 1], ["open", "tools"], ["expect", "file", "a.txt"], ["expect", "dirty", True], ["answer", 2], ["open", "tools"], ["expect", "grid", "*steps.py"], ["wait", 300], ["open", "../demo"], ["expect", "file", "a.txt"], ["expect", "dirty", False],
+        ["key", "cmd+shift+f"], ["text", "seconds"], ["until", "\"hits\": 2", 3000], ["open", "src"], ["until", "\"hits\": 0", 3000], ["expect", "tabs", 0], ["wait", 600], ["expect", "hits", 0], ["open", "../demo"], ["until", "\"hits\": 2", 3000], ["leave"]]),
+    # Files opened without a folder stay when one is opened.
+    "loose": (M, [], [["expect", "grid", "*main.cpp"], ["text", "x"], ["open", "tools"], ["expect", "grid", "*main.cpp"], ["expect", "dirty", True], ["open", P], ["answer", 2], ["open", "src"], ["expect", "tabs", 0]]),
     # Closes normally although a server could not start.
     "noserver": (P, [], [["until", "no-such-server is not installed", 9000]]),
     # The clicked line must still be under the pointer after zooming.
@@ -234,7 +242,7 @@ S = {
 }
 
 # Steps for a second start of the same scenario.
-AGAIN = {"picturesvg": [["until", "Q40 0 60", 500], ["expect", "panes", 2], ["key", "cmd+2"], ["until", "120 \u00d7 80", 3000]], "gridsession": [["wait", 300], ["expect", "grid", "*main.cpp / (main.cpp,*mesh.h | *shape.h)"], ["expect", "file", "mesh.h"], ["expect", "line", 3]]}
+AGAIN = {"folders": [["wait", 300], ["expect", "grid", "*main.cpp | main.cpp,*a.txt"], ["open", "tools"], ["expect", "grid", "*steps.py"], ["open", "../demo"], ["expect", "grid", "*main.cpp | main.cpp,*a.txt"]], "picturesvg": [["until", "Q40 0 60", 500], ["expect", "panes", 2], ["key", "cmd+2"], ["until", "120 \u00d7 80", 3000]], "gridsession": [["wait", 300], ["expect", "grid", "*main.cpp / (main.cpp,*mesh.h | *shape.h)"], ["expect", "file", "mesh.h"], ["expect", "line", 3]]}
 
 
 # ---- Windows: the scenarios are written with the Mac's shortcuts.
@@ -338,30 +346,33 @@ def run(nib, name, shots):
         if name == "treescroll":
             for i in range(60):
                 open(os.path.join(proj, f"zz{i:02}.txt"), "w").close()
-        real = []
-        for s in steps:
-            if s[0] == "shot":
-                if not shots:
-                    continue
-                s = ["shot", os.path.join(shots, s[1] + ".png").replace("\\", "/")]
-            if s[0] == "write":
-                s = ["write", os.path.join(proj, s[1]).replace("\\", "/"), s[2]]
-            if s[0] == "files":
-                s = ["files", os.path.join(proj, s[1]).replace("\\", "/"), *s[2:]]
-            if s[0] == "open":
-                s = ["open", os.path.join(proj, s[1]).replace("\\", "/")]
-            real.append(s)
+        def prepare(steps):
+            real = []
+            for s in steps:
+                if s[0] == "shot":
+                    if not shots:
+                        continue
+                    s = ["shot", os.path.join(shots, s[1] + ".png").replace("\\", "/")]
+                if s[0] == "write":
+                    s = ["write", os.path.join(proj, s[1]).replace("\\", "/"), s[2]]
+                if s[0] == "files":
+                    s = ["files", os.path.join(proj, s[1]).replace("\\", "/"), *s[2:]]
+                if s[0] == "open":
+                    s = ["open", os.path.join(proj, s[1]).replace("\\", "/")]
+                real.append(s)
+            return real
+
         script = os.path.join(d, "s.json")
         with open(script, "w") as h:
-            json.dump(real, h)
-        args = [nib, "--script", script, "--config", d + "/cfg", "--state", d + "/state"] + (extra or ["--dark"]) + [proj, os.path.join(proj, file)]
+            json.dump(prepare(steps), h)
+        args = [nib, "--script", script, "--config", d + "/cfg", "--state", d + "/state"] + (extra or ["--dark"]) + ([] if name == "loose" else [proj]) + [os.path.join(proj, file)]
         env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
         began = time.time()
         r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150 if WINDOWS else 55, env=env, stdin=subprocess.DEVNULL)
         if name in AGAIN and r.returncode == 0:
             # Started once more without files, as from the Dock.
             with open(script, "w") as h:
-                json.dump(for_windows(name, AGAIN[name]) if WINDOWS else AGAIN[name], h)
+                json.dump(prepare(for_windows(name, AGAIN[name]) if WINDOWS else AGAIN[name]), h)
             r = subprocess.run(args[:-2], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60 if WINDOWS else 30, env=env, stdin=subprocess.DEVNULL)
         return r.returncode == 0 and "script ok" in r.stdout, f"exit code {r.returncode:#x}\n" + (r.stdout + r.stderr)[-3500:], time.time() - began
     except subprocess.TimeoutExpired as e:
