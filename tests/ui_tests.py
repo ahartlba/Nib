@@ -293,8 +293,8 @@ S = {
         ["text", "k"], ["until", "illed", 5000], ["wait", 300], ["click", 300, 600], ["scroll", 0, 60], ["wait", 200], ["text", "echo $((6*7))-clean"], ["key", "enter"], ["until", "42-clean", 5000], ["shot", "terminal-mouse-killed"]]),
     # Links open with Command or Control and a click, also while a program has the mouse
     "terminallinks": (M, [], [
-        ["key", "ctrl+`"], ["wait", 700], ["text", "clear"], ["key", "enter"], ["wait", 600], ["text", "echo 'https://example.com/a?b=1'"], ["key", "enter"], ["wait", 800],
-        ["move", 60, 522], ["wait", 100], ["shot", "terminal-link"], ["click", 60, 522], ["expect", "opened", ""], ["click", 60, 522, "cmd"], ["wait", 100], ["expect", "opened", "https://example.com/a?b=1"], ["expect", "focus", "terminal"]]),
+        ["key", "ctrl+`"], ["wait", 700], ["text", "clear; echo 'https://example.com/a?b=1'"], ["key", "enter"], ["until", "\"terminal\": \"https://example.com/a?b=1\\n", 20000], ["wait", 200],
+        ["move", 60, 506], ["wait", 100], ["shot", "terminal-link"], ["click", 60, 506], ["expect", "opened", ""], ["click", 60, 506, "cmd"], ["wait", 100], ["expect", "opened", "https://example.com/a?b=1"], ["expect", "focus", "terminal"]]),
     "terminalmarked": (M, [], [
         ["key", "ctrl+`"], ["wait", 700], ["text", "python3 links.py"], ["key", "enter"], ["until", "ready", 8000], ["wait", 200],
         ["click", 60, 506, "cmd"], ["expect", "opened", "https://example.com/%C3%BC"], ["move", 62, 506, "cmd"], ["wait", 100], ["shot", "terminal-link-marked"],
