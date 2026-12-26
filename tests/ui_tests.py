@@ -140,6 +140,15 @@ S = {
     "notebookview": ("nb/report.ipynb", [], [
         ["expect", "mode", "cells"], ["expect", "cell", 1], ["wait", 900], ["shot", "notebook-1"], ["expect", "dirty", False], ["scroll", 0, 700], ["wait", 500], ["shot", "notebook-2"], ["scroll", 0, 700], ["wait", 400], ["shot", "notebook-3"],
         ["dark", 0], ["scroll", 0, -3000], ["wait", 200], ["shot", "notebook-4"], ["key", "enter"], ["expect", "mode", "text"], ["wait", 300], ["shot", "notebook-5"], ["key", "escape"], ["expect", "mode", "cells"], ["expect", "dirty", False]]),
+    # Formulas are typeset, in the text and on their own; what LaTeX does not know stays as it is written
+    "notebookmaths": ("nb/maths.ipynb", [], [
+        ["until", "\"formulas\": \"9 shown, 1 failed, 0 busy", 20000], ["wait", 200], ["shot", "maths-1"], ["key", "down"], ["key", "enter"], ["wait", 100], ["shot", "maths-2"],
+        ["key", "cmd+up"], ["key", "down"]] + [["key", "right"]] * 15 + [["key", "cmd+k"], ["key", "cmd+i"], ["until", "\"preview\": \"shown", 15000], ["wait", 100], ["shot", "maths-3"], ["key", "escape"], ["key", "escape"], ["expect", "dirty", False],
+        ["dark", 0], ["key", "cmd+="], ["key", "cmd+="], ["wait", 300], ["shot", "maths-4"], ["scroll", 0, 900], ["wait", 200], ["shot", "maths-5"]]),
+    "notebookmathsmd": ("nb/maths.md", [], [
+        ["key", "ctrl+g"], ["text", "4:16"], ["key", "enter"], ["key", "cmd+k"], ["key", "cmd+i"], ["until", "\"preview\": \"shown", 15000], ["wait", 100], ["shot", "maths-md-1"], ["key", "escape"],
+        ["key", "ctrl+g"], ["text", "7:3"], ["key", "enter"], ["key", "cmd+k"], ["key", "cmd+i"], ["until", "\"preview\": \"shown", 15000], ["wait", 100], ["shot", "maths-md-2"], ["key", "escape"],
+        ["key", "ctrl+g"], ["text", "17:3"], ["key", "enter"], ["key", "cmd+k"], ["key", "cmd+i"], ["until", "\"preview\": \"shown", 15000], ["wait", 100], ["shot", "maths-md-3"]]),
     "notebookrun": ("nb/small.ipynb", [], [
         ["expect", "kernel", "off"], ["expect", "cells", ["m # Title\ntext", "c7 x = 20\nprint('hi')", "c x + 1", "c import json\nundefined_name\nx"]], ["key", "shift+enter"], ["expect", "cell", 2], ["expect", "kernel", "off"],
         ["key", "shift+enter"], ["until", "=> hi", 20000], ["expect", "cell", 3], ["key", "ctrl+enter"], ["until", "x + 1 => 21", 5000], ["expect", "kernel", "idle"], ["expect", "dirty", True], ["key", "shift+enter"], ["key", "shift+enter"], ["until", "=> NameError: name 'undefined_name' is not defined", 5000], ["wait", 200], ["shot", "notebook-run"],
@@ -274,6 +283,13 @@ S = {
     "terminal": (M, [], [
         ["key", "ctrl+`"], ["expect", "focus", "terminal"], ["wait", 700], ["text", "echo $((6*7))-yes; ls"], ["key", "enter"], ["until", "42-yes", 8000], ["until", "README.md", 3000], ["text", "printf '\\033[32mgreen\\033[0m \\033[1;34mblue\\033[0m\\n'"], ["key", "enter"], ["wait", 400], ["shot", "terminal"],
         ["key", "ctrl+c"], ["key", "ctrl+`"], ["expect", "focus", "editor"], ["key", "ctrl+`"], ["text", "exit"], ["key", "enter"], ["until", "\"focus\": \"editor\"", 5000]]),
+    # A program that asks for the mouse gets it; Shift selects text all the same, and so does the shell afterwards
+    "terminalmouse": (M, [], [
+        ["key", "ctrl+`"], ["wait", 700], ["text", "python3 mouse.py"], ["key", "enter"], ["until", "ready", 8000], ["wait", 200],
+        ["click", 300, 600], ["until", "got <0;", 3000], ["until", "m.", 100], ["wait", 100], ["click", 300, 600, "right"], ["until", " <2;", 3000], ["drag", 300, 600, 500, 640], ["until", " <32;", 3000],
+        ["move", 300, 610], ["scroll", 0, 60], ["until", " <65;", 3000], ["scroll", 0, -60], ["until", " <64;", 3000], ["shot", "terminal-mouse"],
+        ["text", "c"], ["until", "cleared", 3000], ["wait", 100], ["drag", 200, 560, 500, 640, "shift"], ["wait", 200], ["shot", "terminal-mouse-shift"], ["text", "n"], ["until", "events 0", 3000],
+        ["text", "k"], ["until", "illed", 5000], ["wait", 300], ["click", 300, 600], ["scroll", 0, 60], ["wait", 200], ["text", "echo $((6*7))-clean"], ["key", "enter"], ["until", "42-clean", 5000], ["shot", "terminal-mouse-killed"]]),
     "terminalmove": (M, [], [
         ["key", "ctrl+`"], ["wait", 700], ["expect", "terminals", "1 bottom 288"], ["text", "echo $((6*7))-yes"], ["key", "enter"], ["until", "42-yes", 8000],
         # Taller, shorter, never too small, and the usual height with a double click
@@ -347,7 +363,7 @@ AGAIN = {"terminalfolder": [["wait", 300], ["expect", "grid", "*main.cpp | *term
 # ---- Windows: the scenarios are written with the Mac's shortcuts.
 KEYS = {"cmd+up": "ctrl+home", "cmd+down": "ctrl+end", "cmd+backspace": "delete", "ctrl+-": "alt+left", "ctrl+shift+-": "alt+right", "alt+cmd+f": "ctrl+h", "alt+cmd+c": "alt+c", "ctrl+cmd+left": "ctrl+alt+left"}
 # Need programs or a sandbox that are not there.
-MAC_ONLY = {"lisp", "latex", "texpreview"}
+MAC_ONLY = {"lisp", "latex", "texpreview", "notebookmaths", "notebookmathsmd", "terminalmouse"}
 # Steps that differ, by scenario: what is there, what takes its place.
 INSTEAD = {
     "typing": [(["key", "ctrl+k"], [])],
@@ -429,6 +445,44 @@ def f(x):
 ```
 """
 
+MATHS = r'''# Fourier series
+Euler found $e^{i\pi} + 1 = 0$, and with $\frac{a}{b}$ or $\sum_{k=1}^{n} k^2$ in the text the lines stay in order. It costs $5 and $6, and `$code$` stays code. With α: $α_1 ≤ \vect{x}$. A broken one, $x + \nosuch$, shows its source.
+
+$$
+\hat f(\xi) = \int_{-\infty}^{\infty} f(x)\, e^{-2\pi i x \xi}\,dx
+$$
+
+- a list with $\mathbf{A}\mathbf{x} = \lambda\mathbf{x}$
+
+| name | value |
+|:-----|------:|
+| area | $\pi r^2$ |
+
+\begin{align}
+\nabla \cdot \mathbf{E} &= \frac{\rho}{\varepsilon_0} \label{gauss} \\
+\nabla \times \mathbf{B} &= \mu_0 \mathbf{J} \tag{2}
+\end{align}
+'''
+
+MOUSE = r'''import os, sys, tty
+tty.setraw(0)
+say = lambda s: os.write(1, s.encode() + b"\r\n")
+say("\x1b[?1002h\x1b[?1006hready")
+events = 0
+while True:
+    s = os.read(0, 1000).decode()
+    if s == "k":
+        os.kill(os.getpid(), 9)
+    elif s == "n":
+        say(f"events {events}")
+    elif s == "c":
+        events = 0
+        say("\x1b[2J\x1b[Hcleared")
+    else:
+        events += 1
+        say("got " + s.replace("\x1b[", " ").strip() + ".")
+'''
+
 
 def notebook(cells, minor=5):
     """The text of a file, just as Jupyter writes it."""
@@ -451,6 +505,7 @@ def notebooks(proj):
                    ("code", "plot(waves)", 3, [{"data": {"image/png": plot, "text/plain": ["<Figure size 400x200 with 1 Axes>"]}, "metadata": {}, "output_type": "display_data"}]),
                    ("code", "1 / 0", 4, [{"ename": "ZeroDivisionError", "evalue": "division by zero", "output_type": "error", "traceback": ["\x1b[31m" + "-" * 60 + "\x1b[39m", "\x1b[31mZeroDivisionError\x1b[39m                Traceback (most recent call last)", "\x1b[36mCell\x1b[39m\x1b[36m \x1b[39m\x1b[32mIn[4]\x1b[39m\x1b[32m, line 1\x1b[39m\n\x1b[32m----> \x1b[39m\x1b[32m1\x1b[39m \x1b[32;43m1\x1b[39;49m / 0", "\x1b[31mZeroDivisionError\x1b[39m: division by zero"]}]),
                    ("markdown", "## The end\nNothing *more*."), ("raw", "raw text")],
+        "maths": [("markdown", "$$\n\\newcommand{\\vect}[1]{\\mathbf{#1}}\n$$"), ("markdown", MATHS), ("code", "solve(x)", 1, [{"data": {"text/latex": ["$\\displaystyle \\frac{\\sqrt{2}}{2}$"], "text/plain": ["sqrt(2)/2"]}, "execution_count": 1, "metadata": {}, "output_type": "execute_result"}])],
         "small": [("markdown", "# Title\ntext"), ("code", "x = 20\nprint('hi')", 7), ("code", "x + 1"), ("code", "import json\nundefined_name\nx")],
     }
     for name, cells in files.items():
@@ -469,8 +524,13 @@ def run(nib, name, shots):
             os.makedirs(os.path.dirname(os.path.join(proj, f)), exist_ok=True)
             with open(os.path.join(proj, f), "w", encoding="utf-8", newline="\n") as h:
                 h.write(text)
+        if name == "terminalmouse":
+            with open(proj + "/mouse.py", "w") as h:
+                h.write(MOUSE)
         if name.startswith("notebook") or name == "zoomleft":
             notebooks(proj)
+            with open(proj + "/nb/maths.md", "w", encoding="utf-8", newline="\n") as h:
+                h.write("\\newcommand{\\vect}[1]{\\mathbf{#1}}\n\n" + MATHS)
             os.makedirs(d + "/cfg")
             with open(d + "/cfg/settings.json", "w") as h:
                 json.dump({"notebook.python": sys.executable.replace("\\", "/")}, h)

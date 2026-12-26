@@ -422,6 +422,7 @@ static const char* kSettingsTemplate = R"J(// Nib settings. Saved changes apply 
 
   "lint.enabled": true,
   "latex.hoverPreview": true,        // equations, TikZ drawings, tables and images
+  "markdown.math.enabled": true,     // typeset formulas in notebooks and Markdown, needs LaTeX
 
   // The Python that runs the cells of notebooks. Empty: the one of the project.
   "notebook.python": "",
@@ -576,10 +577,12 @@ struct Reader {
             else if (k == "lint.delay") i(k, v, s.lintDelay, 50, 10000);
             else if (k == "lint.sbclPath") { if (allow(k)) t(k, v, s.sbcl); }
             else if (k == "latex.hoverPreview") b(k, v, s.texPreview);
+            else if (k == "markdown.math.enabled") b(k, v, s.markdownMath);
             else if (k == "lint.chktexPath") { if (allow(k)) t(k, v, s.chktex); }
             else if (k == "notebook.python") { if (allow(k)) t(k, v, s.notebookPython); }
             else if (k == "terminal.shell") { if (allow(k)) t(k, v, s.shell); }
             else if (k == "terminal.fontFamily") t(k, v, s.terminalFontFamily);
+            else if (k == "terminal.mouseReporting") b(k, v, s.terminalMouse);
             else if (k == "terminal.fontSize") d(k, v, s.terminalFontSize, 6, 72);
             else if (k == "git.enabled") b(k, v, s.gitEnabled);
             else if (k == "git.blameLine") b(k, v, s.gitBlameLine);

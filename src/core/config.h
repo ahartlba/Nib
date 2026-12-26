@@ -57,6 +57,7 @@ struct Settings {
     int lintDelay = 500;
     std::string sbcl = "sbcl", chktex = "chktex";
     bool texPreview = true;
+    bool markdownMath = true, terminalMouse = true;
     std::string shell, notebookPython;
     bool gitEnabled = true, gitBlameLine = true, gitBlameHover = true;
     std::map<std::string, LangSettings> languages;

@@ -178,6 +178,20 @@ void Screen::sgr() {
         else if (a >= 100 && a < 108) pen_.bg = a - 92;
     }
 }
+std::string Screen::mouse(MouseEvent e, int button, int x, int y, bool alt, bool ctrl) const {
+    const bool press = e == MouseEvent::Press, move = e == MouseEvent::Move;
+    if (!mouseMode || (mouseMode == 9 && (!press || button > 2)) || (e == MouseEvent::Release && button >= 64)) return "";
+    if (move && mouseMode != 1003 && (mouseMode != 1002 || button == 3)) return "";
+    x = std::clamp(x, 0, cols - 1) + 1;
+    y = std::clamp(y, 0, rows - 1) + 1;
+    int b = button + (move ? 32 : 0) + (mouseMode == 9 ? 0 : (alt ? 8 : 0) + (ctrl ? 16 : 0));
+    std::string at = ";" + std::to_string(x) + ";" + std::to_string(y);
+    if (mouseCode_ == 1006) return "\x1b[<" + std::to_string(b) + at + (e == MouseEvent::Release ? "m" : "M");
+    if (e == MouseEvent::Release) b = b - button + 3;  // the older ways do not tell which one
+    if (mouseCode_ == 1015) return "\x1b[" + std::to_string(b + 32) + at + "M";
+    if (x > 223 || y > 223) return "";
+    return std::string("\x1b[M") + (char)(b + 32) + (char)(x + 32) + (char)(y + 32);
+}
 void Screen::csi(char f) {
     if (prefix_ == '?') {
         if (f == 'h' || f == 'l') {
@@ -188,6 +202,8 @@ void Screen::csi(char f) {
                 else if (a == 25) cursorVisible = on;
                 else if (a == 47 || a == 1047 || a == 1049) useAlt(on);
                 else if (a == 2004) bracketedPaste = on;
+                else if (a == 9 || a == 1000 || a == 1002 || a == 1003) mouseMode = on ? a : 0;
+                else if (a == 1006 || a == 1015) mouseCode_ = on ? a : 0;
             }
         }
         return;

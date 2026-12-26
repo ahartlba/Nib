@@ -817,10 +817,33 @@ void App::drawProblems(Canvas& c) {
     c.popClip();
     layer_--;
 }
+bool App::reports(int i) const {
+    // One that was killed cannot take its request back, and the shell would print what it is sent.
+    if (i < 0 || !config_.settings.terminalMouse) return false;
+    auto& v = term_.tabs[i];
+    return v.t->screen.mouseMode && v.scroll < 1 && (v.t->screen.altActive || v.t->busy());
+}
+bool App::reportMouse(int i, Screen::MouseEvent e, int button, const Mouse& m) {
+    auto& v = term_.tabs[i];
+    auto& s = v.t->screen;
+    Pos cell{std::clamp((int)std::floor((m.y - v.grid.y) / term_.line), 0, s.rows - 1), std::clamp((int)std::floor((m.x - v.grid.x) / term_.cell), 0, s.cols - 1)};
+    if (e == Screen::MouseEvent::Move && cell == report_.cell && report_.shell.lock() == v.t) return false;
+    report_.shell = v.t;
+    report_.cell = cell;
+    std::string out = s.mouse(e, button, cell.col, cell.line, m.alt, m.ctrl && button != 2);  // Control makes a right click of a left one
+    if (!out.empty()) v.t->write(out);
+    return !out.empty();
+}
 void App::scrollTerminal(int i, float dy) {
     if (i < 0) return;
     auto& v = term_.tabs[i];
-    if (v.t->screen.altActive) {  // full screen programs scroll with the arrow keys
+    if (v.t->screen.mouseMode > 9 && !mouse_.shift && reports(i)) {
+        static float acc = 0;
+        acc += dy;
+        Mouse m = mouse_;
+        m.alt = m.ctrl = false;
+        for (; std::fabs(acc) >= term_.line; acc -= acc > 0 ? term_.line : -term_.line) reportMouse(i, Screen::MouseEvent::Press, acc > 0 ? 65 : 64, m);
+    } else if (v.t->screen.altActive) {  // full screen programs scroll with the arrow keys
         static float acc = 0;
         acc += dy;
         std::string k = v.t->screen.appCursor ? "\x1bO" : "\x1b[";
@@ -841,6 +864,13 @@ void App::drawScreen(Canvas& c, int index, Box g, Color back) {
         term_.active = i;
         focus_ = Focus::Terminal;
         auto& v = term_.tabs[i];
+        if (!ms.shift && reports(i)) {
+            v.sel.reset();
+            reportMouse(i, Screen::MouseEvent::Press, 0, ms);
+            report_.button = 0;
+            drag_ = Drag::Report;
+            return;
+        }
         Box g = v.grid;
         Pos p = {int(std::floor((ms.y - g.y - v.scroll) / term_.line)) + (int)v.t->screen.history.size(), std::max(0, int((ms.x - g.x) / term_.cell + 0.5f))};
         p.line = std::clamp(p.line, 0, v.t->screen.lineTotal() - 1);
@@ -856,6 +886,7 @@ void App::drawScreen(Canvas& c, int index, Box g, Color back) {
             v.sel = {{p.line, a}, {p.line, z}};
         }
     }, false);
+    hots_.back().shell = v.t.get();
     c.pushClip({g.x - 4, g.y, g.w + 8, g.h + 4});
     auto fm = c.metrics(fontTerm_[0]);
     float rise = std::round((lh + fm.ascent - fm.descent) / 2);
@@ -1412,6 +1443,12 @@ void App::mouseDown(const Mouse& m) {
     for (auto& h : lastHots_) if (h.down && h.box.has(m.x, m.y) && (!best || h.layer >= best->layer)) best = &h;
     if (best) {
         if (m.right) {
+            if (int i = best->shell ? terminalIndex(best->shell) : -1; !best->menu && !m.shift && reports(i)) {
+                term_.active = i;
+                focus_ = Focus::Terminal;
+                reportMouse(i, Screen::MouseEvent::Press, 2, m);
+                reportMouse(i, Screen::MouseEvent::Release, 2, m);
+            }
             // Asked for once this event is over, because the menu waits for its own answer.
             if (best->menu) platform_.after(0, [f = best->menu, a = alive()] { if (!a.expired()) f(); });
             return;
@@ -1472,6 +1509,11 @@ void App::mouseDrag(const Mouse& m) {
         panel(d).size = panelSize(d);
         return;
     }
+    if (drag_ == Drag::Report) {
+        auto t = report_.shell.lock();
+        if (int i = t ? terminalIndex(t.get()) : -1; i >= 0) reportMouse(i, Screen::MouseEvent::Move, report_.button, m);
+        return;
+    }
     if (drag_ == Drag::Terminal) {
         if (!term()) return;
         auto& v = *term();
@@ -1514,6 +1556,11 @@ void App::mouseDrag(const Mouse& m) {
 void App::mouseUp(const Mouse& m) {
     mouse_ = m;
     bool item = drag_ == Drag::Item;
+    if (drag_ == Drag::Report) {
+        auto t = report_.shell.lock();
+        if (int i = t ? terminalIndex(t.get()) : -1; i >= 0) reportMouse(i, Screen::MouseEvent::Release, report_.button, m);
+        report_.button = 3;
+    }
     drag_ = Drag::None;
     auto d = std::move(dnd_);
     dnd_ = {};
@@ -1590,6 +1637,11 @@ void App::mouseMove(const Mouse& m) {
         if (!same && (at.line != hover_.at.line || std::abs(at.col - hover_.at.col) > 12)) { hover_.open = false; hover_.seq++; }
     }
     touch();
+    if (drag_ == Drag::None && !m.shift) {
+        const Hot* best = nullptr;
+        for (auto& h : lastHots_) if (h.down && h.box.has(m.x, m.y) && (!best || h.layer >= best->layer)) best = &h;
+        if (int i = best && best->shell ? terminalIndex(best->shell) : -1; i >= 0 && term_.tabs[i].t->screen.mouseMode == 1003 && reports(i)) reportMouse(i, Screen::MouseEvent::Move, 3, m);
+    }
     if (!overText_ || sug_.open || pal_.open || search_.open) return;
     platform_.after(420, [this, gen, a = alive()] {
         if (a.expired() || gen != hoverGen_ || !overText_ || !editor() || hover_.open || drag_ != Drag::None) return;

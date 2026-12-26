@@ -241,11 +241,14 @@ TexSetup App::texSetupFor(Document& d) {
 }
 bool App::requestPreview(Pos p) {
     auto* e = editor();
-    if (!config_.settings.texPreview || e->doc->lang->family != Lang::Tex || e->doc->lineCount() > 50000) return false;
-    TexShot shot = texShotAt(*e->doc, p);
+    bool markdown = config_.settings.markdownMath && e->doc->langAt(p.line)->family == Lang::Markdown;
+    if (!(markdown || (config_.settings.texPreview && e->doc->lang->family == Lang::Tex)) || e->doc->lineCount() > 50000) return false;
+    TexShot shot;
+    if (markdown) { if (auto f = formulaAt(*e->doc, p); !f.source.empty()) shot = {TexShot::Math, f.range, (e->doc->notebook ? formulaCommands(e->doc->text()) : "") + f.source}; }
+    else shot = texShotAt(*e->doc, p);
     if (shot.kind == TexShot::None || (shot.kind != TexShot::Image && !sys::canConfine())) return false;
     hover_.shot = shot;
-    TexSetup setup = texSetupFor(*e->doc);
+    TexSetup setup = markdown ? TexSetup{} : texSetupFor(*e->doc);
     char colour[8];
     Color c = theme().text;
     snprintf(colour, sizeof colour, "%02X%02X%02X", (int)(c.r * 255 + 0.5f), (int)(c.g * 255 + 0.5f), (int)(c.b * 255 + 0.5f));

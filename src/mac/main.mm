@@ -270,6 +270,37 @@ public:
             return id;
         }
     }
+    int loadFormula(const std::string& pdf, int number, float scale, Color ink, int& w, int& h) override {
+        @autoreleasepool {
+            CGDataProviderRef data = CGDataProviderCreateWithCFData((__bridge CFDataRef)[NSData dataWithBytes:pdf.data() length:pdf.size()]);
+            CGPDFDocumentRef doc = CGPDFDocumentCreateWithProvider(data);
+            CGDataProviderRelease(data);
+            CGPDFPageRef page = doc ? CGPDFDocumentGetPage(doc, number) : nullptr;
+            int id = 0;
+            if (page) {
+                CGRect box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
+                float s = std::min(scale, 4000 / (float)std::max(1.0, std::max(box.size.width, box.size.height)));
+                w = std::max(1, (int)ceil(box.size.width * s)); h = std::max(1, (int)ceil(box.size.height * s));
+                std::vector<uint32_t> px((size_t)w * h);
+                CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                CGContextRef cg = CGBitmapContextCreate(px.data(), w, h, 8, w * 4, cs, (uint32_t)kCGImageAlphaPremultipliedFirst | (uint32_t)kCGBitmapByteOrder32Little);
+                // The top left corner stays at the corner, so that the baseline is where it is expected.
+                CGContextTranslateCTM(cg, 0, h);
+                CGContextScaleCTM(cg, s, s);
+                CGContextTranslateCTM(cg, -box.origin.x, -box.origin.y - box.size.height);
+                CGContextDrawPDFPage(cg, page);
+                CGContextRelease(cg);
+                CGColorSpaceRelease(cs);
+                for (auto& p : px) {  // black takes the colour of the text, others stay
+                    uint32_t a = p >> 24, r = p >> 16 & 255, g = p >> 8 & 255, b = p & 255, dark = a - std::min(a, std::max({r, g, b}));
+                    if (a) p = a << 24 | std::min(a, r + (uint32_t)(dark * ink.r + 0.5f)) << 16 | std::min(a, g + (uint32_t)(dark * ink.g + 0.5f)) << 8 | std::min(a, b + (uint32_t)(dark * ink.b + 0.5f));
+                }
+                id = renderer->addImage(px.data(), w, h);
+            }
+            if (doc) CGPDFDocumentRelease(doc);
+            return id;
+        }
+    }
     void loadPicture(const PictureRequest& request, std::function<void(LoadedPicture)> done) override {
         PictureRequest q = request;  // blocks copy values, but keep references as they are
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{

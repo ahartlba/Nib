@@ -12,6 +12,7 @@
 #include "editor.h"
 #include "lisplint.h"
 #include "lsp.h"
+#include "formula.h"
 #include "git.h"
 #include "grid.h"
 #include "project.h"
@@ -673,6 +674,18 @@ static void testScreen() {
         run(w, "\x1b[?1049h\x1b[Hfull"); w.resize(10, 6); EQ(rowText(w.grid[0]), "full"); run(w, "\x1b[?1049l"); w.resize(60, 6);
         EQ(all(), "one|the quick brown fox jumps|\u6f22\u6f22x|$ abc|||");
     }
+    {
+        Screen m(300, 20);
+        using E = Screen::MouseEvent;
+        EQ(m.mouse(E::Press, 0, 4, 2), "");
+        run(m, "\x1b[?1000h"); EQ(m.mouse(E::Press, 0, 4, 2), "\x1b[M %#"); EQ(m.mouse(E::Release, 0, 4, 2), "\x1b[M#%#"); EQ(m.mouse(E::Move, 0, 4, 2), ""); EQ(m.mouse(E::Press, 0, 250, 2), "");
+        run(m, "\x1b[?1002;1006h"); EQ(m.mouse(E::Press, 2, 250, 2), "\x1b[<2;251;3M"); EQ(m.mouse(E::Release, 2, 4, 99), "\x1b[<2;5;20m"); EQ(m.mouse(E::Move, 0, -3, 2), "\x1b[<32;1;3M"); EQ(m.mouse(E::Move, 3, 4, 2), ""); EQ(m.mouse(E::Press, 65, 4, 2, true, true), "\x1b[<89;5;3M"); EQ(m.mouse(E::Release, 65, 4, 2), "");
+        run(m, "\x1b[?1003h"); EQ(m.mouse(E::Move, 3, 4, 2), "\x1b[<35;5;3M");
+        run(m, "\x1b[?1006l\x1b[?1015h"); EQ(m.mouse(E::Release, 0, 4, 2), "\x1b[35;5;3M");
+        run(m, "\x1b[?1003l"); EQ(m.mouse(E::Press, 0, 4, 2), "");
+        run(m, "\x1b[?9h\x1b[?1015l"); EQ(m.mouse(E::Press, 0, 4, 2, true), "\x1b[M %#"); EQ(m.mouse(E::Release, 0, 4, 2), "");
+        run(m, "\x1b" "c"); CHECK(!m.mouseMode);
+    }
     std::mt19937 rng(1);
     for (int i = 0; i < 400; i++) {  // garbage must never crash or break invariants
         std::string g;
@@ -791,6 +804,47 @@ static void testTex() {
     for (auto& x : got) all += d.slice(x.range) + "@" + std::to_string(x.range.start.line) + (x.severity == Severity::Error ? "E;" : "i;");
     if (all.find("\"@0i;") == std::string::npos || all.find("{@1E;") == std::string::npos) printf("tex: %s\n", all.c_str());
     CHECK(all.find("\"@0i;") != std::string::npos && all.find("{@1E;") != std::string::npos);
+}
+static void testFormulas() {
+    auto end = [](const char* t) { return std::to_string((int)formulaEnd(t, 0)); };
+    EQ(end("$x$ y"), "3"); EQ(end("$5 and $6"), "-1"); EQ(end("$ x$"), "-1"); EQ(end("$x $"), "-1"); EQ(end("$a\\$b$"), "6"); EQ(end("$$x$$"), "5"); EQ(end("$$ x\n$$ y"), "7"); EQ(end("$$$$"), "-1"); EQ(end("$"), "-1"); EQ(end("$$"), "-1"); EQ(end("$a\\"), "-1"); EQ(end("$6, and `$x`"), "-1");
+    CHECK(formulaBlock("\\begin{align*}") && formulaBlock("\\begin{equation}") && !formulaBlock("\\begin{itemize}") && !formulaBlock("\\begin{") && !formulaBlock("x"));
+    EQ(formulaSource("x", false), "$x\n$");
+    EQ(formulaSource("x \\label{a} \\nonumber", true), "$\\displaystyle x\n$");
+    EQ(formulaSource("\\begin{align*}\na &= b \\tag{2}\n\n\\end{align*}", true), "$\\displaystyle \\begin{aligned}\na &= b \\qquad\\text{(2)}\n\\end{aligned}\n$");
+    EQ(formulaSource("\\begin{equation}x\\end{equation}", true), "$\\displaystyle x\n$");
+    EQ(formulaSource("a\\\\b", true), "$\\displaystyle \\begin{gathered}a\\\\b\\end{gathered}\n$");
+    EQ(formulaSource("α", false), "$\\ensuremath{\\alpha}\n$");
+    for (auto* bad : {"{x", "x}", "", " \n ", "\\begin{align", "\\newcommand{\\R}{\\mathbb{R}}"}) EQ(formulaSource(bad, true), "");
+    EQ(formulaCommands("a \\newcommand{\\R}{\\mathbb{R}} b \\def\\v#1{x#1} \\newcommand{\\open}{"), "\\providecommand{\\R}{}\\renewcommand{\\R}{\\mathbb{R}}\n\\def\\v#1{x#1}\n");
+    EQ(formulaCommands("\\DeclareMathOperator*{\\argmin}{arg\\,min}"), "\\providecommand{\\argmin}{}\\renewcommand{\\argmin}{\\operatorname*{arg\\,min}}\n");
+    Document d; d.path = "a.md";
+    d.setText("It is $x$ and `$y$` \\$ $z$\n\n```\n$no$\n```\n$$\na\n\nb\n$$\nthen $q\nr$\n\\begin{align}\nk\n\\end{align}\n");
+    auto at = [&](int l, int c) { auto f = formulaAt(d, {l, c}); return f.source.empty() ? std::string("-") : f.source + std::to_string(f.range.start.line) + ":" + std::to_string(f.range.start.col) + "-" + std::to_string(f.range.end.line) + ":" + std::to_string(f.range.end.col); };
+    EQ(at(0, 2), "-"); EQ(at(0, 7), "$x\n$0:6-0:9"); EQ(at(0, 16), "-"); EQ(at(0, 24), "$z\n$0:23-0:26"); EQ(at(3, 2), "-");
+    EQ(at(8, 0), "$\\displaystyle a\nb\n$5:0-9:2"); EQ(at(11, 0), "$q\nr\n$10:5-11:2"); EQ(at(13, 0), "$\\displaystyle \\begin{aligned}\nk\n\\end{aligned}\n$12:0-14:11");
+    // Nothing one can type may stop it.
+    std::mt19937 rnd(7);
+    const char* bits[] = {"$", "$$", "\\", "{", "}", "\\begin{align}", "\\end{align}", "\n", "\n\n", "`", "```", "a", " ", "%", "α", "\\newcommand{\\a}", "\\tag", "[", "\\def\\b"};
+    for (int i = 0; i < 3000; i++) {
+        std::string t;
+        for (int k = rnd() % 14; k >= 0; k--) t += bits[rnd() % std::size(bits)];
+        formulaSource(t, i & 1); formulaCommands(t);
+        for (size_t k = 0; k < t.size(); k++) if (t[k] == '$') formulaEnd(t, k);
+        d.setText(t);
+        for (int l = 0; l < d.lineCount(); l++) for (int c = 0; c <= (int)d.line(l).size(); c++) formulaAt(d, {l, c});
+    }
+    if (!sys::canConfine() || findProgram("pdflatex").empty()) { printf("skipped: pdflatex\n"); return; }
+    bool done = false;
+    compileFormulas({"$x\n$", "$\\nosuch\n$", "$\\R\n$", "$\\frac{1}{2}\n$"}, "\\newcommand{\\R}{\\mathbb{R}}\n", [&](auto pdf, auto pages) {
+        done = true;
+        CHECK(pdf && startsWith(*pdf, "%PDF"));
+        CHECK(pages.size() == 4);
+        CHECK(pages[0].error.empty() && pages[0].w > 5 && pages[0].w < 6.5f && pages[0].down == 0 && pages[0].page == 1);
+        EQ(pages[1].error, "Undefined control sequence.");
+        CHECK(pages[2].error.empty() && pages[3].error.empty() && pages[3].down > 2 && pages[3].page == 4);
+    });
+    CHECK(pump([&] { return done; }, 20000));
 }
 static void testLisp() {
     std::string text = "(defun add (a b)\n  (let ((unused 1))\n    (+ a c)))\n\n; ü comment\n(defun g ()\n  (add 1)\n  (nope 2))\n";
@@ -1021,6 +1075,7 @@ int main(int argc, char** argv) {
         else if (g == "shell") testShell(dir);
         else if (g == "lisp") testLisp();
         else if (g == "tex") testTex();
+        else if (g == "formulas") testFormulas();
         else if (g == "bench") benchmark();
         else testLsp(dir, g);
     }

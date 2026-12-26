@@ -24,5 +24,7 @@ TexSetup texSetup(const std::string& text, const std::string& folder);
 std::vector<std::string> texImageCandidates(const TexSetup& s, const std::string& docFolder, const std::string& name);
 std::string texSource(const TexSetup& s, const TexShot& shot, const std::string& hexColor);
 
+// The same for any source; log is what LaTeX printed.
+void runTex(const std::string& source, const TexSetup& s, std::function<void(std::string pdf, std::string error, const std::string& log)> done);
 // Compiles in a sandbox. done gets the PDF (removed when done returns) and the first error, either may be empty.
 void compileTex(const std::string& source, const TexSetup& s, std::function<void(std::string pdf, std::string error)> done);

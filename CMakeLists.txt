@@ -35,7 +35,7 @@ endif()
 add_library(nibcore STATIC ${NIB_SYSTEM}
   src/core/commands.cpp src/core/config.cpp src/core/document.cpp src/core/editor.cpp src/core/git.cpp src/core/grid.cpp src/core/json.cpp
   src/core/lisplint.cpp src/core/lsp.cpp src/core/notebook.cpp src/core/project.cpp src/core/python.cpp
-  src/core/syntax.cpp src/core/terminal.cpp src/core/texlint.cpp src/core/texpreview.cpp src/core/text.cpp)
+  src/core/formula.cpp src/core/syntax.cpp src/core/terminal.cpp src/core/texlint.cpp src/core/texpreview.cpp src/core/text.cpp)
 target_include_directories(nibcore PUBLIC src/core)
 if(WIN32)
   target_link_libraries(nibcore PUBLIC ole32 shell32 user32 advapi32)
@@ -45,7 +45,7 @@ enable_testing()
 add_executable(nib_tests tests/core_tests.cpp)
 target_link_libraries(nib_tests nibcore)
 target_compile_definitions(nib_tests PRIVATE RES="${CMAKE_SOURCE_DIR}/resources")
-set(NIB_TESTS unit git shell tex clangd pyright-langserver ruff)
+set(NIB_TESTS unit git shell tex formulas clangd pyright-langserver ruff)
 if(APPLE)
   list(APPEND NIB_TESTS lisp)
 endif()

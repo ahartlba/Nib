@@ -54,5 +54,5 @@ In the terminal, `Ctrl+C` copies if text is selected and interrupts the program 
 
 ## Not on Windows
 
-- Checks for Common Lisp, and previews of LaTeX formulas and drawings. Both run code from the open file, and Nib does not yet have a safe way to confine that on Windows. `\includegraphics` still shows pictures, but not PDFs.
+- Checks for Common Lisp, and typeset LaTeX: previews of formulas and drawings, and formulas in Markdown, which show as their source. Both run code from the open file, and Nib does not yet have a safe way to confine that on Windows. `\includegraphics` still shows pictures, but not PDFs.
 - HEIC, AVIF and WebP pictures may need a free extension from the Microsoft Store. Nib says which one.

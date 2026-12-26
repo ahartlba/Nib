@@ -23,6 +23,11 @@ public:
     void clearAll();
     int cols = 0, rows = 0, cx = 0, cy = 0;
     bool cursorVisible = true, appCursor = false, bracketedPaste = false, altActive = false;
+    // The mouse, for programs that ask for it. What to send for an event, or nothing if they did not ask for this kind.
+    // Buttons: 0 left, 1 middle, 2 right, 3 none, 64 to 67 the wheel up, down, left and right.
+    enum class MouseEvent { Press, Release, Move };
+    int mouseMode = 0;  // 9 presses, 1000 releases as well, 1002 drags as well, 1003 every movement
+    std::string mouse(MouseEvent e, int button, int x, int y, bool alt = false, bool ctrl = false) const;
     std::vector<Row> grid;
     std::deque<Row> history;
     std::string title, reply;  // reply holds answers to device queries
@@ -56,6 +61,7 @@ private:
     int mx_ = 0, my_ = 0;
     uint32_t cp_ = 0;
     int need_ = 0;
+    int mouseCode_ = 0;  // how the mouse is written: 0, 1006 or 1015
 };
 
 // A shell running on a pseudo terminal.

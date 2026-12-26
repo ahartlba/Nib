@@ -12,15 +12,18 @@ static const float kGapCells = 16, kPad = 8;
 enum Ink { kText, kMuted, kFaint, kAccent, kError, kPanel, kLine, kAnsi = 16, kSyntax = 512, kExact = 0x1000000 };
 
 struct Part {
-    enum Kind { Text, Grid, Rect, Rule, Image, Link, More } kind;
+    enum Kind { Text, Grid, Rect, Rule, Image, Link, More, Formula } kind;
     Box box;  // Text and Grid: x and the baseline
     int font = 0, ink = kText;
     std::string text;
     size_t image = 0;
-    // Text and Grid: the width and height of the line are in the box, up is from its top to the baseline
+    // Text, Grid and Formula: the width and height of the line are in the box, up is from its top to the baseline
     float up = 0;
     size_t at = 0;             // where it is in the text to copy
     std::vector<float> stops;  // Text: the right edge of every character
+    std::string formula;       // its key, and the size it is drawn in
+    float zoom = 0;
+    bool prose() const { return kind == Text || kind == Grid || kind == Formula; }
 };
 struct Drawn {
     size_t stamp = 0;
@@ -42,6 +45,8 @@ struct App::Note {
     std::map<size_t, NoteImage> images;
     std::set<std::string> expanded, folded;
     int sizes = 0;  // counts pictures whose size became known
+    std::string commands;  // \newcommand and the like in the formatted cells
+    int commandsRev = -1;
 };
 
 static std::string whole(const Json& j) {
@@ -92,6 +97,8 @@ struct Flow {
     std::vector<Part> parts;
     std::string plain, gap;  // gap: what goes between the last text and the next one when copied
     std::function<size_t(const std::string& source, float& w, float& h)> picture;  // of a Markdown image; 0 when there is none
+    struct Maths { std::string key; float w = 0, up = 0, down = 0; };  // in TeX's points
+    std::function<bool(const std::string& tex, bool display, Maths& out)> maths;  // false while it cannot be shown
 
     void rect(Box b, int ink) { Part p{Part::Rect, b}; p.ink = ink; parts.push_back(p); }
     void put(Part p) {
@@ -202,7 +209,7 @@ struct Flow {
     }
 
     // ---- Markdown
-    struct Span { std::string text, link; bool bold = false, italic = false, code = false, math = false, cross = false, stop = false, image = false; };
+    struct Span { std::string text, link; bool bold = false, italic = false, code = false, math = false, cross = false, stop = false, image = false, display = false; };
     float size() const { return (float)s.fontSize * 1.1f; }
     int prose(float k, bool bold, bool italic) { return c.font({s.uiFontFamily, std::round(size() * k * 2) / 2, bold, italic, true}); }
 
@@ -230,8 +237,10 @@ struct Flow {
                 continue;
             }
             if (ch == '$') {
-                size_t n = has(i, "$$") ? 2 : 1, e = t.find(t.substr(i, n), i + n);
-                if (e != t.npos && e > i + n && !isspace((unsigned char)t[i + n]) && !isspace((unsigned char)t[e - 1])) { Span s; s.math = true; s.text = t.substr(i + n, e - i - n); one(s); i = e + n; continue; }
+                size_t n = has(i, "$$") ? 2 : 1, e = formulaEnd(t, i);
+                if (e != t.npos) { Span s; s.math = true; s.display = n == 2; s.text = t.substr(i + n, e - i - 2 * n); one(s); i = e; continue; }
+                now.text.append(n, '$'); i += n;
+                continue;
             }
             if (ch == '[' || has(i, "![")) {
                 bool pic = ch == '!';
@@ -295,9 +304,13 @@ struct Flow {
     // Sets words in lines of at most w. Returns the width used; y moves below the last line.
     float words(const std::vector<Span>& list, float x0, float w, float k, bool heading, int ink, bool measure = false) {
         float line = std::round(size() * k * 1.55f), x = 0, most = 0, was = y;
-        size_t from = parts.size();
+        size_t from = parts.size(), row = from;  // row: the first part of this line
         bool any = false;
-        auto feed = [&] { most = std::max(most, x); y += line; x = 0; any = false; };
+        float up = 0, down = 0;  // what formulas need above and below the line
+        auto feed = [&] {
+            for (size_t i = row; up > 0 && i < parts.size(); i++) parts[i].box.y += up;
+            most = std::max(most, x); y += line + up + down; x = up = down = 0; any = false; row = parts.size();
+        };
         for (auto& sp : list) {
             if (sp.stop) { feed(); if (!measure) gap = "\n"; continue; }
             if (sp.image) {
@@ -311,8 +324,28 @@ struct Flow {
                     parts.push_back(p);
                     y += ih * f + 6;
                     most = std::max(most, iw * f);
+                    row = parts.size();
                     continue;
                 }
+            }
+            if (Maths f; sp.math && maths && maths(sp.text, sp.display, f)) {
+                if (f.key.empty()) continue;  // only defines commands
+                if (sp.display && !measure) {
+                    if (any) feed();
+                    display(f, sp.text, x0, w, ink);
+                    row = parts.size();
+                    most = w;
+                    continue;
+                }
+                auto m = c.metrics(prose(k, heading, false));
+                float z = std::min(zoom() * k, w / std::max(1.f, f.w)), ww = f.w * z, base = std::round((line + m.ascent - m.descent) / 2);
+                if (any && x + ww > w) feed();
+                up = std::max(up, std::ceil(f.up * z + 2 - base));
+                down = std::max(down, std::ceil(f.down * z + 2 - (line - base)));
+                if (!measure) set(f, "$" + sp.text + "$", x0 + x, y + base, z, ink);
+                x += ww;
+                any = true;
+                continue;
             }
             bool mono = sp.code || sp.math;
             int f = mono ? c.font({s.fontFamily, std::round(size() * k * 0.92f * 2) / 2, heading, sp.math, false}) : prose(k, heading || sp.bold, sp.italic);
@@ -347,6 +380,21 @@ struct Flow {
         if (any || list.empty()) feed();
         if (measure) { y = was; parts.resize(from); } else if (!list.empty()) gap = "\n";
         return most;
+    }
+    // Computer Modern looks small beside the fonts of the system.
+    float zoom() const { return size() / 10 * 1.12f; }
+    void set(const Maths& f, const std::string& source, float x, float base, float z, int ink) {
+        Part p{Part::Formula, {x, base, f.w * z, (f.up + f.down) * z}, 0, ink, source};
+        p.up = f.up * z;
+        p.formula = f.key;
+        p.zoom = z;
+        put(std::move(p));
+    }
+    void display(const Maths& f, const std::string& tex, float x0, float w, int ink) {
+        float z = std::min(zoom(), w / std::max(1.f, f.w)), pad = size() * 0.45f;
+        set(f, "$$" + tex + "$$", x0 + std::max(0.f, (w - f.w * z) / 2), y + pad + f.up * z, z, ink);
+        y += (f.up + f.down) * z + 2 * pad;
+        gap = "\n";
     }
     void codeBlock(const std::vector<std::string>& lines, const std::string& lang, float x0, float w) {
         std::string id = lower(lang);
@@ -434,20 +482,25 @@ struct Flow {
                 codeBlock(body, lang.substr(0, lang.find_first_of(" {")), x0, w);
                 continue;
             }
-            bool dollars = startsWith(t, "$$"), begin = startsWith(t, "\\begin{");
+            bool dollars = startsWith(t, "$$"), begin = startsWith(t, "\\begin{");  // of a displayed formula or anything else
             if (dollars || begin) {
                 std::vector<std::string> body;
                 std::string stop = dollars ? "$$" : "\\end{" + t.substr(7, t.find('}') - 6);
-                std::string rest = dollars ? t.substr(2) : t;
+                std::string rest = dollars ? t.substr(2) : t, tail;
                 bool closed = false;
                 while (true) {
-                    if (size_t e = rest.find(stop); e != rest.npos) { rest = dollars ? rest.substr(0, e) : rest; closed = true; }
+                    if (size_t e = rest.find(stop); e != rest.npos) { tail = trim(rest.substr(e + stop.size())); rest = rest.substr(0, dollars ? e : e + stop.size()); closed = true; }
                     if (!trim(rest).empty()) body.push_back(rest);
                     i++;
                     if (closed || i >= n) break;
                     rest = in[i];
                 }
-                codeBlock(body, "latex", x0, w);
+                std::string tex;
+                for (auto& l : body) tex += (tex.empty() ? "" : "\n") + l;
+                if (Maths f; closed && maths && (dollars || formulaBlock(t)) && maths(tex, true, f)) {
+                    if (!f.key.empty()) { display(f, tex, x0, w, kText); y += after * 0.6f; }
+                } else codeBlock(body, "latex", x0, w);
+                if (!tail.empty()) { words(spans(tail), x0, w, 1, false, kText); y += after; }
                 continue;
             }
             size_t h = t.find_first_not_of('#');
@@ -508,7 +561,7 @@ struct Flow {
                 if (l.empty()) break;
                 if (!para.empty()) {
                     if (l.find_first_not_of('=') == l.npos || (l.find_first_not_of('-') == l.npos && l.size() > 1)) { heading = l[0] == '=' ? 1 : 2; i++; break; }
-                    if (rule(l) || startsWith(l, "```") || startsWith(l, "~~~") || startsWith(l, "$$") || l[0] == '>' || (l[0] == '#' && l.find("# ") != l.npos && l.find("# ") < 6)) break;
+                    if (rule(l) || startsWith(l, "```") || startsWith(l, "~~~") || startsWith(l, "$$") || formulaBlock(l) || l[0] == '>' || (l[0] == '#' && l.find("# ") != l.npos && l.find("# ") < 6)) break;
                     if (std::string b; item(in[i], b) && (!isdigit((unsigned char)l[0]) || b == "1.")) break;
                     para += '\n';
                 }
@@ -604,6 +657,12 @@ void App::dropNote(Document* d) {
     notes_.erase(it);
 }
 void App::trimNotes(bool lost) {
+    std::erase_if(formulas_, [&](auto& x) {
+        auto& f = x.second;
+        if (lost) f.shots.clear();
+        std::erase_if(f.shots, [&](auto& s) { if (now_ - s.used < 5) return false; if (s.id) platform_.dropImage(s.id); return true; });
+        return f.done && f.shots.empty() && now_ - f.used > 600;
+    });
     for (auto& [d, n] : notes_) {
         std::erase_if(n->images, [&](auto& x) {
             auto& v = x.second;
@@ -639,6 +698,74 @@ static size_t stampOf(std::initializer_list<double> v) {
     return h;
 }
 
+// ---------------------------------------------------------------- formulas
+
+const App::Formula* App::formula(const std::string& commands, const std::string& source) {
+    auto [it, fresh] = formulas_.try_emplace(commands + source);
+    auto& f = it->second;
+    f.used = now_;
+    if (fresh) wanted_.push_back({commands, source});
+    return f.done && f.at.page && f.at.error.empty() ? &f : nullptr;
+}
+void App::startFormulas() {
+    // Those with the same commands go together. A few dozen take LaTeX hardly longer than one.
+    while (!wanted_.empty()) {
+        std::vector<std::pair<std::string, std::string>> run;
+        std::string commands = wanted_[0].first;
+        std::erase_if(wanted_, [&](auto& x) { if (x.first != commands || run.size() >= 80) return false; run.push_back(x); return true; });
+        formulaRuns_.push_back(std::move(run));
+    }
+    if (formulaBusy_ || formulaRuns_.empty()) return;
+    formulaBusy_ = true;
+    auto run = std::move(formulaRuns_.front());
+    formulaRuns_.erase(formulaRuns_.begin());
+    std::vector<std::string> sources;
+    for (auto& x : run) sources.push_back(x.second);
+    compileFormulas(sources, run[0].first, [this, run, a = alive()](std::shared_ptr<std::string> pdf, std::vector<FormulaPage> pages) {
+        if (a.expired()) return;
+        formulaBusy_ = false;
+        // One that stops LaTeX takes the ones after it along. It is found by trying the halves again.
+        std::vector<std::pair<std::string, std::string>> again;
+        for (size_t i = 0; i < run.size(); i++) {
+            auto it = formulas_.find(run[i].first + run[i].second);
+            if (it == formulas_.end()) continue;
+            if (pages[i].again && run.size() > 1) { again.push_back(run[i]); continue; }
+            it->second.pdf = pdf;
+            it->second.at = pages[i];
+            it->second.done = true;
+        }
+        if (again.size() > 1) formulaRuns_.push_back({again.begin() + again.size() / 2, again.end()});
+        if (!again.empty()) { again.resize(std::max<size_t>(1, again.size() / 2)); formulaRuns_.push_back(std::move(again)); }
+        formulaRev_++;
+        touch();
+    });
+}
+void App::drawFormula(Canvas& c, const std::string& key, float x, float baseline, float k) {
+    auto it = formulas_.find(key);
+    if (it == formulas_.end()) { formulaRev_++; return touch(); }  // not seen for long: it is made again
+    if (!it->second.pdf) return;
+    auto& f = it->second;
+    f.used = now_;
+    const float point = 72 / 72.27f, scale = k * c.scale / point;  // a PDF has larger points than TeX
+    Color ink = theme().text;
+    auto same = [](Color a, Color b) { return a.r == b.r && a.g == b.g && a.b == b.b; };
+    Formula::Shot* shot = nullptr;
+    for (auto& s : f.shots) if (same(s.ink, ink) && (std::fabs(s.scale - scale) < 0.001f || (zoomPending_ && !shot))) shot = &s;  // stretched while the size is changing
+    if (!shot) {
+        Formula::Shot s;
+        s.id = platform_.loadFormula(*f.pdf, f.at.page, scale, ink, s.w, s.h);
+        s.scale = scale;
+        s.ink = ink;
+        f.shots.push_back(s);
+        shot = &f.shots.back();
+    }
+    shot->used = now_;
+    if (!shot->id) return;
+    float fit = scale / shot->scale / c.scale;
+    auto snap = [&](float v) { return std::round(v * c.scale) / c.scale; };
+    c.image(shot->id, {snap(x - kFormulaBorder * k), snap(baseline - (f.at.up + kFormulaBorder) * k), shot->w * fit, shot->h * fit});
+}
+
 // ---------------------------------------------------------------- layout
 
 static Drawn* fresh(std::map<std::string, Drawn>& all, const std::string& key, size_t stamp, double now, bool& build) {
@@ -656,8 +783,23 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
     float width = std::max(80.f, p.cellEnd - 10 - p.textX);
     auto m = c.metrics(fontCode_[0]);
     float lh = std::round((float)s.fontSize * 1.45f);
-    auto flow = [&] { return Flow{c, s, width, 0, std::max(8, int(width / cell_)), cell_, lh, std::round((lh + m.ascent - m.descent) / 2), fontCode_, {}, {}, {}, nullptr}; };
+    auto flow = [&] { return Flow{c, s, width, 0, std::max(8, int(width / cell_)), cell_, lh, std::round((lh + m.ascent - m.descent) / 2), fontCode_, {}, {}, {}, nullptr, nullptr}; };
     std::string tail = "/" + std::to_string((int)width);
+    const bool math = s.markdownMath && sys::canConfine();
+    if (math && n.commandsRev != d.revision) {
+        n.commandsRev = d.revision;
+        n.commands.clear();
+        for (auto& cell : cells) if (cell.type == 'm') n.commands += formulaCommands(cellSource(d, cell));
+    }
+    auto maths = [&](const std::string& tex, bool display, Flow::Maths& out) {
+        if (!math) return false;
+        std::string source = formulaSource(tex, display);
+        if (source.empty()) return !formulaCommands(tex).empty();
+        auto* f = formula(n.commands, source);
+        if (!f) return false;
+        out = {n.commands + source, f->at.w, f->at.up, f->at.down};
+        return true;
+    };
 
     // Growing outputs above must not move what is being looked at.
     auto old = e.note.cells;
@@ -679,13 +821,14 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
         bool inside = false;
         for (auto& k : e.cursors) inside |= k.head.line >= cell.first && k.head.line <= cell.last;
         b.formatted = cell.type == 'm' && (e.note.command || !inside);
-        size_t base = stampOf({width, s.fontSize, cell_, c.scale, (double)n.sizes, (double)std::hash<std::string>{}(s.uiFontFamily + s.fontFamily)});
+        size_t base = stampOf({width, s.fontSize, cell_, c.scale, (double)n.sizes, (double)formulaRev_, (double)math, (double)std::hash<std::string>{}(s.uiFontFamily + s.fontFamily)});
         if (b.formatted) {
             std::string source = cellSource(d, cell);
             bool build;
-            auto* v = fresh(n.drawn, cell.key + "m" + tail, base * 31 ^ std::hash<std::string>{}(source), now_, build);
+            auto* v = fresh(n.drawn, cell.key + "m" + tail, base * 31 ^ std::hash<std::string>{}(source + n.commands), now_, build);
             if (build) {
                 Flow f = flow();
+                f.maths = maths;
                 f.picture = [&](const std::string& link, float& w, float& h) -> size_t {
                     size_t id = 0;
                     if (startsWith(link, "attachment:")) {
@@ -715,6 +858,7 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
                     return id;
                 };
                 f.markdown(::split(source, '\n'), 0, width);
+                if (f.parts.empty() && !trim(source).empty()) f.codeBlock(::split(trim(source), '\n'), "latex", 0, width);  // only defines commands
                 if (f.parts.empty()) { f.words({{"Empty Markdown cell", "", false, true}}, 0, width, 1, false, kFaint); }
                 v->parts = std::move(f.parts);
                 v->plain = std::move(f.plain);
@@ -733,6 +877,7 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
             auto* v = fresh(n.drawn, cell.key + "o" + tail, base * 31 ^ stampOf({(double)r.rev, (double)open, (double)folded, (double)outs.size()}), now_, build);
             if (build) {
                 Flow f = flow();
+                f.maths = maths;
                 if (folded) {
                     Part more{Part::More, {0, 0, width, lh + 6}};
                     more.text = "Show output";
@@ -764,6 +909,7 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
                             f.parts.push_back(q);
                             f.y += h * k + 6;
                         } else if (data.find("text/markdown")) f.markdown(::split(whole(data["text/markdown"]), '\n'), 0, width);
+                        else if (const Json* tex = data.find("text/latex"); math && tex && startsWith(trim(whole(*tex)), "$")) f.markdown(::split(whole(*tex), '\n'), 0, width);  // as SymPy gives it
                         else if (data.find("text/plain")) f.output(whole(data["text/plain"]), kText, open);
                         else if (data.find("text/latex")) f.output(whole(data["text/latex"]), kText, open);
                         else if (data.find("text/html")) f.output(withoutTags(whole(data["text/html"])), kText, open);
@@ -779,6 +925,7 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
         b.bottom = y;
         e.note.cells.push_back(b);
     }
+    startFormulas();
     e.note.end = y;
     e.note.height = y + 52;
     std::string at = cells[d.cellAt(e.main().head.line)].key;
@@ -804,6 +951,7 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
 
 // Places are offsets into Drawn::plain, which does not depend on the width.
 static size_t offsetAt(const Part& p, float x, float cell) {
+    if (p.kind == Part::Formula) return x < p.box.x + p.box.w / 2 ? p.at : p.at + p.text.size();  // in one piece
     float left = p.box.x, from = 0;
     size_t i = 0, k = 0;
     while (i < p.text.size()) {
@@ -817,6 +965,7 @@ static size_t offsetAt(const Part& p, float x, float cell) {
 }
 static float edgeOf(const Part& p, size_t offset, float cell) {
     size_t n = std::min(offset > p.at ? offset - p.at : 0, p.text.size()), k = 0;
+    if (p.kind == Part::Formula) return p.box.x + (n ? p.box.w : 0);
     if (p.kind == Part::Grid) return p.box.x + visualColumn(p.text, n, 4) * cell;
     float x = 0;
     for (size_t i = 0; i < n && k < p.stops.size(); i = nextGrapheme(p.text, i)) x = p.stops[k++];
@@ -836,13 +985,14 @@ std::pair<size_t, size_t> App::partSpan(const Mouse& m) {
     const Part* best = nullptr;
     float down = 0, side = 0;
     for (auto& q : v->parts) {
-        if (q.kind != Part::Text && q.kind != Part::Grid) continue;
+        if (!q.prose()) continue;
         float top = q.box.y - q.up, dy = std::max({0.f, top - y, y - top - q.box.h}), dx = std::max({0.f, q.box.x - x, x - q.box.right()});
         if (!best || dy < down || (dy == down && dx < side)) { best = &q; down = dy; side = dx; }
     }
     if (!best) return {0, 0};
     size_t a = offsetAt(*best, x, cell_), b = a;
     auto& s = v->plain;
+    if (part_.clicks == 2 && best->kind == Part::Formula) return {best->at, best->at + best->text.size()};
     if (part_.clicks == 2) {
         if (a == best->at + best->text.size() && a > best->at) a--;
         while (a > 0 && (s[a] & 0xC0) == 0x80) a--;
@@ -912,18 +1062,19 @@ void App::drawParts(Canvas& c, Document& d, const std::string& key, bool output,
     bool chosen = part_.doc == &d && part_.key == key && part_.output == output && !partText().empty();
     for (auto& p : v->parts) {
         Box b{x + p.box.x, y + p.box.y, p.box.w, p.box.h};
-        bool text = p.kind == Part::Text || p.kind == Part::Grid;
-        if (text ? b.y < clip.y - 10 || b.y > clip.bottom() + 60 : b.bottom() < clip.y || b.y > clip.bottom()) continue;
+        bool text = p.prose();
+        if (text ? b.y - p.up + b.h < clip.y || b.y - p.up > clip.bottom() : b.bottom() < clip.y || b.y > clip.bottom()) continue;
         if (text) {
             if (mouse_.y >= b.y - p.up && mouse_.y < b.y - p.up + b.h && mouse_.x >= b.x && mouse_.x < b.right()) overPart_ = true;
             if (chosen && part_.a < p.at + p.text.size() && part_.b > p.at) {
                 float from = edgeOf(p, part_.a, cell_), to = edgeOf(p, part_.b, cell_);
                 // The space before the next word belongs to it
-                if (part_.b > p.at + p.text.size()) for (size_t k = &p - v->parts.data() + 1; k < v->parts.size(); k++) if (auto& q = v->parts[k]; q.kind == Part::Text || q.kind == Part::Grid) { if (q.box.y == p.box.y && q.box.x > to && part_.b >= q.at) to = q.box.x; break; }
+                if (part_.b > p.at + p.text.size()) for (size_t k = &p - v->parts.data() + 1; k < v->parts.size(); k++) if (auto& q = v->parts[k]; q.prose()) { if (q.box.y == p.box.y && q.box.x > to && part_.b >= q.at) to = q.box.x; break; }
                 c.rect({x + from, b.y - p.up, to - from, b.h}, t.selection);
             }
         }
-        if (p.kind == Part::Text) c.text(p.font, b.x, b.y, p.text, colour(p.ink));
+        if (p.kind == Part::Formula) drawFormula(c, p.formula, b.x, b.y, p.zoom);
+        else if (p.kind == Part::Text) c.text(p.font, b.x, b.y, p.text, colour(p.ink));
         else if (p.kind == Part::Grid) c.grid(p.font, b.x, b.y, cell_, p.text, colour(p.ink));
         else if (p.kind == Part::Rect) c.rect(b, colour(p.ink), p.box.w < 4 ? 1.5f : p.box.h < 30 ? 4.f : 8.f);
         else if (p.kind == Part::Rule) c.line(b.x, b.y + 0.5f, b.right(), b.y + 0.5f, colour(p.ink), 1);

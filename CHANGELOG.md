@@ -7,6 +7,7 @@
 - Errors, completion and navigation for C, C++ and Python; checks for Common Lisp, LaTeX and BibTeX
 - Code inside Python's f-strings is coloured and completed
 - LaTeX typing help, with previews of formulas, TikZ pictures and tables on hover
+- LaTeX formulas typeset in the Markdown and outputs of notebooks, and on hover in Markdown files
 - File tree with file operations, project search, terminal and command palette
 - Editor grid with drag and drop
 - Terminals as tabs in the grid, next to files, and a menu on tabs
@@ -15,6 +16,7 @@
 - Pictures in tabs, and SVG as picture and text side by side
 - Jupyter notebooks: cells, outputs, Markdown and plots, run by the Python of the project, with Run All and the other usual commands above the cells and outputs you can select and copy
 - Terminals can be resized and moved to the sides of the window with the mouse, and long lines wrap again
+- Programs in the terminal can use the mouse
 - Your own commands in the palette: `/run`, `/lint`, `/format` and what you add to `"commands"`, depending on the open file, with flags passed on and suggested
 - Zooming leaves the left edge of the text where it is
 - A search typed right after opening a folder no longer comes back empty

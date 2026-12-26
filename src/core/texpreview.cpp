@@ -179,11 +179,14 @@ std::string texSource(const TexSetup& s, const TexShot& shot, const std::string&
 }
 
 void compileTex(const std::string& source, const TexSetup& s, std::function<void(std::string, std::string)> done) {
+    runTex(source, s, [done](std::string pdf, std::string error, const std::string&) { done(pdf, error); });
+}
+void runTex(const std::string& source, const TexSetup& s, std::function<void(std::string, std::string, const std::string&)> done) {
     std::string prog = findProgram(s.engine);
-    if (prog.empty()) return done("", s.engine + " is not installed. " + sys::installHint("latex"));
-    if (!sys::canConfine()) return done("", "No preview: this system cannot keep LaTeX from changing files");
+    if (prog.empty()) return done("", s.engine + " is not installed. " + sys::installHint("latex"), "");
+    if (!sys::canConfine()) return done("", "No preview: this system cannot keep LaTeX from changing files", "");
     std::string where = sys::tempFolder("nib-tex");
-    if (where.empty()) return done("", "Could not create a temporary folder");
+    if (where.empty()) return done("", "Could not create a temporary folder", "");
     writeTextFile(where + "/p.tex", source);
     // LuaLaTeX needs a folder for its font index, which takes seconds to rebuild.
     std::string cache = (sys::cacheFolder().empty() ? where : sys::cacheFolder()) + "/tex";
@@ -204,7 +207,7 @@ void compileTex(const std::string& source, const TexSetup& s, std::function<void
         if (status == -2) error = "LaTeX took too long";
         bool ok = status != -2 && fileExists(pdf) && sys::fileInfo(pdf)->size > 0;
         if (!ok && error.empty()) error = "LaTeX produced no output";
-        done(ok ? pdf : "", error);
+        done(ok ? pdf : "", error, out);
         std::error_code ignored;
         std::filesystem::remove_all(sys::native(where), ignored);
     }, 15000);

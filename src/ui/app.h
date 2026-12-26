@@ -13,6 +13,7 @@
 #include "grid.h"
 #include "lsp.h"
 #include "project.h"
+#include "formula.h"
 #include "terminal.h"
 #include "texlint.h"
 #include "texpreview.h"
@@ -58,6 +59,8 @@ public:
     virtual void windowTitle(const std::string& title, const std::string& path, bool edited) = 0;
     virtual void fullScreen() = 0;
     // Loads a PDF page or picture for Canvas::image. Empty margins are cut off when trim is set. Returns 0 on failure.
+    // Draws a page of a PDF in memory: scale in pixels per point, black turned into ink. Only asked for where programs can be confined.
+    virtual int loadFormula(const std::string& pdf, int page, float scale, Color ink, int& w, int& h) { return 0; }
     virtual int loadImage(const std::string& path, float zoom, bool trim, float& w, float& h) = 0;
     // Reads a picture without holding up the window, then calls back on the main thread.
     virtual void loadPicture(const PictureRequest& q, std::function<void(LoadedPicture)> done) = 0;
@@ -144,7 +147,7 @@ private:
         std::string python, pythonKey;  // version the servers check against, and what it was derived from
     };
     enum class Focus { Editor, Terminal, Palette, Find, Replace, Search, Tree, Problems, Scm, ScmText };
-    struct Hot { Box box; int layer; std::function<void(const Mouse&)> down; std::function<void(float, float)> wheel; bool hand; std::function<void()> menu = nullptr; };
+    struct Hot { Box box; int layer; std::function<void(const Mouse&)> down; std::function<void(float, float)> wheel; bool hand; std::function<void()> menu = nullptr; Terminal* shell = nullptr; };
 
     // ---- app.cpp: state, files, commands, input
     void registerCommands();
@@ -292,6 +295,23 @@ private:
     Note& noteOf(Document& d);
     void dropNote(Document* d);
     void trimNotes(bool lost);
+    // Formulas in Markdown. They are compiled together after a frame that asked for new ones.
+    struct Formula {
+        struct Shot { int id = 0, w = 0, h = 0; float scale = 0; Color ink; double used = 0; };
+        std::shared_ptr<std::string> pdf;
+        FormulaPage at;
+        bool done = false;
+        std::vector<Shot> shots;  // for the sizes and colours it is seen in
+        double used = 0;
+    };
+    std::map<std::string, Formula> formulas_;  // by commands and source
+    std::vector<std::pair<std::string, std::string>> wanted_;
+    std::vector<std::vector<std::pair<std::string, std::string>>> formulaRuns_;
+    bool formulaBusy_ = false;
+    int formulaRev_ = 0;
+    const Formula* formula(const std::string& commands, const std::string& source);  // null until it can be shown
+    void startFormulas();
+    void drawFormula(Canvas& c, const std::string& key, float x, float baseline, float k);
     void layoutCells(Canvas& c, Pane& p, Editor& e);
     void drawCells(Canvas& c, int pane, double scroll);
     void drawParts(Canvas& c, Document& d, const std::string& key, bool output, float x, float y, const Box& clip);
@@ -407,6 +427,9 @@ private:
     void drawTerminal(Canvas& c, Dock d);
     void drawScreen(Canvas& c, int i, Box g, Color back);
     void scrollTerminal(int i, float dy);
+    struct { std::weak_ptr<Terminal> shell; int button = 3; Pos cell{-1, -1}; } report_;  // the mouse as told to a program
+    bool reports(int i) const;  // the program in it wants the mouse
+    bool reportMouse(int i, Screen::MouseEvent e, int button, const Mouse& m);
     void drawProblems(Canvas& c);
     void drawPalette(Canvas& c);
     void drawFind(Canvas& c);
@@ -507,7 +530,7 @@ private:
     int layer_ = 0;
     Mouse mouse_;
     bool mouseIn_ = false, hand_ = false, overText_ = false, active_ = true;
-    enum class Drag { None, Text, Word, Line, Column, Scrollbar, Terminal, Field, Item, Divider, Picture, Panel, Part } drag_ = Drag::None;
+    enum class Drag { None, Text, Word, Line, Column, Scrollbar, Terminal, Field, Item, Divider, Picture, Panel, Part, Report } drag_ = Drag::None;
     Pos dragAnchor_;
     Range dragRange_;
     double dragCell_ = 0;
