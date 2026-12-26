@@ -694,16 +694,24 @@ void App::closePalette(bool cancelled) {
     if (focus_ == Focus::Palette) focus_ = Focus::Editor;
     touch();
 }
+void App::fillPalette(const std::string& text) {
+    pal_.input = makeField(text);
+    pal_.input->setCursor(pal_.input->doc->end());
+    refreshPalette();
+    touch();
+}
 void App::refreshPalette() {
     std::string q = pal_.input->doc->text();
     pal_.shown.clear();
     // One box for everything, switched by prefix as in VS Code.
-    if (pal_.mode == PMode::Files || pal_.mode == PMode::Commands || pal_.mode == PMode::Line || pal_.mode == PMode::Symbols) {
-        PMode m = startsWith(q, ">") ? PMode::Commands : startsWith(q, ":") ? PMode::Line : startsWith(q, "@") ? PMode::Symbols : PMode::Files;
+    if (pal_.mode == PMode::Files || pal_.mode == PMode::Commands || pal_.mode == PMode::Slash || pal_.mode == PMode::Line || pal_.mode == PMode::Symbols) {
+        if (startsWith(q, ">") && startsWith(trim(q.substr(1)), "/")) q.erase(0, q.find('/'));  // typed into the list of commands
+        PMode m = startsWith(q, "/") ? PMode::Slash : startsWith(q, ">") ? PMode::Commands : startsWith(q, ":") ? PMode::Line : startsWith(q, "@") ? PMode::Symbols : PMode::Files;
         if (m == PMode::Symbols && pal_.mode != m && pal_.all.empty()) { pal_.mode = m; symbols(); return; }
         if (m != pal_.mode) pal_.all.clear();
         pal_.mode = m;
-        if (m != PMode::Files) q = trim(q.substr(1));
+        if (m == PMode::Slash) q.erase(0, std::min(q.find_first_not_of(' ', 1), q.size()));  // a space at the end asks for flags
+        else if (m != PMode::Files) q = trim(q.substr(1));
     }
     auto rank = [&](std::vector<PItem>& items, bool detailToo) {
         for (auto& it : items) {
@@ -753,11 +761,15 @@ void App::refreshPalette() {
             break;
         }
         case PMode::Commands:
-            if (pal_.all.empty())
+            if (pal_.all.empty()) {
+                for (auto& [n, lines] : config_.settings.commands)
+                    if (slashFor(n)) pal_.all.push_back({"/" + n, "", keyFor("/" + n), {}, [this, n = n] { runSlash(n, ""); }, nullptr});
                 for (auto& [id, c] : commands_) if (!c.title.empty()) pal_.all.push_back({c.title, "", keyFor(id), {}, [this, id = id] { run(id); }, nullptr});
+            }
             if (q.empty()) std::sort(pal_.all.begin(), pal_.all.end(), [](auto& a, auto& b) { return a.label < b.label; });
             rank(pal_.all, false);
             break;
+        case PMode::Slash: listSlash(q); break;
         case PMode::Line:
             if (auto* e = editor()) {
                 int l = atoi(q.c_str()), col = q.find(':') == std::string::npos ? 1 : atoi(q.c_str() + q.find(':') + 1), n = e->doc->lineCount();
@@ -994,7 +1006,7 @@ bool App::prepareQuit() {
     return true;
 }
 void App::tick(double now) {
-    if (!now_) toast_.until += now;  // a message from before the clock was known
+    if (!now_ && toast_.until > 0) toast_.until += now;  // a message from before the clock was known
     now_ = now;
     bool on = !config_.settings.cursorBlink || fmod(now - blinkFrom_, 1.06) < 0.53;
     if (on != blinkOn_ && active_) { blinkOn_ = on; touch(); }
@@ -1146,10 +1158,17 @@ bool App::listKey(const std::string& k) {
         if (k == "f2") { run("renameFile"); return true; }
         if (k == words::kDeleteKey) { run("deleteFile"); return true; }
     }
+    if (k == "tab" && focus_ == Focus::Palette && pal_.mode == PMode::Slash) {  // completes the name or the flag
+        std::string to = *sel < n ? pal_.shown[*sel].fill : "";
+        for (auto& x : pal_.shown) if (to.empty()) to = x.fill;
+        if (!to.empty()) fillPalette(to);
+        return true;
+    }
     if (k != "enter") return false;
     if (focus_ == Focus::Palette) {
         if (pal_.mode == PMode::Prompt) { auto f = pal_.done; std::string v = pal_.input->doc->text(); closePalette(false); if (f) f(v); return true; }
         if (*sel >= n) { pal_.enter = pal_.loading; return true; }
+        if (!pal_.shown[*sel].run && !pal_.shown[*sel].fill.empty()) { fillPalette(std::string(pal_.shown[*sel].fill)); return true; }
         auto f = pal_.shown[*sel].run;
         pal_.themeBefore.clear();
         closePalette(false);
@@ -1286,6 +1305,11 @@ void App::afterCommand(bool reveal) {
     touch();
 }
 void App::run(const std::string& id) {
+    if (startsWith(id, "/")) {  // a shortcut can carry arguments, as in "/run --fast"
+        size_t space = id.find(' ');
+        runSlash(id.substr(1, space == std::string::npos ? space : space - 1), space == std::string::npos ? "" : trim(id.substr(space)));
+        return touch();
+    }
     auto it = commands_.find(id);
     if (it == commands_.end()) return toast("Unknown command: " + id, true);
     auto fn = it->second.fn;
@@ -1637,7 +1661,7 @@ std::string App::debugState() const {
     j.set("panes", (int)panes_.size());
     { std::vector<std::string> n; for (auto& p : panes_) { std::string t; for (int i = 0; i < (int)p.tabs.size(); i++) t += (i ? "," : "") + std::string(i == p.active ? "*" : "") + p.tabs[i]->doc->name(); n.push_back(t); } j.set("grid", grid_.describe(n)); }
     if (auto* e = editor()) {
-        j.set("file", e->doc->name()); j.set("text", e->doc->text()); j.set("dirty", e->doc->dirty());
+        j.set("file", e->doc->name()); j.set("textLeft", (int)std::round(panes_[activePane_].textX)); j.set("text", e->doc->text()); j.set("dirty", e->doc->dirty());
         j.set("line", e->main().head.line + 1); j.set("col", e->main().head.col + 1); j.set("cursors", (int)e->cursors.size());
         Json d = Json::array();
         for (auto* g : e->doc->allDiagnostics()) d.a.push_back(std::to_string(g->range.start.line + 1) + " " + g->source + ": " + g->message);

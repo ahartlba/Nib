@@ -121,6 +121,11 @@ void Terminal::write(const std::string& s) {
     { std::lock_guard g(io_->m); io_->input += s; }
     io_->cv.notify_all();
 }
+bool Terminal::busy() const {
+    std::lock_guard g(io_->m);
+    pid_t front = io_->closed ? -1 : tcgetpgrp(io_->fd);
+    return front > 0 && front != io_->pid;
+}
 void Terminal::resize(int c, int r) {
     if (c == screen.cols && r == screen.rows) return;
     screen.resize(c, r);

@@ -19,7 +19,10 @@ struct App::Kernel {
 std::string App::notebookPython(const Document& d) const {
     std::string set = config_.settings.notebookPython;
     if (!set.empty()) return startsWith(set, "~/") ? sys::home() + set.substr(1) : set;
-    PythonEnv env = pythonEnv(d.path.empty() ? root_ : pythonRoot(d.path, root_));
+    return projectPython(d.path);
+}
+std::string App::projectPython(const std::string& path) const {
+    PythonEnv env = pythonEnv(path.empty() ? root_ : pythonRoot(path, root_));
     if (endsWith(env.source, "/pyvenv.cfg")) {
         std::string p = dirName(env.source) + (sys::kWindows ? "/Scripts/python.exe" : "/bin/python");
         if (fileExists(p)) return p;

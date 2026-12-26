@@ -425,6 +425,31 @@ static const char* kSettingsTemplate = R"J(// Nib settings. Saved changes apply 
   "git.blameLine": true,             // who changed the line, as a note after it
   "git.blameHover": true,            // the same with the full message on hover
 
+  // Your own commands: type /run or /lint in the palette. What happens depends on the open file.
+  // Keys are languages or patterns, "*" is for every other file. See README.md for every ${...}.
+  "commands": {
+    "run": {
+      "python": "${python} ${file}"
+      // "cpp": "cmake --build build && ./build/app",
+      // "*.test.py": "pytest ${file}"
+    },
+    "lint": {
+      // "flags" are suggested when you type /lint and a space. You can type any other flag too.
+      "python": {
+        "run": "ruff check ${file}",
+        "flags": {
+          "--fix": "Repair what is safe to repair",
+          "--unsafe-fixes": "With --fix, also repairs that can change what the code does",
+          "--diff": "Show the repairs without making them",
+          "--select=": "Only these rules, such as E,F",
+          "--ignore=": "Without these rules",
+          "--watch": "Check again after every change"
+        }
+      }
+    }
+    // "build": "make"                // the same for every file
+  },
+
   // Per language overrides. "servers" lists the language servers to start.
   "languages": {
     "python": {
@@ -545,6 +570,46 @@ struct Reader {
             else if (k == "git.enabled") b(k, v, s.gitEnabled);
             else if (k == "git.blameLine") b(k, v, s.gitBlameLine);
             else if (k == "git.blameHover") b(k, v, s.gitBlameHover);
+            else if (k == "commands") {
+                if (!allow(k)) continue;
+                if (!v.isObject()) { bad(k, "an object such as { \"run\": { \"python\": \"python3 ${file}\" } }"); continue; }
+                for (auto& [typed, c] : v.o) {
+                    std::string name = startsWith(typed, "/") ? typed.substr(1) : typed, full = "commands." + name;
+                    if (name.empty() || !std::all_of(name.begin(), name.end(), [](unsigned char x) { return isalnum(x) || x == '-' || x == '_'; })) { problems.push_back(file + ": \"" + typed + "\" cannot be a command, use letters, digits, - and _"); continue; }
+                    auto& lines = s.commands[name];
+                    if (c.isString()) lines = {{"*", c.s, {}}};  // the same for every file
+                    else if (c.isObject()) for (auto& [key, line] : c.o) {
+                        if (!isFilePattern(key) && !langById(key)) { problems.push_back(file + ": \"" + key + "\" in \"" + full + "\" is neither a language nor a pattern such as \"*.py\""); continue; }
+                        if (!line.isString() && !line.isNull() && !line.isObject()) { bad(full + "." + key, "text, or an object with \"run\" and \"flags\""); continue; }
+                        SlashLine now{key, "", {}};
+                        for (auto& x : lines) if (x.key == key) now = x;
+                        // The flags stay as long as the line does
+                        auto change = [&](const std::string& to) { if (to != now.line) now.flags.clear(); now.line = to; };
+                        if (!line.isObject()) change(line.str());
+                        else {
+                            if (auto* r = line.find("run")) { if (r->isString()) change(r->s); else bad(full + "." + key + ".run", "text"); }
+                            for (auto& [part, value] : line.o) {
+                                if (part == "run") continue;
+                                if (part != "flags") { problems.push_back(file + ": unknown setting \"" + full + "." + key + "." + part + "\""); continue; }
+                                now.flags.clear();
+                                auto add = [&](const std::string& flag, const Json& note) {
+                                    if (flag.empty() || std::any_of(flag.begin(), flag.end(), [](unsigned char x) { return x <= ' ' || x == 0x7F; })) bad(full + "." + key + ".flags", "flags without spaces, such as \"--fix\"");
+                                    else now.flags.push_back({flag, note.str()});
+                                };
+                                if (value.isArray()) for (auto& f : value.a) add(f.str(), Json());
+                                else if (value.isObject()) for (auto& [f, note] : value.o) add(f, note);
+                                else if (!value.isNull()) bad(full + "." + key + ".flags", "a list such as [\"--fix\"], or an object with a note for each flag");
+                            }
+                            if (trim(now.line).empty()) bad(full + "." + key, "an object with \"run\", the line to run");
+                        }
+                        std::erase_if(lines, [&, k = key](auto& x) { return x.key == k; });
+                        lines.push_back(std::move(now));
+                    } else if (!c.isNull()) bad(full, "text, or an object with a line for each kind of file");
+                    else lines.clear();
+                    std::erase_if(lines, [](auto& x) { return trim(x.line).empty(); });  // "" takes one away
+                    if (lines.empty()) s.commands.erase(name);
+                }
+            }
             else if (k == "languages") {
                 for (auto& [id, l] : v.o) {
                     if (!langById(id)) { problems.push_back(file + ": unknown language \"" + id + "\""); continue; }

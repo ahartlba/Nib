@@ -65,6 +65,7 @@ public:
     ~Terminal();
     void write(const std::string& s);
     void resize(int cols, int rows);
+    bool busy() const;  // a program runs in the shell
     Screen screen{80, 24};
     bool exited = false;
     std::string name;

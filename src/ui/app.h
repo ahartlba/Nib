@@ -300,6 +300,7 @@ private:
     struct Kernel;
     std::map<Document*, std::shared_ptr<Kernel>> kernels_;
     std::string notebookPython(const Document& d) const;
+    std::string projectPython(const std::string& path) const;  // the interpreter a file belongs to
     Kernel& kernel(Document& d);
     const Kernel* kernelOf(const Document& d) const;
     std::string kernelState(const Document& d) const;
@@ -354,14 +355,18 @@ private:
     bool authors_ = false;
 
     // ---- palette and panels
-    enum class PMode { Files, Commands, Symbols, Line, Themes, Language, Places, Prompt };
-    struct PItem { std::string label, detail, right; std::vector<int> hits; std::function<void()> run, preview; int score = 0; };
+    enum class PMode { Files, Commands, Slash, Symbols, Line, Themes, Language, Places, Prompt };
+    struct PItem { std::string label, detail, right; std::vector<int> hits; std::function<void()> run, preview; int score = 0; std::string fill = {}; };  // fill: what Tab puts into the box
     void openPalette(PMode m, const std::string& text = "");
     std::string fileTarget() const;       // what file commands act on: the right-clicked item, the tree's selection or the open file
     void fileMenu(const std::string& path);
     void moved(const std::string& from, const std::string& to);
     void prompt(const std::string& title, const std::string& value, std::function<void(const std::string&)> done);
     void refreshPalette();
+    const SlashLine* slashFor(const std::string& name);  // what /name does for the open file
+    void listSlash(const std::string& typed);
+    void fillPalette(const std::string& text);
+    void runSlash(const std::string& name, const std::string& args);
     void closePalette(bool cancelled);
     void openFind(bool replace);
     void updateFind(bool jump);
@@ -459,7 +464,7 @@ private:
     struct { bool open = false, automatic = false; std::vector<TreeRow> rows; std::set<std::string> expanded; std::string target; int sel = 0; float scroll = 0, anim = 0; } tree_;
     struct { bool open = false; int sel = 0; float scroll = 0, anim = 0; } problems_;
     // Terminals start at the bottom. Each can be dragged to a side of the window, by its name.
-    struct TermView { std::shared_ptr<Terminal> t; Dock dock = Dock::Bottom; float scroll = 0; std::optional<std::pair<Pos, Pos>> sel; };
+    struct TermView { std::shared_ptr<Terminal> t; Dock dock = Dock::Bottom; float scroll = 0; std::optional<std::pair<Pos, Pos>> sel; bool commands = false, waiting = false; };  // commands: for /run and the like, waiting: for its prompt
     struct TermPanel { float size = 0, anim = 0; Box grid, box; const Terminal* front = nullptr; };  // size: 0 is the usual one
     struct { bool open = false; std::vector<TermView> tabs; int active = 0; TermPanel panels[3]; float cell = 8, line = 16; } term_;
     TermPanel& panel(Dock d) { return term_.panels[(int)d]; }
@@ -486,7 +491,7 @@ private:
     bool moving_ = false, blinkOn_ = true;
     bool follow_ = false;  // a list scrolls to its selection, after a key
     Box caret_, work_;
-    float width_ = 1000, height_ = 700, cell_ = 8, lineH_ = 21, uiScale_ = 1;
+    float width_ = 1000, height_ = 700, cell_ = 8, columnCell_ = 0, lineH_ = 21, uiScale_ = 1;
     struct { Document* doc = nullptr; int rev = -1; Pos at; std::optional<Pos> a, b; } bracket_;
     int fontUi_ = 0, fontUiBold_ = 0, fontSmall_ = 0, fontTitle_ = 0, fontCode_[4] = {}, fontTerm_[4] = {};
     std::weak_ptr<bool> alive() const { return alive_; }

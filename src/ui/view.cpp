@@ -166,9 +166,10 @@ void App::layout(Canvas& c) {
         fontTerm_[i] = c.font({tf, (float)s.terminalFontSize, (i & 1) != 0, (i & 2) != 0, false});
     }
     auto snap = [&](float v) { return std::round(v * c.scale) / c.scale; };
-    float old = lineH_;
+    float old = lineH_, oldCell = cell_;
     cell_ = std::max(2.f, snap(c.metrics(fontCode_[0]).advance));
     lineH_ = std::round((float)(s.fontSize * s.lineHeight));
+    if (oldCell != cell_) for (auto& p : panes_) for (auto& t : p.tabs) for (double* x : {&t->targetX, &t->scrollX}) *x *= cell_ / oldCell;
     if (old != lineH_ && old > 0)
         for (auto& p : panes_) {
             // Zooming by hand keeps the line under the pointer where it is.
@@ -217,7 +218,7 @@ void App::placePanes() {
 }
 bool App::frame(Canvas& c, double now) {
     dt_ = (float)std::clamp(now - last_, 0.0, 0.05);
-    if (!now_) toast_.until += now;  // a message from before the clock was known
+    if (!now_ && toast_.until > 0) toast_.until += now;  // a message from before the clock was known
     last_ = now_ = now;
     moving_ = false;
     hand_ = overText_ = false;
@@ -378,14 +379,18 @@ void App::drawPane(Canvas& c, int pi) {
     float small = cell_ * 0.92f;
     float gutter = (s.lineNumbers == "off" ? 0 : d.view ? (2 * digits + 1) * cell_ : digits * small) + 34 + names;
     if (note) gutter = 72;
-    float full = gutter + s.centeredColumns * cell_;
+    // Zooming scales the text and leaves its left edge in place, so the column is placed for the size it had at first.
+    if (columnCell_ <= 0) columnCell_ = cell_;
+    float resting = gutter - (s.lineNumbers == "off" || note ? 0 : (d.view ? 2 * digits + 1 : digits * 0.92f) * (cell_ - columnCell_));
+    float full = resting + s.centeredColumns * columnCell_;
     float left = s.centered && p.box.w >= work_.w - 1 && p.box.w > full ? (p.box.w - full) / 2 : 6;
+    left = std::max(2.f, left + resting - gutter);  // larger line numbers grow to the left
     p.textX = std::round(p.box.x + left + gutter);
     float right = p.box.right() - 12;
     if (note) {
         // Cells sit in the middle, with room for their numbers on the left and as much on the right.
         const float side = 64, pad = 14;
-        float wide = p.box.w - 2 * side, most = s.centeredColumns * cell_ + 2 * pad;
+        float wide = p.box.w - 2 * side, most = s.centeredColumns * columnCell_ + 2 * pad;
         bool middle = s.centered && wide > 420;
         float margin = middle ? side + std::max(0.f, wide - most) / 2 : side;
         p.textX = std::round(p.box.x + margin) + pad;
@@ -1008,7 +1013,7 @@ void App::drawPalette(Canvas& c) {
     float maxS = std::max(0.f, (n - rows) * rowH);
     card(c, b, 14, [this, maxS](float, float dy) { pal_.scroll = std::clamp(pal_.scroll + dy, 0.f, maxS); });
     if (titled) c.text(fontSmall_, b.x + 20, b.y + 23, fit(c, fontSmall_, pal_.title, w - 40), t.muted);
-    const char* hint = pal_.mode == PMode::Files ? (root_.empty() ? "Go to a recent file, or type > for commands" : "Go to file, or type > for commands, @ for symbols, : for a line") : pal_.mode == PMode::Themes ? "Choose a theme" : pal_.mode == PMode::Language ? "Choose a language" : pal_.mode == PMode::Places ? "Filter" : "";
+    const char* hint = pal_.mode == PMode::Files ? (root_.empty() ? "Go to a recent file, or type > for commands" : "Go to file, or type > for commands, / for your own, @ for symbols, : for a line") : pal_.mode == PMode::Themes ? "Choose a theme" : pal_.mode == PMode::Language ? "Choose a language" : pal_.mode == PMode::Places ? "Filter" : "";
     drawField(c, *pal_.input, {b.x + 20, b.y + headH - fieldH + 8, w - 40, fieldH - 16}, hint, focus_ == Focus::Palette, Focus::Palette);
     if (none) c.text(fontUi_, b.x + 20, b.y + headH + 18, pal_.mode == PMode::Files && indexing_ ? "Reading the folder\u2026" : "Nothing matches", t.faint);
     if (rows) {

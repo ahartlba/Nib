@@ -6,6 +6,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "commands.h"
 #include "system.h"
 #include "json.h"
 #include "syntax.h"
@@ -59,6 +60,7 @@ struct Settings {
     std::string shell, notebookPython;
     bool gitEnabled = true, gitBlameLine = true, gitBlameHover = true;
     std::map<std::string, LangSettings> languages;
+    std::map<std::string, SlashLines> commands = defaultSlashCommands();  // typed as /name in the palette
     LangSettings forLang(const std::string& id) const;
 };
 

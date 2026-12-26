@@ -74,7 +74,7 @@ Right-click in the file tree for new files and folders, rename, duplicate, move 
 
 ## Settings
 
-`⌘,` opens `~/.config/nib/settings.json`. Comments and trailing commas are fine, and changes apply when you save. A project can override most settings in `.nib/settings.json`. It cannot set `terminal.shell`, `notebook.python`, `lint.sbclPath`, `lint.chktexPath` or language `servers`, because a downloaded project could otherwise start programs on your Mac.
+`⌘,` opens `~/.config/nib/settings.json`. Comments and trailing commas are fine, and changes apply when you save. A project can override most settings in `.nib/settings.json`. It cannot set `commands`, `terminal.shell`, `notebook.python`, `lint.sbclPath`, `lint.chktexPath` or language `servers`, because a downloaded project could otherwise start programs on your Mac.
 
 | Setting | Default | Values |
 | --- | --- | --- |
@@ -119,7 +119,52 @@ Right-click in the file tree for new files and folders, rename, duplicate, move 
 | `git.enabled` | `true` | Everything git, change marks beside the line numbers included |
 | `git.blameLine` | `true` | Who last changed the line, as a note after it |
 | `git.blameHover` | `true` | The same on hover, with the full message |
+| `commands` | `/run`, `/lint` | Your own commands, see below |
 | `languages` | | Per language `tabSize`, `insertSpaces`, `formatOnSave`, `servers` |
+
+## Your own commands
+
+Open the palette with `⌘P` or `⇧⌘P` and type `/`. `/run` and `/lint` are there from the start; `"commands"` in `settings.json` changes them and adds more:
+
+```jsonc
+"commands": {
+  "run": {
+    "python": "${python} ${file}",                  // a language
+    "cpp": "cmake --build build && ./build/app",
+    "*.test.py": "pytest ${file}",                  // a pattern for the name, or "src/*.py" for the path
+    "*": "make run"                                 // every other file
+  },
+  "lint": { "cpp": "clang-tidy ${file}", "python": "ruff check ${file}" },
+  "build": "make",                                  // the same for every file
+  "format": ">editor.action.formatDocument"         // > runs a command of Nib
+}
+```
+
+The longest matching pattern wins, then the language, then `"*"`. Your lines are added to the built-in ones, and `""` takes one away. The file is saved first, then the line runs in a terminal in the project's folder. What you type after the name is passed on: `/run --fast` adds `--fast` at the end, or where the line has `${args}`. Nothing is checked, so a flag that does not exist gets its error from the program itself.
+
+After `/lint` and a space, the palette suggests flags. `⇥` completes one, `↩` runs the command. Which ones it suggests is up to your settings, as a list or with a note for each:
+
+```jsonc
+"lint": {
+  "python": {
+    "run": "ruff check ${file}",
+    "flags": { "--fix": "Repair what is safe to repair", "--select=": "Only these rules" }  // = waits for a value
+  },
+  "cpp": { "run": "clang-tidy ${file}", "flags": ["--fix", "--checks="] }
+}
+```
+
+`/lint` for Python has a few from the start. Leave out `"run"` to keep the line and only change its flags.
+
+| Placeholder | |
+| --- | --- |
+| `${file}`, `${relativeFile}` | The open file, in full or from the project's folder |
+| `${fileBasename}`, `${fileBasenameNoExtension}`, `${fileExtname}` | `main.cpp`, `main`, `.cpp` |
+| `${fileDirname}`, `${workspaceFolder}` | The folder of the file, and of the project |
+| `${lineNumber}` | Where the caret is |
+| `${python}` | The project's Python, its virtual environment first |
+
+Names with spaces and other special characters are quoted for you. For a shortcut, put the command in `keybindings.json`: `{ "key": "cmd+r", "command": "/run" }`.
 
 ## Themes
 

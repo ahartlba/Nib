@@ -549,11 +549,51 @@ static void testConfig(const std::string& dir) {
         EQ(pythonRoot(p + "/sub/a.py", p), p);
         EQ(pythonVersionIn(">= 13.3, 3.13"), "3.13");
     }
+    {
+        // Commands for the palette: what fits best wins, and "" takes a line away.
+        writeTextFile(c.settingsPath(), R"({"commands": {"run": {"cpp": "make", "*.test.py": "pytest ${file}", "src/*.py": "s", "go": ""}, "/build": "make all", "bad name": "x", "lint": {"klingon": "x", "python": 3}, "gone": {}}})");
+        c.load("");
+        CHECK(c.problems.size() == 3 && c.settings.commands.size() == 3);
+        auto line = [&](const char* name, const char* rel, const char* lang) { auto* l = slashLine(c.settings.commands[name], std::string("/p/") + rel, rel, lang); return l ? l->line : std::string("-"); };
+        EQ(line("run", "a.py", "python"), "${python} ${file}"); EQ(line("run", "src/a.test.py", "python"), "pytest ${file}"); EQ(line("run", "src/a.py", "python"), "s");
+        EQ(line("run", "a.cpp", "cpp"), "make"); EQ(line("run", "a.go", "go"), "-"); EQ(line("run", "a.ipynb", ""), ">notebook.execute");
+        EQ(line("build", "a.go", "go"), "make all"); EQ(line("lint", "a.py", "python"), "ruff check ${file}");
+        // Flags to suggest: a list or with notes, and the built-in ones stay as long as the line does
+        auto flags = [&](const char* name, const char* lang) { std::string r; auto* l = slashLine(c.settings.commands[name], "/p/a", "a", lang); if (l) for (auto& [f, note] : l->flags) r += f + (note.empty() ? "" : ":" + note) + " "; return r; };
+        CHECK(flags("lint", "python").find("--fix:") == 0);
+        writeTextFile(c.settingsPath(), R"({"commands": {"lint": {"python": "ruff check ${file}", "cpp": {"run": "tidy", "flags": ["--fix", "-p="]}, "latex": {"flags": {"-q": "quiet", "-v": ""}}}, "run": {"python": {"run": "py ${file}"}}, "all": {"*": {"run": "make", "flags": ["-j"]}}}})");
+        c.load("");
+        CHECK(c.problems.empty() && flags("lint", "python").find("--fix:") == 0);
+        EQ(flags("lint", "cpp"), "--fix -p= "); EQ(line("lint", "a.cpp", "cpp"), "tidy"); EQ(flags("lint", "latex"), "-q:quiet -v "); EQ(line("lint", "a.tex", "latex"), "chktex ${file}"); EQ(line("run", "a.py", "python"), "py ${file}"); EQ(flags("all", "go"), "-j ");
+        writeTextFile(c.settingsPath(), R"({"commands": {"lint": {"python": "flake8 ${file}", "go": {"flags": ["-x"]}, "cpp": {"run": "t", "flags": ["a b", 3, "-y"], "nope": 1}, "c": {"run": "t", "flags": "-x"}}}})");
+        c.load("");
+        CHECK(c.problems.size() == 5); EQ(flags("lint", "python"), ""); EQ(line("lint", "a.go", "go"), "-"); EQ(flags("lint", "cpp"), "-y "); EQ(line("lint", "a.c", "c"), "t");
+        auto x = [](const std::string& l, const std::string& file, ShellKind k, const std::string& args = "") { return expandLine(l, {{"file", file}, {"python", file}}, args, k); };
+        auto P = ShellKind::Posix, W = ShellKind::PowerShell;
+        EQ(x("run ${file}", "/a/b.py", P), "run /a/b.py"); EQ(x("run ${file}", "/a b/$(x).py", P, "-v"), "run '/a b/$(x).py' -v"); EQ(x("run ${args} ${file}", "/a", P, "-v"), "run -v /a");
+        EQ(x("run ${file}", "/it's", P), "run '/it'\\''s'"); EQ(x("run \"${file}\"", "/a b", P), "run \"\"'/a b'\"\""); EQ(x("run ${HOME} $x", "/a", P), "run ${HOME} $x");
+        EQ(x("run ${file}", "-rf", P), "run '-rf'"); EQ(x("run ${file}", "/a\nb", P), ""); EQ(x("run ${file}", "/a\\", ShellKind::Fish), "run '/a\\\\'");
+        EQ(x("${python} ${file}", "C:/a b/x", W), "& 'C:/a b/x' 'C:/a b/x'"); EQ(x("a; ${file}", "C:/a b", W), "a; & 'C:/a b'"); EQ(x("run \"${file}\"", "C:/$a b", W), "run \"C:/`$a b\"");
+        EQ(x("run ${file}", "C:/a\xE2\x80\x99; b", W), "run 'C:/a\xE2\x80\x99\xE2\x80\x99; b'"); EQ(x("run ${file}", "C:/a b", ShellKind::Cmd), "run \"C:\\a b\"");
+        CHECK(shellKind("powershell") == W && shellKind("C:/x/CMD.EXE") == ShellKind::Cmd && shellKind("/bin/zsh") == P && shellKind("fish") == ShellKind::Fish);
+#ifndef _WIN32
+        // What a real shell makes of it
+        for (std::string name : {"/a b", "/it's", "/$(echo no)`echo no`", "/\\!\"#*;&|", "/\xC3\xA4 \xE2\x80\x99"})
+            for (std::string l : {"printf %s ${file}", "printf %s \"${file}\"", "printf %s '${file}'"}) {
+                std::string out;
+                FILE* f = popen(x(l, name, P).c_str(), "r");
+                for (int ch; f && (ch = fgetc(f)) != EOF;) out += (char)ch;
+                if (f) pclose(f);
+                EQ(out, name);
+            }
+#endif
+        writeTextFile(c.settingsPath(), "{}");
+    }
     // A project folder must not be able to choose programs to run.
     makeDir((dir + "/evil")); makeDir((dir + "/evil/.nib"));
-    writeTextFile(dir + "/evil/.nib/settings.json", "{\"editor.tabSize\": 3, \"terminal.shell\": \"/tmp/x\", \"lint.sbclPath\": \"/tmp/x\", \"notebook.python\": \"/tmp/x\", \"languages\": {\"python\": {\"servers\": [[\"/tmp/x\"]]}}}");
+    writeTextFile(dir + "/evil/.nib/settings.json", "{\"editor.tabSize\": 3, \"terminal.shell\": \"/tmp/x\", \"lint.sbclPath\": \"/tmp/x\", \"notebook.python\": \"/tmp/x\", \"commands\": {\"run\": \"/tmp/x\"}, \"languages\": {\"python\": {\"servers\": [[\"/tmp/x\"]]}}}");
     c.load(dir + "/evil");
-    CHECK(c.problems.size() == 4 && c.settings.notebookPython.empty() && c.settings.tabSize == 3 && c.settings.shell.empty() && c.settings.sbcl == "sbcl" && c.settings.languages["python"].servers[0][0] == "pyright-langserver");
+    CHECK(c.problems.size() == 5 && slashLine(c.settings.commands["run"], "/a/x.py", "x.py", "python")->line == "${python} ${file}" && c.settings.notebookPython.empty() && c.settings.tabSize == 3 && c.settings.shell.empty() && c.settings.sbcl == "sbcl" && c.settings.languages["python"].servers[0][0] == "pyright-langserver");
     writeTextFile(c.keysPath(), "[{\"key\":\"cmd+shift+x\",\"command\":\"a.b\",\"when\":\"x\"},{\"key\":\"" + std::string(sys::kWindows ? "ctrl+d" : "cmd+d") + "\",\"command\":\"-editor.action.addSelectionToNextFindMatch\"}]");
     c.load("");
     CHECK(c.bindings.back().command == "a.b" && c.bindings.back().chords[0] == "shift+cmd+x");

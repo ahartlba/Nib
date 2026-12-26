@@ -1,6 +1,7 @@
 // The shell behind the terminal, on a Windows pseudo console.
 #include "terminal.h"
 #include "win.h"
+#include <tlhelp32.h>
 #include <algorithm>
 #include <condition_variable>
 #include <mutex>
@@ -129,6 +130,14 @@ Terminal::~Terminal() {
 void Terminal::write(const std::string& s) {
     { std::lock_guard g(io_->m); io_->input += s; }
     io_->cv.notify_all();
+}
+bool Terminal::busy() const {
+    DWORD shell = GetProcessId(io_->process.h);
+    Handle all(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    PROCESSENTRY32W p{};
+    p.dwSize = sizeof p;
+    if (all) for (BOOL ok = Process32FirstW(all.h, &p); ok; ok = Process32NextW(all.h, &p)) if (p.th32ParentProcessID == shell && lower(utf8(p.szExeFile)) != "conhost.exe") return true;
+    return false;
 }
 void Terminal::resize(int c, int r) {
     if (c == screen.cols && r == screen.rows) return;

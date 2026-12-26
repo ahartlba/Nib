@@ -33,7 +33,7 @@ else()
 endif()
 
 add_library(nibcore STATIC ${NIB_SYSTEM}
-  src/core/config.cpp src/core/document.cpp src/core/editor.cpp src/core/git.cpp src/core/grid.cpp src/core/json.cpp
+  src/core/commands.cpp src/core/config.cpp src/core/document.cpp src/core/editor.cpp src/core/git.cpp src/core/grid.cpp src/core/json.cpp
   src/core/lisplint.cpp src/core/lsp.cpp src/core/notebook.cpp src/core/project.cpp src/core/python.cpp
   src/core/syntax.cpp src/core/terminal.cpp src/core/texlint.cpp src/core/texpreview.cpp src/core/text.cpp)
 target_include_directories(nibcore PUBLIC src/core)
@@ -53,7 +53,7 @@ foreach(group ${NIB_TESTS})
   add_test(NAME ${group} COMMAND nib_tests ${group})
 endforeach()
 
-set(NIB_UI src/ui/app.cpp src/ui/git.cpp src/ui/kernel.cpp src/ui/lang.cpp src/ui/notebook.cpp src/ui/picture.cpp src/ui/scm.cpp src/ui/script.cpp src/ui/view.cpp)
+set(NIB_UI src/ui/app.cpp src/ui/git.cpp src/ui/kernel.cpp src/ui/lang.cpp src/ui/notebook.cpp src/ui/picture.cpp src/ui/scm.cpp src/ui/script.cpp src/ui/slash.cpp src/ui/view.cpp)
 
 # The window. Another system adds its own block here.
 if(APPLE)

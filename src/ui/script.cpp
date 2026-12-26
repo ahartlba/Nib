@@ -40,6 +40,10 @@ int Script::step(double now) {
     else if (op == "clip") host_.clip = v;
     else if (op == "leave") app_.prepareQuit();  // saves the session, for the "again" run of a scenario
     else if (op == "state") { if (v.empty()) printf("%s\n", app_.debugState().c_str()); else writeTextFile(v, app_.debugState()); }
+    else if (op == "same") {  // as the first time it was asked
+        std::string got = Json::parse(app_.debugState())[v].dump(), want = seen_.emplace(v + s[2].str(), got).first->second;
+        if (got != want) { printf("step %zu: %s is [%s], was [%s]\n", at_, v.c_str(), got.c_str(), want.c_str()); fails_++; }
+    }
     else if (op == "expect") {
         Json st = Json::parse(app_.debugState());
         std::string got = st[v].isString() ? st[v].s : st[v].dump(), want = s[2].isString() ? s[2].s : s[2].dump();

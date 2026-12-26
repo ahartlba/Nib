@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include <map>
 #include <string>
 #include "app.h"
 
@@ -28,6 +29,7 @@ private:
     Json steps_;
     size_t at_ = 0;
     double waitUntil_ = 0, nextTick_ = 0;
+    std::map<std::string, std::string> seen_;
     std::string waitFor_;
     int fails_ = 0;
 };
