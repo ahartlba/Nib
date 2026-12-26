@@ -817,6 +817,9 @@ void App::drawProblems(Canvas& c) {
     c.popClip();
     layer_--;
 }
+bool App::shellsBusy() const {
+    return std::any_of(term_.tabs.begin(), term_.tabs.end(), [](auto& v) { return !v.t->exited && v.t->busy(); });
+}
 Screen::Link App::terminalLink(int i, const Mouse& m) const {
     auto& v = term_.tabs[i];
     if (!v.grid.has(m.x, m.y)) return {};

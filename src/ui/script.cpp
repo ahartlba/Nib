@@ -13,6 +13,13 @@ int Script::step(double now) {
     if (now > nextTick_) { app_.tick(now); nextTick_ = now + 0.25; }
     auto draw = [this, now](Canvas& c) { app_.frame(c, now); };
     host_.rehearse(host_.w, host_.h, draw);
+    if (idle_) {
+        if (now < nextLook_) return -1;
+        nextLook_ = now + 0.05;
+        if (app_.shellsBusy()) { if (now < waitUntil_) return -1; printf("TIMEOUT waiting for the terminals\n"); fails_++; }
+        idle_ = false;
+        waitUntil_ = 0;
+    }
     if (!waitFor_.empty()) {
         if (app_.debugState().find(waitFor_) != std::string::npos) { waitFor_.clear(); waitUntil_ = 0; }
         else if (now < waitUntil_) return -1;
@@ -31,6 +38,7 @@ int Script::step(double now) {
     else if (op == "open") app_.openPath(v);
     else if (op == "write") writeTextFile(v, s[2].str());
     else if (op == "wait") waitUntil_ = now + s[1].num() / 1000;
+    else if (op == "idle") { idle_ = true; waitUntil_ = now + s[1].num(8000) / 1000; }
     else if (op == "until") { waitFor_ = v; waitUntil_ = now + s[2].num(8000) / 1000; }
     else if (op == "shot") { if (!host_.shot(v, host_.w, host_.h, draw)) { printf("cannot write %s\n", v.c_str()); fails_++; } }
     else if (op == "dark") host_.dark = s[1].integer();

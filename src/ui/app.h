@@ -105,6 +105,7 @@ public:
     void setMarked(const std::string& text) { marked_ = text; touch(); }
     Box caretBox() const { return caret_; }
     bool wantsHand() const { return hand_; }
+    bool shellsBusy() const;  // a program runs in some terminal
     bool overText() const { return overText_ || (overPart_ && !resize_ && !dnd_.on); }
     void mouseDown(const Mouse& m);
     void mouseDrag(const Mouse& m);

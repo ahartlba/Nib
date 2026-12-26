@@ -7,6 +7,7 @@
 // Runs the app without a window, for tests: nib --script steps.json. Steps:
 //   ["key", "cmd+p"]  ["text", "abc"]  ["run", "command.id"]  ["wait", 200]  ["shot", "file.png"]
 //   ["until", "text that must appear in the state", 5000]  ["click", x, y, "shift+alt", clicks]
+//   ["idle", 8000] until no program runs in the terminals
 //   ["drag", x0, y0, x1, y1, "shift+alt"]  ["move", x, y, "cmd"]  ["wheel", n, "ctrl", precise]  ["pinch", 0.1]  ["scroll", dx, dy]  ["state", "file.json"]
 //   ["expect", "key", "value"]  ["dark", 1]  ["size", w, h]  ["answer", 0]
 struct ScriptHost {
@@ -28,8 +29,9 @@ private:
     ScriptHost host_;
     Json steps_;
     size_t at_ = 0;
-    double waitUntil_ = 0, nextTick_ = 0;
+    double waitUntil_ = 0, nextTick_ = 0, nextLook_ = 0;
     std::map<std::string, std::string> seen_;
     std::string waitFor_;
+    bool idle_ = false;
     int fails_ = 0;
 };
