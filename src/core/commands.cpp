@@ -9,6 +9,7 @@ std::map<std::string, SlashLines> defaultSlashCommands() {
     return {
         {"run", {{"python", "${python} ${file}"}, {"*.ipynb", ">notebook.execute"}, {"commonlisp", "sbcl --script ${file}"}, {"shellscript", "bash ${file}"}, {"javascript", "node ${file}"}, {"go", "go run ${file}"}, {"latex", "latexmk -pdf -cd ${file}"}}},
         {"lint", {{"python", "ruff check ${file}", {{"--fix", "Repair what is safe to repair"}, {"--unsafe-fixes", "With --fix, also repairs that can change what the code does"}, {"--diff", "Show the repairs without making them"}, {"--select=", "Only these rules, such as E,F"}, {"--ignore=", "Without these rules"}, {"--watch", "Check again after every change"}}}, {"latex", "chktex ${file}"}}},
+        {"format", {{"python", "ruff format ${file}", {{"--diff", "Show the changes without making them"}, {"--check", "Only say whether something would change"}, {"--line-length=", "The longest line, such as 100"}}}}},
     };
 }
 bool isFilePattern(const std::string& k) { return k.find_first_of("*?./[") != std::string::npos; }

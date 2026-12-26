@@ -1,4 +1,4 @@
-// Commands of the user: /run, /lint and whatever settings.json adds.
+// Commands of the user: /run, /lint, /format and whatever settings.json adds.
 #include <sstream>
 #include "app.h"
 #include "project.h"

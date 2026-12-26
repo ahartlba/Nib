@@ -119,12 +119,12 @@ Right-click in the file tree for new files and folders, rename, duplicate, move 
 | `git.enabled` | `true` | Everything git, change marks beside the line numbers included |
 | `git.blameLine` | `true` | Who last changed the line, as a note after it |
 | `git.blameHover` | `true` | The same on hover, with the full message |
-| `commands` | `/run`, `/lint` | Your own commands, see below |
+| `commands` | `/run`, `/lint`, `/format` | Your own commands, see below |
 | `languages` | | Per language `tabSize`, `insertSpaces`, `formatOnSave`, `servers` |
 
 ## Your own commands
 
-Open the palette with `⌘P` or `⇧⌘P` and type `/`. `/run` and `/lint` are there from the start; `"commands"` in `settings.json` changes them and adds more:
+Open the palette with `⌘P` or `⇧⌘P` and type `/`. `/run`, `/lint` and `/format` (Python, with Ruff) are there from the start; `"commands"` in `settings.json` changes them and adds more:
 
 ```jsonc
 "commands": {
@@ -136,7 +136,7 @@ Open the palette with `⌘P` or `⇧⌘P` and type `/`. `/run` and `/lint` are t
   },
   "lint": { "cpp": "clang-tidy ${file}", "python": "ruff check ${file}" },
   "build": "make",                                  // the same for every file
-  "format": ">editor.action.formatDocument"         // > runs a command of Nib
+  "format": { "cpp": ">editor.action.formatDocument" }  // > runs a command of Nib
 }
 ```
 
@@ -154,7 +154,7 @@ After `/lint` and a space, the palette suggests flags. `⇥` completes one, `↩
 }
 ```
 
-`/lint` for Python has a few from the start. Leave out `"run"` to keep the line and only change its flags.
+`/lint` and `/format` for Python have a few from the start. Leave out `"run"` to keep the line and only change its flags.
 
 | Placeholder | |
 | --- | --- |

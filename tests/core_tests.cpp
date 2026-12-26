@@ -553,11 +553,11 @@ static void testConfig(const std::string& dir) {
         // Commands for the palette: what fits best wins, and "" takes a line away.
         writeTextFile(c.settingsPath(), R"({"commands": {"run": {"cpp": "make", "*.test.py": "pytest ${file}", "src/*.py": "s", "go": ""}, "/build": "make all", "bad name": "x", "lint": {"klingon": "x", "python": 3}, "gone": {}}})");
         c.load("");
-        CHECK(c.problems.size() == 3 && c.settings.commands.size() == 3);
+        CHECK(c.problems.size() == 3 && c.settings.commands.size() == 4);
         auto line = [&](const char* name, const char* rel, const char* lang) { auto* l = slashLine(c.settings.commands[name], std::string("/p/") + rel, rel, lang); return l ? l->line : std::string("-"); };
         EQ(line("run", "a.py", "python"), "${python} ${file}"); EQ(line("run", "src/a.test.py", "python"), "pytest ${file}"); EQ(line("run", "src/a.py", "python"), "s");
         EQ(line("run", "a.cpp", "cpp"), "make"); EQ(line("run", "a.go", "go"), "-"); EQ(line("run", "a.ipynb", ""), ">notebook.execute");
-        EQ(line("build", "a.go", "go"), "make all"); EQ(line("lint", "a.py", "python"), "ruff check ${file}");
+        EQ(line("build", "a.go", "go"), "make all"); EQ(line("lint", "a.py", "python"), "ruff check ${file}"); EQ(line("format", "a.py", "python"), "ruff format ${file}"); EQ(line("format", "a.cpp", "cpp"), "-");
         // Flags to suggest: a list or with notes, and the built-in ones stay as long as the line does
         auto flags = [&](const char* name, const char* lang) { std::string r; auto* l = slashLine(c.settings.commands[name], "/p/a", "a", lang); if (l) for (auto& [f, note] : l->flags) r += f + (note.empty() ? "" : ":" + note) + " "; return r; };
         CHECK(flags("lint", "python").find("--fix:") == 0);

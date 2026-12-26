@@ -113,12 +113,12 @@ S = {
     "session": (M, [], [["key", "cmd+j"], ["wait", 200], ["key", "cmd+b"], ["wait", 200], ["key", "cmd+b"], ["key", "cmd+j"], ["expect", "focus", "editor"]]),
     # Commands of the user. What they do depends on the file, which is saved first.
     "slash": ("sub dir/it's.py", [], [
-        ["text", "print('one-' + 'two', __import__('sys').argv[1:])"], ["key", "cmd+p"], ["text", "/"], ["until", "\"/hold\",\n  \"/lint\",\n  \"/make\",\n  \"/run\",\n  \"/top\"", 1000], ["shot", "slash"],
+        ["text", "print('one-' + 'two', __import__('sys').argv[1:])"], ["key", "cmd+p"], ["text", "/"], ["until", "\"/format\",\n  \"/hold\",\n  \"/lint\",\n  \"/make\",\n  \"/run\",\n  \"/top\"", 1000], ["shot", "slash"],
         ["text", "run"], ["shot", "slash-run"], ["key", "enter"], ["until", "one-two []", 15000], ["expect", "dirty", False], ["expect", "focus", "editor"], ["expect", "terminals", "1 bottom 288"],
         ["wait", 600], ["key", "cmd+shift+p"], ["text", "/run a 'b c'"], ["wait", 50], ["key", "enter"], ["until", "one-two ['a', 'b c']", 15000], ["expect", "terminals", "1 bottom 288"], ["shot", "slash-done"],
         ["wait", 600], ["key", "cmd+p"], ["text", "/make"], ["key", "enter"], ["until", "\\nmade-its-1", 8000],
         ["open", "notes/a.txt"], ["wait", 600], ["run", "/make"], ["until", "\\nmade-text-a.txt", 8000], ["run", "/run"], ["until", "/run is not set up for a.txt", 500], ["run", "/nope"], ["until", "no command /nope", 500],
-        ["key", "cmd+down"], ["key", "cmd+p"], ["text", "/"], ["until", "\"/hold\",\n  \"/make\",\n  \"/top\",\n  \"/lint\",\n  \"/run\"", 1000], ["key", "escape"], ["key", "cmd+shift+p"], ["text", "/top"], ["key", "enter"], ["expect", "line", 1],
+        ["key", "cmd+down"], ["key", "cmd+p"], ["text", "/"], ["until", "\"/hold\",\n  \"/make\",\n  \"/top\",\n  \"/format\",\n  \"/lint\",\n  \"/run\"", 1000], ["key", "escape"], ["key", "cmd+shift+p"], ["text", "/top"], ["key", "enter"], ["expect", "line", 1],
         ["run", "/hold"], ["until", "holding", 9000], ["wait", 300], ["expect", "terminals", "1 bottom 288"], ["run", "/make"], ["until", "2 bottom 288", 500], ["until", "\\nmade-text-a.txt", 9000]]),
     # Flags from the settings are suggested, any other is passed on too
     "slashflags": (P, [], [
@@ -126,7 +126,8 @@ S = {
         ["text", "on"], ["key", "tab"], ["text", "E"], ["expect", "palette", ["/echo"]], ["text", " "], ["expect", "palette", ["/echo", "--fix"]], ["key", "down"], ["key", "enter"], ["expect", "palette", ["/echo"]], ["expect", "focus", "palette"], ["text", "--no-such-flag 'a b'"], ["shot", "slash-flags-2"], ["key", "enter"], ["until", "got ['--fast', '--only=E', '--fix', '--no-such-flag', 'a b']", 15000],
         ["key", "cmd+shift+p"], ["text", "/lint "], ["until", "\"/lint\",\n  \"--fix\"", 500], ["shot", "slash-flags-3"], ["key", "tab"], ["key", "tab"], ["expect", "focus", "palette"], ["key", "escape"],
         # What a command changes in the file shows up in the editor
-        ["wait", 600], ["run", "/echo --write"], ["until", "written = 1", 15000], ["expect", "dirty", False]]),
+        ["wait", 600], ["run", "/echo --write"], ["until", "written = 1", 15000], ["expect", "dirty", False],
+        ["wait", 600], ["key", "cmd+a"], ["text", "a  =  1"], ["run", "/format"], ["until", "\"text\": \"a = 1\\n\"", 15000], ["expect", "dirty", False]]),
     # Zooming leaves the left edge of the text where it is
     "zoomleft": (M, [], [["move", 500, 300], ["wait", 100], ["same", "textLeft"], ["shot", "zoom-1"], ["pinch", 0.5], ["wait", 100], ["same", "textLeft"], ["shot", "zoom-2"], ["pinch", -0.5], ["wait", 100], ["same", "textLeft"], ["open", "nb/report.ipynb"], ["wait", 100], ["same", "textLeft", "nb"], ["pinch", 0.6], ["wait", 100], ["same", "textLeft", "nb"], ["shot", "zoom-3"]]),
     # The first answers are guesses, as from clangd while it reads the headers

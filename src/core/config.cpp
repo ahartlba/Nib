@@ -425,7 +425,7 @@ static const char* kSettingsTemplate = R"J(// Nib settings. Saved changes apply 
   "git.blameLine": true,             // who changed the line, as a note after it
   "git.blameHover": true,            // the same with the full message on hover
 
-  // Your own commands: type /run or /lint in the palette. What happens depends on the open file.
+  // Your own commands: type /run, /lint or /format in the palette. What happens depends on the open file.
   // Keys are languages or patterns, "*" is for every other file. See README.md for every ${...}.
   "commands": {
     "run": {
@@ -444,6 +444,16 @@ static const char* kSettingsTemplate = R"J(// Nib settings. Saved changes apply 
           "--select=": "Only these rules, such as E,F",
           "--ignore=": "Without these rules",
           "--watch": "Check again after every change"
+        }
+      }
+    },
+    "format": {
+      "python": {
+        "run": "ruff format ${file}",
+        "flags": {
+          "--diff": "Show the changes without making them",
+          "--check": "Only say whether something would change",
+          "--line-length=": "The longest line, such as 100"
         }
       }
     }

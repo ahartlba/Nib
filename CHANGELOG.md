@@ -13,7 +13,7 @@
 - Pictures in tabs, and SVG as picture and text side by side
 - Jupyter notebooks: cells, outputs, Markdown and plots, run by the Python of the project
 - Terminals can be resized and moved to the sides of the window with the mouse, and long lines wrap again
-- Your own commands in the palette: `/run`, `/lint` and what you add to `"commands"`, depending on the open file, with flags passed on and suggested
+- Your own commands in the palette: `/run`, `/lint`, `/format` and what you add to `"commands"`, depending on the open file, with flags passed on and suggested
 - Zooming leaves the left edge of the text where it is
 - A search typed right after opening a folder no longer comes back empty
 - Completion after a dot in C and C++ no longer stops at guesses while clangd still reads the headers
