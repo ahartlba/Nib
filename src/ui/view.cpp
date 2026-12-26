@@ -212,7 +212,8 @@ void App::placePanes() {
     for (size_t i = 0; i < panes_.size() && i < r.size(); i++) {
         auto& p = panes_[i];
         p.box = {r[i].x, r[i].y, r[i].w, r[i].h};
-        p.code = {p.box.x, p.box.y + kTitle, p.box.w, std::max(0.f, p.box.h - kTitle)};
+        float top = kTitle + (p.current() && p.current()->doc->notebook ? kNoteBar : 0);
+        p.code = {p.box.x, p.box.y + top, p.box.w, std::max(0.f, p.box.h - top)};
         if (p.textX < p.box.x || p.textX > p.box.right()) p.textX = p.box.x + 60;  // until drawn
     }
 }
@@ -221,7 +222,7 @@ bool App::frame(Canvas& c, double now) {
     if (!now_ && toast_.until > 0) toast_.until += now;  // a message from before the clock was known
     last_ = now_ = now;
     moving_ = false;
-    hand_ = overText_ = false;
+    hand_ = overText_ = overPart_ = false;
     resize_ = 0;
     layer_ = 0;
     hots_.clear();
@@ -423,6 +424,7 @@ void App::drawPane(Canvas& c, int pi) {
     bool focused = pi == activePane_ && focus_ == Focus::Editor && !e->note.command;
     Pos head = e->main().head;
 
+    if (note) drawNoteBar(c, pi);
     c.pushClip(p.code);
     float textLeft = p.textX - 5;
     if (note) { drawCells(c, pi, sy); right -= 2; }
@@ -969,7 +971,7 @@ void App::drawPill(Canvas& c) {
     }
     if (e->doc->notebook) {
         std::string k = kernelState(*e->doc);
-        parts.push_back({k == "off" ? "Run All" : k == "starting" ? "Starting \u2026" : k == "busy" ? "Running" : "Ready", k == "busy" || k == "starting" ? t.accent : t.muted, k == "off" ? "notebook.execute" : "notebook.kernelMenu"});
+        parts.push_back({k == "off" ? "Not Running" : k == "starting" ? "Starting \u2026" : k == "busy" ? "Running" : "Ready", k == "busy" || k == "starting" ? t.accent : t.muted, "notebook.kernelMenu"});
     }
     if (!e->doc->view && !e->pic.on) parts.push_back({e->doc->lang->name + (e->doc->lang->id == "python" && !infos_[e->doc.get()].python.empty() ? " " + infos_[e->doc.get()].python : ""), t.muted, "workbench.action.editor.changeLanguageMode"});
     int sel = 0;
@@ -1449,6 +1451,7 @@ void App::mouseDrag(const Mouse& m) {
     auto& p = panes_[dragPane_];
     auto* e = p.current();
     if (!e) return;
+    if (drag_ == Drag::Part) return partDrag(m);
     if (drag_ == Drag::Picture) { e->pic.x = m.x - panX_; e->pic.y = m.y - panY_; return; }
     if (drag_ == Drag::Scrollbar) {
         double f = std::clamp((m.y - p.code.y - 4 - dragCell_ / 2) / std::max(1.0, p.code.h - 8 - dragCell_), 0.0, 1.0);

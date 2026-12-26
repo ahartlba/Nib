@@ -244,6 +244,19 @@ void changeCell(Editor& e, int i, char type) {
     Structural s(d);
     e.applyEdits({{{{cells[i].head, 1}, {cells[i].head, 2}}, std::string(1, type)}});
 }
+void headCell(Editor& e, int i, int level) {
+    Document& d = *e.doc;
+    auto cells = d.cells();
+    if (i < 0 || i >= (int)cells.size()) return;
+    int l = cells[i].first;
+    auto& s = d.line(l);
+    size_t n = std::min(s.find_first_not_of('#'), s.size());
+    if (n && n < s.size() && s[n] != ' ') n = 0;  // such as #!
+    while (n && n < s.size() && s[n] == ' ') n++;
+    Structural st(d);
+    e.applyEdits({{{{cells[i].head, 1}, {cells[i].head, 2}}, "m"}, {{{l, 0}, {l, (int)n}}, std::string(level, '#') + " "}});
+    e.setCursor({l, 0});
+}
 void splitCell(Editor& e) {
     Document& d = *e.doc;
     auto c = d.cells()[d.cellAt(e.main().head.line)];

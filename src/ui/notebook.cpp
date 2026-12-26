@@ -17,10 +17,15 @@ struct Part {
     int font = 0, ink = kText;
     std::string text;
     size_t image = 0;
+    // Text and Grid: the width and height of the line are in the box, up is from its top to the baseline
+    float up = 0;
+    size_t at = 0;             // where it is in the text to copy
+    std::vector<float> stops;  // Text: the right edge of every character
 };
 struct Drawn {
     size_t stamp = 0;
     std::vector<Part> parts;
+    std::string plain;  // what can be selected and copied
     float height = 0;
     double used = 0;
 };
@@ -58,6 +63,14 @@ static std::string base64(const std::string& s) {
     }
     return r;
 }
+static std::string withoutColours(std::string_view s) {
+    std::string r;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] != 0x1b) { r += s[i]; continue; }
+        if (i + 1 < s.size() && s[i + 1] == '[') { i += 2; while (i < s.size() && !(s[i] >= '@' && s[i] <= '~')) i++; }
+    }
+    return r;
+}
 static std::string withoutTags(const std::string& s) {
     std::string r;
     for (size_t i = 0; i < s.size(); i++) {
@@ -77,10 +90,31 @@ struct Flow {
     float cell, lh, rise;
     const int* code;
     std::vector<Part> parts;
+    std::string plain, gap;  // gap: what goes between the last text and the next one when copied
     std::function<size_t(const std::string& source, float& w, float& h)> picture;  // of a Markdown image; 0 when there is none
 
     void rect(Box b, int ink) { Part p{Part::Rect, b}; p.ink = ink; parts.push_back(p); }
-    void grid(int font, float x, float base, const std::string& t, int ink) { if (!t.empty()) parts.push_back({Part::Grid, {x, base, 0, 0}, font, ink, t, 0}); }
+    void put(Part p) {
+        if (!plain.empty()) plain += gap;
+        gap.clear();
+        p.at = plain.size();
+        plain += p.text;
+        parts.push_back(std::move(p));
+    }
+    void grid(int font, float x, float base, const std::string& t, int ink) {
+        if (t.empty()) return;
+        Part p{Part::Grid, {x, base, visualColumn(t, t.size(), 4) * cell, lh}, font, ink, t};
+        p.up = rise;
+        put(std::move(p));
+    }
+    void letters(int font, float x, float top, float line, const std::string& t, int ink) {
+        auto m = c.metrics(font);
+        Part p{Part::Text, {x, top + std::round((line + m.ascent - m.descent) / 2), 0, line}, font, ink, t};
+        p.up = p.box.y - top;
+        for (size_t i = 0; i < t.size();) { i = nextGrapheme(t, i); p.stops.push_back(c.measure(font, std::string_view(t).substr(0, i))); }
+        if (!p.stops.empty()) p.box.w = p.stops.back();
+        put(std::move(p));
+    }
 
     // Program output, with the colours of terminals. A return without a new line writes over the line, as progress bars do.
     void output(const std::string& all, int ink, bool expanded) {
@@ -102,6 +136,7 @@ struct Flow {
                 y += lh + 6;
                 size_t back = t.size();
                 for (long k = 0; k < tail; k++) back = t.rfind('\n', back - 1);
+                for (auto& l : ::split(std::string(t.substr(b, back - b)), '\n')) { size_t r = l.find_last_not_of('\r'); l.resize(r == l.npos ? 0 : r + 1); r = l.rfind('\r'); gap += withoutColours(r == l.npos ? l : l.substr(r + 1)) + "\n"; }
                 b = back + 1;
                 at = lines - tail - 1;
                 fg = -1; bold = false;
@@ -143,6 +178,7 @@ struct Flow {
         }
         flush();
         y += lh;
+        gap += '\n';
     }
     static void colours(std::string_view codes, int& fg, bool& bold) {
         std::vector<int> v(1);
@@ -260,11 +296,10 @@ struct Flow {
     float words(const std::vector<Span>& list, float x0, float w, float k, bool heading, int ink, bool measure = false) {
         float line = std::round(size() * k * 1.55f), x = 0, most = 0, was = y;
         size_t from = parts.size();
-        auto base = [&](int f) { auto m = c.metrics(f); return y + std::round((line + m.ascent - m.descent) / 2); };
         bool any = false;
         auto feed = [&] { most = std::max(most, x); y += line; x = 0; any = false; };
         for (auto& sp : list) {
-            if (sp.stop) { feed(); continue; }
+            if (sp.stop) { feed(); if (!measure) gap = "\n"; continue; }
             if (sp.image) {
                 float iw = 0, ih = 0;
                 size_t id = picture ? picture(sp.link, iw, ih) : 0;
@@ -285,7 +320,7 @@ struct Flow {
             int col = !sp.link.empty() ? kAccent : sp.math ? kSyntax + (int)Tok::Constant : ink;
             float space = c.measure(f, " ");
             for (size_t i = 0; i < text.size();) {
-                if (text[i] == ' ') { if (any) x += space; while (i < text.size() && text[i] == ' ') i++; continue; }
+                if (text[i] == ' ') { if (any) { x += space; if (!measure) gap = " "; } while (i < text.size() && text[i] == ' ') i++; continue; }
                 size_t e = std::min(text.find(' ', i), text.size());
                 if (mono && c.measure(f, text.substr(i)) + 8 <= w) e = text.size();  // code stays in one piece
                 std::string word = text.substr(i, e - i);
@@ -300,7 +335,7 @@ struct Flow {
                 }
                 if (!measure) {
                     if (sp.code) rect({x0 + x, y + line * 0.12f, ww + 2 * pad, line * 0.76f}, kPanel);
-                    parts.push_back({Part::Text, {x0 + x + pad, base(f), 0, 0}, f, col, word, 0});
+                    letters(f, x0 + x + pad, y, line, word, col);
                     if (sp.cross) { Part p{Part::Rule, {x0 + x, y + line * 0.53f, ww, 1}}; p.ink = col; parts.push_back(p); }
                     if (!sp.link.empty() && !sp.image) { Part p{Part::Link, {x0 + x, y, ww, line}}; p.text = sp.link; parts.push_back(p); }
                 }
@@ -310,7 +345,7 @@ struct Flow {
             }
         }
         if (any || list.empty()) feed();
-        if (measure) { y = was; parts.resize(from); }
+        if (measure) { y = was; parts.resize(from); } else if (!list.empty()) gap = "\n";
         return most;
     }
     void codeBlock(const std::vector<std::string>& lines, const std::string& lang, float x0, float w) {
@@ -346,6 +381,7 @@ struct Flow {
                 y += lh;
                 b = e;
             } while (b < t.size());
+            gap += '\n';
         }
         y += 7;
         parts[at].box = {x0, top, w, y - top};
@@ -448,14 +484,13 @@ struct Flow {
                     }
                     int f = prose(1, false, false);
                     float line = std::round(size() * 1.55f), indent = std::max(20.f, c.measure(f, bullet) + 9);
-                    auto m = c.metrics(f);
                     bool task = body[0].size() > 2 && body[0][0] == '[' && body[0][2] == ']';
                     if (task) {
                         Part p{Part::Rect, {x0 + 3, y + line / 2 - 5.5f, 11, 11}};
                         p.ink = body[0][1] == ' ' ? kLine : kAccent;
                         parts.push_back(p);
                         body[0] = trim(body[0].substr(3));
-                    } else parts.push_back({Part::Text, {x0 + (bullet.size() > 3 || isdigit((unsigned char)bullet[0]) ? 0.f : 6.f), y + std::round((line + m.ascent - m.descent) / 2), 0, 0}, f, kMuted, bullet, 0});
+                    } else { letters(f, x0 + (bullet.size() > 3 || isdigit((unsigned char)bullet[0]) ? 0.f : 6.f), y, line, bullet, kMuted); gap = " "; }
                     float top = y;
                     if (depth < 8) markdown(body, x0 + indent, w - indent, depth + 1);
                     if (y == top) y += line; else y -= loose ? 0 : after - 2;
@@ -504,7 +539,9 @@ struct Flow {
                 auto list = spans(k < rows[r].size() ? rows[r][k] : "");
                 bool right = k < rules.size() && endsWith(rules[k], ":"), mid = right && startsWith(rules[k], ":");
                 float shift = right ? std::max(0.f, wide[k] - words(list, 0, wide[k] + 1, 1, r == 0, kText, true)) * (mid ? 0.5f : 1) : 0;
+                std::string before = list.empty() ? gap : "";
                 words(list, x + 12 + shift, wide[k] + 1, 1, r == 0, kText);
+                gap = before + (k + 1 < n ? "\t" : "\n");
                 low = std::max(low, y);
                 x += wide[k] + 24;
             }
@@ -560,6 +597,7 @@ App::Note& App::noteOf(Document& d) {
 }
 void App::dropNote(Document* d) {
     stopKernel(d);
+    if (part_.doc == d) part_ = {};
     auto it = notes_.find(d);
     if (it == notes_.end()) return;
     for (auto& [h, v] : it->second->images) if (v.image) platform_.dropImage(v.image);
@@ -618,7 +656,7 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
     float width = std::max(80.f, p.cellEnd - 10 - p.textX);
     auto m = c.metrics(fontCode_[0]);
     float lh = std::round((float)s.fontSize * 1.45f);
-    auto flow = [&] { return Flow{c, s, width, 0, std::max(8, int(width / cell_)), cell_, lh, std::round((lh + m.ascent - m.descent) / 2), fontCode_, {}, nullptr}; };
+    auto flow = [&] { return Flow{c, s, width, 0, std::max(8, int(width / cell_)), cell_, lh, std::round((lh + m.ascent - m.descent) / 2), fontCode_, {}, {}, {}, nullptr}; };
     std::string tail = "/" + std::to_string((int)width);
 
     // Growing outputs above must not move what is being looked at.
@@ -679,6 +717,7 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
                 f.markdown(::split(source, '\n'), 0, width);
                 if (f.parts.empty()) { f.words({{"Empty Markdown cell", "", false, true}}, 0, width, 1, false, kFaint); }
                 v->parts = std::move(f.parts);
+                v->plain = std::move(f.plain);
                 v->height = std::max(f.y, lineH_);
             }
             y = b.text + v->height;
@@ -732,6 +771,7 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
                     }
                 }
                 v->parts = std::move(f.parts);
+                v->plain = std::move(f.plain);
                 v->height = f.y;
             }
             if (v->height > 0) { b.out += 8; y = b.out + v->height + 2; }
@@ -760,6 +800,89 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
     e.targetY = std::clamp(e.targetY, 0.0, mostScroll(e, p.code.h));
 }
 
+// ---------------------------------------------------------------- selecting text in outputs and formatted cells
+
+// Places are offsets into Drawn::plain, which does not depend on the width.
+static size_t offsetAt(const Part& p, float x, float cell) {
+    float left = p.box.x, from = 0;
+    size_t i = 0, k = 0;
+    while (i < p.text.size()) {
+        size_t n = nextGrapheme(p.text, i);
+        float to = p.kind == Part::Text ? p.stops[k++] : from + graphemeCells(p.text, i, n) * cell;
+        if (x < left + (from + to) / 2) break;
+        from = to;
+        i = n;
+    }
+    return p.at + i;
+}
+static float edgeOf(const Part& p, size_t offset, float cell) {
+    size_t n = std::min(offset > p.at ? offset - p.at : 0, p.text.size()), k = 0;
+    if (p.kind == Part::Grid) return p.box.x + visualColumn(p.text, n, 4) * cell;
+    float x = 0;
+    for (size_t i = 0; i < n && k < p.stops.size(); i = nextGrapheme(p.text, i)) x = p.stops[k++];
+    return p.box.x + x;
+}
+static const Drawn* drawnIn(const std::map<std::string, Drawn>& all, const Pane& p, const std::string& key, bool output) {
+    auto it = all.find(key + (output ? "o/" : "m/") + std::to_string((int)std::max(80.f, p.cellEnd - 10 - p.textX)));
+    return it == all.end() ? nullptr : &it->second;
+}
+std::pair<size_t, size_t> App::partSpan(const Mouse& m) {
+    auto& p = panes_[dragPane_];
+    auto& e = *p.current();
+    auto* v = drawnIn(noteOf(*e.doc).drawn, p, part_.key, part_.output);
+    if (!v) return {0, 0};
+    float x = m.x - p.textX, y = m.y - p.code.y + (float)e.scrollY;
+    for (auto& b : e.note.cells) if (b.key == part_.key) y -= (float)(part_.output ? b.out : b.text);
+    const Part* best = nullptr;
+    float down = 0, side = 0;
+    for (auto& q : v->parts) {
+        if (q.kind != Part::Text && q.kind != Part::Grid) continue;
+        float top = q.box.y - q.up, dy = std::max({0.f, top - y, y - top - q.box.h}), dx = std::max({0.f, q.box.x - x, x - q.box.right()});
+        if (!best || dy < down || (dy == down && dx < side)) { best = &q; down = dy; side = dx; }
+    }
+    if (!best) return {0, 0};
+    size_t a = offsetAt(*best, x, cell_), b = a;
+    auto& s = v->plain;
+    if (part_.clicks == 2) {
+        if (a == best->at + best->text.size() && a > best->at) a--;
+        while (a > 0 && (s[a] & 0xC0) == 0x80) a--;
+        b = nextGrapheme(s, a);
+        if (isWordByte(s[a])) { while (a > 0 && isWordByte(s[a - 1])) a--; while (b < s.size() && isWordByte(s[b])) b++; }
+    } else if (part_.clicks > 2) {
+        a = a ? s.rfind('\n', a - 1) + 1 : 0;  // npos + 1 is 0
+        b = std::min(s.find('\n', b), s.size());
+    }
+    return {a, b};
+}
+// The mouse went down on an output, or on a formatted cell. The cell is chosen already.
+void App::partDown(int pane, const std::string& key, bool output, const Mouse& m) {
+    auto* e = panes_[pane].current();
+    bool more = m.shift && part_.doc == e->doc.get() && part_.key == key && part_.output == output;
+    dragPane_ = pane;
+    if (!more) part_ = {e->doc.get(), key, output, std::clamp(m.clicks, 1, 3)};
+    auto [a, b] = partSpan(m);
+    if (!more) { part_.from = a; part_.to = b; }
+    part_.a = std::min(part_.from, a);
+    part_.b = std::max(part_.to, b);
+    drag_ = Drag::Part;
+}
+void App::partDrag(const Mouse& m) {
+    auto& p = panes_[dragPane_];
+    auto* e = p.current();
+    if (!e || e->doc.get() != part_.doc) return;
+    auto [a, b] = partSpan(m);
+    part_.a = std::min(part_.from, a);
+    part_.b = std::max(part_.to, b);
+    if (m.y < p.code.y) e->targetY -= lineH_; else if (m.y > p.code.bottom()) e->targetY += lineH_;
+}
+std::string App::partText() const {
+    auto* e = panes_[activePane_].current();
+    if (part_.a >= part_.b || !e || e->doc.get() != part_.doc || !e->note.command || e->doc->cells()[cellIndex(*e)].key != part_.key) return "";
+    auto it = notes_.find(part_.doc);
+    auto* v = it == notes_.end() ? nullptr : drawnIn(it->second->drawn, panes_[activePane_], part_.key, part_.output);
+    return v && part_.a < v->plain.size() ? v->plain.substr(part_.a, part_.b - part_.a) : "";
+}
+
 // ---------------------------------------------------------------- drawing
 
 static void triangle(Canvas& c, float x, float y, float size, Color col) {
@@ -786,10 +909,20 @@ void App::drawParts(Canvas& c, Document& d, const std::string& key, bool output,
     };
     auto sm = c.metrics(fontSmall_);
     auto seen = [&](Box b) { Box r{std::max(b.x, clip.x), std::max(b.y, clip.y), 0, 0}; r.w = std::min(b.right(), clip.right()) - r.x; r.h = std::min(b.bottom(), clip.bottom()) - r.y; return r; };
+    bool chosen = part_.doc == &d && part_.key == key && part_.output == output && !partText().empty();
     for (auto& p : v->parts) {
         Box b{x + p.box.x, y + p.box.y, p.box.w, p.box.h};
         bool text = p.kind == Part::Text || p.kind == Part::Grid;
         if (text ? b.y < clip.y - 10 || b.y > clip.bottom() + 60 : b.bottom() < clip.y || b.y > clip.bottom()) continue;
+        if (text) {
+            if (mouse_.y >= b.y - p.up && mouse_.y < b.y - p.up + b.h && mouse_.x >= b.x && mouse_.x < b.right()) overPart_ = true;
+            if (chosen && part_.a < p.at + p.text.size() && part_.b > p.at) {
+                float from = edgeOf(p, part_.a, cell_), to = edgeOf(p, part_.b, cell_);
+                // The space before the next word belongs to it
+                if (part_.b > p.at + p.text.size()) for (size_t k = &p - v->parts.data() + 1; k < v->parts.size(); k++) if (auto& q = v->parts[k]; q.kind == Part::Text || q.kind == Part::Grid) { if (q.box.y == p.box.y && q.box.x > to && part_.b >= q.at) to = q.box.x; break; }
+                c.rect({x + from, b.y - p.up, to - from, b.h}, t.selection);
+            }
+        }
         if (p.kind == Part::Text) c.text(p.font, b.x, b.y, p.text, colour(p.ink));
         else if (p.kind == Part::Grid) c.grid(p.font, b.x, b.y, cell_, p.text, colour(p.ink));
         else if (p.kind == Part::Rect) c.rect(b, colour(p.ink), p.box.w < 4 ? 1.5f : p.box.h < 30 ? 4.f : 8.f);
@@ -861,7 +994,21 @@ void App::drawCells(Canvas& c, int pi, double sy) {
         focus_ = Focus::Editor;
         selectCell(*panes_[pi].current(), i, edit);
     };
-    auto menu = [this, pick](int i) { return [this, pick, i] { pick(i, false); cellMenu(); }; };
+    auto menu = [this, pick, pi](int i, bool output = false) { return [this, pick, i, pi, output] {
+        // The menu leaves a selection in this cell alone
+        if (activePane_ != pi || focus_ != Focus::Editor || partText().empty() || cellIndex(*editor()) != i) pick(i, false);
+        cellMenu(output);
+    }; };
+    auto grab = [this, pick, pi](int i, std::string key, bool output, const Mouse& m) {
+        auto was = part_;
+        pick(i, false);
+        auto* e = panes_[pi].current();
+        if (!e || i >= (int)e->doc->cells().size() || e->doc->cells()[i].key != key) return;
+        e->note.reveal = 0;  // it is under the mouse already
+        part_ = was;
+        partDown(pi, key, output, m);
+    };
+    overPart_ = false;
     // Buttons that add a cell, between two and at the end
     auto adders = [&](float y, int at, bool always) {
         if (!always && !(inside && std::fabs(mouse_.y - y) < 9 && mouse_.x > left)) return;
@@ -891,7 +1038,7 @@ void App::drawCells(Canvas& c, int pi, double sy) {
         if (b.formatted) {
             Box r{left, top - 4, right - left, screen(b.out) - top + 6};
             if (chosen && focused) c.frame(r, t.border.alpha(0.7f), 8);
-            hots_.push_back({clipped(r), layer_, [pick, i](const Mouse& m) { pick(i, m.clicks > 1); }, nullptr, false, menu(i)});
+            hots_.push_back({clipped(r), layer_, [pick, grab, i, key = cell.key](const Mouse& m) { if (m.clicks > 1) pick(i, true); else grab(i, key, false, m); }, nullptr, false, menu(i)});
             drawParts(c, d, cell.key, false, p.textX, screen(b.text), p.code);
         } else {
             Box r{left, top, right - left, textEnd - top};
@@ -933,7 +1080,7 @@ void App::drawCells(Canvas& c, int pi, double sy) {
         }
         if (code && !r.json["outputs"].a.empty()) {
             Box o{left, screen(b.out) - 4, right - left, (float)(b.bottom - b.out) + 6};
-            hots_.push_back({clipped(o), layer_, [pick, i](const Mouse&) { pick(i, false); }, nullptr, false, menu(i)});
+            hots_.push_back({clipped(o), layer_, [grab, i, key = cell.key](const Mouse& m) { grab(i, key, true, m); }, nullptr, false, menu(i, true)});
             drawParts(c, d, cell.key, true, p.textX, screen(b.out), p.code);
         }
         if (!code && !b.formatted && over) {
@@ -943,13 +1090,49 @@ void App::drawCells(Canvas& c, int pi, double sy) {
         }
     }
     (void)hovered;
+    overPart_ = overPart_ && inside;
     for (int i = 0; i < (int)cells.size(); i++) if (float y = screen(e.note.cells[i].top + kGapCells / 2); y > p.code.y - 4 && y < p.code.bottom()) adders(y, i, false);
     if (float y = screen(e.note.end + 26); y < p.code.bottom() + 12) adders(y, (int)cells.size(), true);
+}
+
+// The row of buttons above the cells. Those that do not fit are in the menu at its end.
+void App::drawNoteBar(Canvas& c, int pi) {
+    auto& p = panes_[pi];
+    auto& t = theme();
+    std::string k = kernelState(*p.current()->doc);
+    bool busy = k == "busy" || k == "starting";
+    auto m = c.metrics(fontSmall_);
+    float x = p.textX - 14, h = 24, y = p.code.y - kNoteBar + 3, end = p.cellEnd - 32;
+    auto button = [&](Box b, const std::string& cmd) {
+        bool over = hot(b, [this, pi, cmd](const Mouse&) {
+            if (pi >= (int)panes_.size() || !panes_[pi].current()) return;
+            if (activePane_ != pi) { activePane_ = pi; find_.rev = -1; updateTitle(); }
+            focus_ = Focus::Editor;
+            run(cmd);
+        });
+        if (over) c.rect(b, t.currentLine, 6);
+        return over;
+    };
+    struct Item { const char* label; const char* cmd; int icon; };  // icon: 1 runs, 2 stops
+    std::vector<Item> items = {busy ? Item{"Interrupt", "notebook.cancelExecution", 2} : Item{"Run All", "notebook.execute", 1}, {"Restart", "jupyter.restartkernel", 0}, {"Clear Outputs", "notebook.clearAllCellsOutputs", 0}, {"+ Code", "notebook.cell.insertCodeCellBelow", 0}, {"+ Markdown", "notebook.cell.insertMarkdownCellBelow", 0}};
+    for (auto& i : items) {
+        float icon = i.icon ? 15 : 0, w = c.measure(fontSmall_, i.label) + 20 + icon;
+        if (x + w > end) break;
+        bool over = button({x, y, w, h}, i.cmd);
+        Color col = i.icon ? t.accent : over ? t.text : t.muted;
+        if (i.icon == 1) triangle(c, x + 10, y + h / 2, 9, col); else if (i.icon == 2) c.rect({x + 10, y + h / 2 - 4, 8, 8}, col, 1.5f);
+        c.text(fontSmall_, x + 10 + icon, y + (h + m.ascent - m.descent) / 2, i.label, i.icon || over ? t.text : t.muted);
+        x += w + 2;
+    }
+    Box dots{p.cellEnd - 30, y, 30, h};
+    bool over = button(dots, "notebook.kernelMenu");
+    for (int i = -1; i <= 1; i++) c.rect({dots.x + 14 + i * 5.f, dots.y + 11, 2, 2}, over ? t.text : t.muted, 1);
 }
 
 // ---------------------------------------------------------------- commands
 
 void App::selectCell(Editor& e, int i, bool edit) {
+    part_ = {};
     auto& cells = e.doc->cells();
     i = std::clamp(i, 0, (int)cells.size() - 1);
     if (i != cellIndex(e) || e.cursors.size() > 1 || e.main().hasSelection()) e.setCursor({cells[i].first, 0});
@@ -959,18 +1142,24 @@ void App::selectCell(Editor& e, int i, bool edit) {
     hover_.open = false;
     touch();
 }
-void App::cellMenu() {
+void App::cellMenu(bool output) {
     auto* e = editor();
     if (!e || !e->doc->notebook) return;
     char type = e->doc->cells()[cellIndex(*e)].type;
-    std::vector<std::pair<std::string, std::string>> m;
+    std::vector<std::pair<std::string, std::string>> m, first;
+    if (!partText().empty()) first = {{"Copy", "notebook.cellOutput.copySelection"}};
     if (type == 'c') m = {{"Run Cell", "notebook.cell.execute"}, {"Run Cells Above", "notebook.cell.executeCellsAbove"}, {"Run Cell and Below", "notebook.cell.executeCellAndBelow"}, {"", ""}};
     else m = {{"Edit", "notebook.cell.edit"}, {"", ""}};
     m.insert(m.end(), {{"Cut Cell", "notebook.cell.cut"}, {"Copy Cell", "notebook.cell.copy"}, {"Paste Cell Below", "notebook.cell.pasteBelow"}, {"Delete Cell", "notebook.cell.delete"}, {"", ""},
         {"Move Up", "notebook.cell.moveUp"}, {"Move Down", "notebook.cell.moveDown"}, {"Split at Caret", "notebook.cell.split"}, {"Join With Cell Below", "notebook.cell.joinBelow"}, {"", ""}});
     m.push_back(type == 'c' ? std::pair<std::string, std::string>{"Change to Markdown", "notebook.cell.changeToMarkdown"} : std::pair<std::string, std::string>{"Change to Code", "notebook.cell.changeToCode"});
     if (type == 'c' && !e->doc->notebook->record(e->doc->cells()[cellIndex(*e)].key).json["outputs"].a.empty())
-        m.insert(m.end(), {{"", ""}, {"Copy Output", "notebook.cellOutput.copy"}, {"Show or Hide Output", "notebook.cell.toggleOutputs"}, {"Clear Output", "notebook.cell.clearOutputs"}});
+    {
+        std::vector<std::pair<std::string, std::string>> o = {{"Copy Output", "notebook.cellOutput.copy"}, {"Show or Hide Output", "notebook.cell.toggleOutputs"}, {"Clear Output", "notebook.cell.clearOutputs"}};
+        if (output) first.insert(first.end(), o.begin(), o.end());
+        else { m.push_back({"", ""}); m.insert(m.end(), o.begin(), o.end()); }
+    }
+    if (!first.empty()) { first.push_back({"", ""}); m.insert(m.begin(), first.begin(), first.end()); }
     std::vector<std::string> labels;
     for (auto& [l, id] : m) labels.push_back(l);
     int i = platform_.menu(labels);
@@ -980,12 +1169,10 @@ std::string App::outputText(Document& d, const std::string& key) const {
     std::string r;
     for (auto& o : d.notebook->record(key).json["outputs"].a) {
         std::string s = o.find("text") ? whole(o["text"]) : o.find("traceback") ? "" : whole(o["data"]["text/plain"]);
+        if (s.empty() && o.find("data")) for (auto* k : {"text/markdown", "text/latex", "text/html"}) if (s.empty() && o["data"].find(k)) s = k == std::string("text/html") ? withoutTags(whole(o["data"][k])) : whole(o["data"][k]);
         for (auto& x : o["traceback"].a) s += x.str() + "\n";
         if (!r.empty() && r.back() != '\n') r += '\n';
-        for (size_t i = 0; i < s.size(); i++) {  // without colours
-            if (s[i] != 0x1b) { r += s[i]; continue; }
-            if (i + 1 < s.size() && s[i + 1] == '[') { i += 2; while (i < s.size() && !(s[i] >= '@' && s[i] <= '~')) i++; }
-        }
+        r += withoutColours(s);
     }
     return r;
 }
@@ -1026,11 +1213,21 @@ void App::registerNotebooks() {
     cell("notebook.cancelExecution", "Interrupt", [this](Editor& e, int) { interruptKernel(*e.doc); });
     cell("jupyter.restartkernel", "Restart Kernel", [this](Editor& e, int) { stopKernel(e.doc.get()); startKernel(*e.doc); });
     cell("jupyter.restartkernelandrunallcells", "Restart Kernel and Run All Cells", [=, this](Editor& e, int) { stopKernel(e.doc.get()); runCells(*e.doc, 0, count(e)); });
+    cell("jupyter.restartkernelandrunuptoselectedcell", "Restart Kernel and Run Up To Selected Cell", [this](Editor& e, int i) { stopKernel(e.doc.get()); runCells(*e.doc, 0, i + 1); });
+    cell("jupyter.restartkernelandclearoutputs", "Restart Kernel and Clear All Outputs", [this](Editor& e, int) {
+        stopKernel(e.doc.get());
+        for (auto& c : e.doc->cells()) if (c.type == 'c') clearOutputs(*e.doc, c.key);
+        startKernel(*e.doc);
+    });
+    cell("notebook.cell.collapseAllCellOutputs", "Hide All Outputs", [this](Editor& e, int) { for (auto& c : e.doc->cells()) if (c.type == 'c') noteOf(*e.doc).folded.insert(c.key); });
+    cell("notebook.cell.expandAllCellOutputs", "Show All Outputs", [this](Editor& e, int) { noteOf(*e.doc).folded.clear(); });
+    for (int n = 1; n <= 6; n++) cell("notebook.cell.changeToHeading" + std::to_string(n), "Change Cell to Heading " + std::to_string(n), [n](Editor& e, int i) { headCell(e, i, n); });
     cell("notebook.stopKernel", "Shut Down Kernel", [this](Editor& e, int) { stopKernel(e.doc.get()); });
     cell("notebook.clearAllCellsOutputs", "Clear All Outputs", [this](Editor& e, int) { for (auto& c : e.doc->cells()) if (c.type == 'c') clearOutputs(*e.doc, c.key); });
     cell("notebook.cell.clearOutputs", "Clear Cell Output", [this](Editor& e, int i) { clearOutputs(*e.doc, e.doc->cells()[i].key); });
     cell("notebook.cell.toggleOutputs", "Show or Hide Cell Output", [this](Editor& e, int i) { auto& n = noteOf(*e.doc); auto& k = e.doc->cells()[i].key; if (!n.folded.erase(k)) n.folded.insert(k); });
     cell("notebook.cellOutput.copy", "Copy Cell Output", [this](Editor& e, int i) { platform_.setClipboard(outputText(*e.doc, e.doc->cells()[i].key)); });
+    add("notebook.cellOutput.copySelection", "Notebook: Copy Selected Output", [this] { if (std::string s = partText(); !s.empty()) platform_.setClipboard(s); });
     cell("notebook.cell.insertCodeCellAbove", "Insert Code Cell Above", [](Editor& e, int i) { insertCell(e, i, 'c'); e.note.command = false; });
     cell("notebook.cell.insertCodeCellBelow", "Insert Code Cell Below", [](Editor& e, int i) { insertCell(e, i + 1, 'c'); e.note.command = false; });
     cell("notebook.cell.insertMarkdownCellAbove", "Insert Markdown Cell Above", [](Editor& e, int i) { insertCell(e, i, 'm'); e.note.command = false; });
@@ -1077,9 +1274,11 @@ void App::registerNotebooks() {
     cell("notebook.cell.pasteAbove", "Paste Cell Above", [paste](Editor& e, int i) { paste(e, i); });
     cell("notebook.kernelMenu", "Kernel\u2026", [this](Editor& e, int) {
         bool on = kernelState(*e.doc) != "off";
-        std::vector<std::pair<std::string, std::string>> m = {{"Run All Cells", "notebook.execute"}};
-        if (on) m.insert(m.end(), {{"Interrupt", "notebook.cancelExecution"}, {"", ""}, {"Restart Kernel", "jupyter.restartkernel"}, {"Restart and Run All", "jupyter.restartkernelandrunallcells"}, {"Shut Down Kernel", "notebook.stopKernel"}});
-        m.insert(m.end(), {{"", ""}, {"Clear All Outputs", "notebook.clearAllCellsOutputs"}});
+        std::vector<std::pair<std::string, std::string>> m = {{"Run All Cells", "notebook.execute"}, {"Run Cells Above", "notebook.cell.executeCellsAbove"}, {"Run Cell and Below", "notebook.cell.executeCellAndBelow"}, {"", ""}};
+        if (on) m.insert(m.end(), {{"Interrupt", "notebook.cancelExecution"}});
+        m.insert(m.end(), {{"Restart Kernel", "jupyter.restartkernel"}, {"Restart and Run All", "jupyter.restartkernelandrunallcells"}, {"Restart and Run Up To Here", "jupyter.restartkernelandrunuptoselectedcell"}, {"Restart and Clear All Outputs", "jupyter.restartkernelandclearoutputs"}});
+        if (on) m.push_back({"Shut Down Kernel", "notebook.stopKernel"});
+        m.insert(m.end(), {{"", ""}, {"Clear All Outputs", "notebook.clearAllCellsOutputs"}, {"Hide All Outputs", "notebook.cell.collapseAllCellOutputs"}, {"Show All Outputs", "notebook.cell.expandAllCellOutputs"}});
         platform_.after(0, [this, m, a = alive()] {
             if (a.expired()) return;
             std::vector<std::string> labels;

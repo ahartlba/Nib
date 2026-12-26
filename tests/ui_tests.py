@@ -162,8 +162,22 @@ S = {
         ["key", "cmd+s"], ["until", "\"dirty\": false", 2000], ["key", "ctrl+shift+g"], ["wait", 900], ["shot", "notebook-scm"], ["key", "ctrl+shift+g"], ["key", "cmd+1"], ["key", "cmd+z"], ["until", "import json\\nundefined_name\\nx\"", 500]]),
     "notebookmouse": ("nb/small.ipynb", [], [
         # Run by the button, edit with a click, add with a button, then drag over the text
-        ["wait", 300], ["click", 200, 383], ["expect", "cell", 5], ["expect", "mode", "text"], ["text", "added"], ["wait", 100], ["click", 200, 100], ["expect", "cell", 1], ["expect", "mode", "cells"], ["wait", 100], ["click", 118, 169], ["until", "=> hi", 20000], ["expect", "cell", 2],
-        ["wait", 100], ["drag", 151, 190, 189, 190], ["expect", "mode", "text"], ["wait", 100], ["text", "p"], ["key", "escape"], ["until", "x = 20\\np('hi')", 500], ["click", 200, 100, "", 2], ["expect", "mode", "text"], ["expect", "cell", 1], ["wait", 100], ["shot", "notebook-mouse"]]),
+        ["wait", 300], ["click", 200, 415], ["expect", "cell", 5], ["expect", "mode", "text"], ["text", "added"], ["wait", 100], ["click", 200, 132], ["expect", "cell", 1], ["expect", "mode", "cells"], ["wait", 100], ["click", 118, 201], ["until", "=> hi", 20000], ["expect", "cell", 2],
+        ["wait", 100], ["drag", 151, 222, 189, 222], ["expect", "mode", "text"], ["wait", 100], ["text", "p"], ["key", "escape"], ["until", "x = 20\\np('hi')", 500], ["click", 200, 132, "", 2], ["expect", "mode", "text"], ["expect", "cell", 1], ["wait", 100], ["shot", "notebook-mouse"]]),
+    # Text in outputs and formatted cells can be selected and copied, and the buttons above the cells work
+    "notebookcopy": ("nb/small.ipynb", [], [
+        ["wait", 300], ["shot", "notebook-bar"], ["click", 170, 55], ["until", "=> NameError", 20000], ["until", "x + 1 => 21", 100], ["until", "\"kernel\": \"idle\"", 3000], ["wait", 200],
+        ["drag", 151, 258, 400, 258], ["expect", "selected", "hi"], ["expect", "cell", 2], ["expect", "mode", "cells"], ["key", "cmd+c"], ["expect", "clip", "hi"], ["wait", 100], ["shot", "notebook-copy"],
+        ["key", "down"], ["expect", "selected", ""], ["key", "cmd+c"], ["expect", "clip", "x + 1"],
+        ["drag", 151, 105, 600, 147], ["expect", "selected", "Title\ntext"], ["key", "cmd+c"], ["expect", "clip", "Title\ntext"], ["click", 160, 147, "", 2], ["expect", "mode", "text"], ["expect", "selected", ""], ["key", "escape"], ["wait", 200],
+        ["choose", "Copy Output"], ["click", 200, 258, "right"], ["until", "\"clip\": \"hi", 1000], ["wait", 100], ["click", 151, 258, "", 2], ["expect", "selected", "hi"], ["clip", "-"], ["choose", "Copy"], ["click", 160, 258, "right"], ["until", "\"clip\": \"hi\"", 1000],
+        # Hide and show, headings and clearing
+        ["key", "3"], ["until", "m1 ### x = 20\\nprint", 500], ["key", "1"], ["until", "m1 # x = 20\\nprint", 500], ["key", "z"], ["key", "z"], ["until", "c1 x = 20", 500],
+        ["run", "notebook.clearAllCellsOutputs"], ["expect", "cells", ["m # Title\ntext", "c x = 20\nprint('hi')", "c x + 1", "c import json\nundefined_name\nx"]], ["run", "jupyter.restartkernelandrunuptoselectedcell"], ["until", "=> hi", 20000], ["until", "\"kernel\": \"idle\"", 3000], ["wait", 200], ["until", "\"c x + 1\"", 100]]),
+    # A long output copies whole, although its middle is left out of the picture
+    "notebooklong": ("nb/report.ipynb", [], [
+        ["key", "cmd+down"], ["key", "up"], ["key", "up"], ["key", "up"], ["key", "up"], ["wait", 600], ["expect", "cell", 3], ["shot", "notebook-long"], ["grab", 136, 170], ["over", 700, 660], ["wait", 50], ["over", 700, 660], ["until", "line 24\\nline 25\\nline 26", 100], ["until", "line 49\\nline 50", 100], ["release", 700, 660], ["shot", "notebook-long-2"],
+        ["click", 150, 190, "", 3], ["until", "\"selected\": \"line ", 100], ["key", "cmd+c"], ["until", "\"clip\": \"line ", 100]]),
     "python": (P, [], [
         ["until", "not assignable", 25000], ["until", "imported but unused", 9000], ["key", "cmd+shift+m"], ["wait", 500], ["shot", "python"], ["key", "enter"], ["expect", "line", 1], ["key", "escape"], ["key", "escape"],
         ["key", "cmd+down"], ["text", "os.path.ex"], ["until", "\"exists\"", 15000], ["key", "enter"], ["until", "os.path.exists", 1000]]),

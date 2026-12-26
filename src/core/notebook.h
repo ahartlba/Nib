@@ -53,6 +53,7 @@ void insertCell(Editor& e, int at, char type, const std::string& source = "", co
 void deleteCell(Editor& e, int cell);
 void moveCell(Editor& e, int cell, int dir);
 void changeCell(Editor& e, int cell, char type);
+void headCell(Editor& e, int cell, int level);  // Markdown, its first line a heading
 void splitCell(Editor& e);
 void joinCells(Editor& e, int first);  // with the one after it
 void repairCells(Document& d);  // gives every cell a line, after edits that did not know about cells

@@ -67,6 +67,7 @@ public:
     virtual std::string mainMenu() { return ""; }  // where the menus are not part of the screen: shows them, returns the command
 };
 
+constexpr float kNoteBar = 32;  // the row of buttons above a notebook
 struct Mouse {
     float x = 0, y = 0;
     int clicks = 1;
@@ -99,7 +100,7 @@ public:
     void setMarked(const std::string& text) { marked_ = text; touch(); }
     Box caretBox() const { return caret_; }
     bool wantsHand() const { return hand_; }
-    bool overText() const { return overText_; }
+    bool overText() const { return overText_ || (overPart_ && !resize_ && !dnd_.on); }
     void mouseDown(const Mouse& m);
     void mouseDrag(const Mouse& m);
     void mouseUp(const Mouse& m);
@@ -292,7 +293,15 @@ private:
     void drawCells(Canvas& c, int pane, double scroll);
     void drawParts(Canvas& c, Document& d, const std::string& key, bool output, float x, float y, const Box& clip);
     void selectCell(Editor& e, int cell, bool edit);
-    void cellMenu();
+    void cellMenu(bool output = false);
+    void drawNoteBar(Canvas& c, int pane);
+    // Selected text in an output or a formatted cell, as offsets into what it says
+    struct { Document* doc = nullptr; std::string key; bool output = false; int clicks = 1; size_t from = 0, to = 0, a = 0, b = 0; } part_;
+    bool overPart_ = false;
+    std::pair<size_t, size_t> partSpan(const Mouse& m);
+    void partDown(int pane, const std::string& key, bool output, const Mouse& m);
+    void partDrag(const Mouse& m);
+    std::string partText() const;
     std::string outputText(Document& d, const std::string& key) const;
     Json notebookState(const Editor& e) const;
 
@@ -480,7 +489,7 @@ private:
     int layer_ = 0;
     Mouse mouse_;
     bool mouseIn_ = false, hand_ = false, overText_ = false, active_ = true;
-    enum class Drag { None, Text, Word, Line, Column, Scrollbar, Terminal, Field, Item, Divider, Picture, Panel } drag_ = Drag::None;
+    enum class Drag { None, Text, Word, Line, Column, Scrollbar, Terminal, Field, Item, Divider, Picture, Panel, Part } drag_ = Drag::None;
     Pos dragAnchor_;
     Range dragRange_;
     double dragCell_ = 0;

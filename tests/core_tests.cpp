@@ -371,6 +371,8 @@ static void testNotebook(const std::string& dir) {
     e.setCursor({print, 8}); splitCell(e); EQ(cellSource(*d, d->cells()[2]), "print(1)"); EQ(cellSource(*d, d->cells()[3]), "%time f(2)"); e.undo(); EQ(texts(), start);
     changeCell(e, 1, 'm'); CHECK(d->notebook->dump(*d).find("execution_count\": 3") == std::string::npos);
     e.undo(); EQ(d->notebook->dump(*d), file);
+    headCell(e, 1, 2); CHECK(d->cells()[1].type == 'm' && startsWith(cellSource(*d, d->cells()[1]), "## ")); headCell(e, 1, 3); CHECK(startsWith(cellSource(*d, d->cells()[1]), "### ") && cellSource(*d, d->cells()[1])[4] != '#');
+    e.undo(); e.undo(); EQ(d->notebook->dump(*d), file);
     e.setCursor({print + 1, 0}); while (d->cells().size() > 1) deleteCell(e, 0);
     deleteCell(e, 0); EQ(texts(), "c");
     while (d->dirty()) e.undo();

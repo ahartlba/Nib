@@ -1076,6 +1076,7 @@ std::set<std::string> App::contexts() const {
     on("suggestWidgetVisible", sug_.open && !sug_.shown.empty());
     auto* e = editor();
     bool plain = !e || (e->cursors.size() == 1 && !e->main().hasSelection());
+    on("notebookOutputSelected", !partText().empty());
     on("editorHasSelection", e && e->main().hasSelection());
     on("editorHasMultipleSelections", e && e->cursors.size() > 1);
     on("overlayVisible", focus_ != Focus::Terminal && (focus_ != Focus::Editor || hover_.open || (plain && (find_.open || search_.open || problems_.open))));
@@ -1687,6 +1688,7 @@ std::string App::debugState() const {
     Json s = Json::array(), p = Json::array();
     if (sug_.open) for (int i : sug_.shown) if (s.a.size() < 12) s.a.push_back(sug_.all[i].label);
     if (pal_.open) for (auto& x : pal_.shown) if (p.a.size() < 30) p.a.push_back(x.label);
+    j.set("selected", partText());
     j.set("suggest", s); j.set("palette", p); j.set("prompt", pal_.open ? pal_.title : ""); j.set("tabs", (int)panes_[activePane_].tabs.size());
     j.set("hits", (int)search_.hits.size()); j.set("find", (int)find_.hits.size()); j.set("hover", hover_.open ? hover_.text : "");
     { std::string v; if (auto i = previews_.find(hover_.preview); hover_.open && i != previews_.end()) v = i->second.busy ? "busy" : (i->second.image ? "shown " + std::to_string((int)i->second.w) + "x" + std::to_string((int)i->second.h) : "none") + (i->second.error.empty() ? "" : ": " + i->second.error); j.set("preview", v); } j.set("toast", toast_.until ? toast_.text : ""); j.set("branch", branch_); if (editor()) if (auto it = infos_.find(editor()->doc.get()); it != infos_.end()) j.set("python", it->second.python); if (tree_.open) { Json r = Json::array({}); for (auto& x : tree_.rows) r.a.push_back(x.path.substr(root_.size() + 1)); j.set("tree", r); } j.set("clip", platform_.clipboard()); j.set("fontSize", config_.settings.fontSize); j.set("theme", (isDark() ? config_.dark : config_.light).name);

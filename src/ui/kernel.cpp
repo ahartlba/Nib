@@ -147,6 +147,7 @@ void App::clearOutputs(Document& d, const std::string& key) {
     bool had = !r.json["outputs"].a.empty() || r.json["execution_count"].isNumber();
     if (auto* k = kernelOf(d)) const_cast<Kernel*>(k)->last.erase(key);
     if (!had) return;
+    if (part_.doc == &d && part_.key == key && part_.output) part_ = {};
     d.notebook->setField(key, "execution_count", Json());
     d.notebook->setField(key, "outputs", Json::array());
     outputsChanged(d, key);
