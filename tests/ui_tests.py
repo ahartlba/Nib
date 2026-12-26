@@ -282,9 +282,30 @@ S = {
         # To the right by its name. A new one starts at the bottom again
         ["drag", 40, 478, 1100, 200], ["wait", 500], ["expect", "terminals", "1 right 424"], ["expect", "focus", "terminal"], ["until", "42-yes", 500], ["text", "echo $((2+3))-right"], ["key", "enter"], ["until", "5-right", 5000],
         ["drag", 743, 300, 643, 300], ["wait", 100], ["expect", "terminals", "1 right 524"], ["key", "ctrl+shift+`"], ["wait", 700], ["expect", "terminals", "1 bottom 288, 1 right 524"], ["text", "echo $((3+4))-below"], ["key", "enter"], ["until", "7-below", 8000], ["wait", 200], ["shot", "terminal-two"],
-        # Beside the names: to the left, where it can be made wider as well. Dropped in the middle it stays
-        ["drag", 500, 478, 60, 300], ["wait", 500], ["expect", "terminals", "1 left 424, 1 right 524"], ["wait", 100], ["shot", "terminal-sides"], ["drag", 120, 60, 420, 380], ["wait", 200], ["expect", "terminals", "1 left 424, 1 right 524"],
+        # Beside the names: to the left, where it can be made wider as well. Dropped on itself it stays
+        ["drag", 500, 478, 60, 300], ["wait", 500], ["expect", "terminals", "1 left 424, 1 right 524"], ["wait", 100], ["shot", "terminal-sides"], ["drag", 120, 60, 300, 380], ["wait", 200], ["expect", "terminals", "1 left 424, 1 right 524"],
         ["key", "ctrl+`"], ["wait", 300], ["expect", "focus", "editor"], ["key", "ctrl+`"], ["wait", 400], ["expect", "terminals", "1 left 424, 1 right 524"], ["until", "7-below", 500], ["leave"]]),
+    # A terminal as a tab: dragged out of its panel to the right half, joined by files, split, moved and closed like one
+    "terminalgrid": (M, [], [
+        ["key", "ctrl+`"], ["wait", 700], ["text", "echo $((6*7))-yes"], ["key", "enter"], ["until", "42-yes", 8000],
+        ["grab", 40, 478], ["over", 500, 300], ["over", 1000, 250], ["wait", 300], ["shot", "terminal-grid-drag"], ["release", 1000, 250], ["wait", 400], ["expect", "grid", "*main.cpp | *terminal"], ["expect", "terminals", "1 in panes"], ["expect", "focus", "terminal"], ["until", "42-yes", 500],
+        ["text", "echo $((2+3))-pane"], ["key", "enter"], ["until", "5-pane", 5000], ["key", "cmd+1"], ["expect", "focus", "editor"], ["expect", "file", "main.cpp"], ["key", "cmd+2"], ["expect", "focus", "terminal"],
+        # Files join it in the same pane, and the terminal goes on behind them
+        ["open", "src/mesh.h"], ["open", "src/shape.h"], ["expect", "grid", "*main.cpp | terminal,mesh.h,*shape.h"], ["expect", "focus", "editor"], ["wait", 200], ["shot", "terminal-grid"], ["key", "ctrl+tab"], ["expect", "focus", "terminal"], ["expect", "grid", "*main.cpp | *terminal,mesh.h,shape.h"], ["until", "5-pane", 500], ["wait", 200], ["shot", "terminal-grid-tabs"],
+        ["key", "cmd+p"], ["expect", "focus", "palette"], ["key", "escape"], ["expect", "focus", "terminal"], ["drag", 300, 20, 1000, 400], ["expect", "grid", "terminal,mesh.h,shape.h,*main.cpp"],
+        ["key", "cmd+1"], ["key", "ctrl+shift+tab"], ["key", "ctrl+tab"], ["key", "ctrl+tab"], ["expect", "focus", "terminal"], ["expect", "grid", "*terminal,mesh.h,shape.h,main.cpp"],
+        # Splitting gives another terminal; the panel is apart from both
+        ["key", "cmd+\\"], ["expect", "grid", "*terminal,mesh.h,shape.h,main.cpp | *terminal"], ["wait", 700], ["text", "echo $((3+4))-second"], ["key", "enter"], ["until", "7-second", 8000],
+        ["key", "ctrl+`"], ["wait", 700], ["expect", "terminals", "1 bottom 288, 2 in panes"], ["key", "ctrl+`"], ["expect", "focus", "terminal"], ["until", "7-second", 500], ["wait", 400],
+        ["key", "cmd+w"], ["expect", "grid", "*terminal,mesh.h,shape.h,main.cpp"], ["expect", "terminals", "1 bottom 288, 1 in panes"], ["until", "5-pane", 500],
+        # Back to a panel by its tab, and out of the shell itself
+        ["run", "workbench.action.positionPanelRight"], ["expect", "grid", "*mesh.h,shape.h,main.cpp"], ["expect", "terminals", "1 bottom 288, 1 right 424"], ["wait", 400], ["run", "workbench.action.terminal.moveToEditor"], ["expect", "terminals", "1 bottom 288, 1 in panes"], ["until", "5-pane", 500],
+        ["text", "exit"], ["key", "enter"], ["until", "\"terminals\": \"1 bottom 288\"", 5000], ["expect", "grid", "mesh.h,*shape.h,main.cpp"], ["expect", "focus", "editor"],
+        ["key", "ctrl+`"], ["choose", "New Terminal"], ["wait", 400], ["click", 590, 20, "right"], ["until", "1 in panes", 1000], ["choose", "Close Others"], ["wait", 100], ["run", "workbench.action.closeOtherEditors"], ["expect", "grid", "*terminal"], ["key", "cmd+w"], ["expect", "tabs", 0], ["expect", "terminals", "1 bottom 288"]]),
+    # It belongs to its folder, goes on while another one is open, and a new one takes its place at the next start
+    "terminalfolder": (M, [], [
+        ["run", "workbench.action.createTerminalEditorSide"], ["expect", "grid", "*main.cpp | *terminal"], ["wait", 700], ["text", "echo $((6*7))-yes"], ["key", "enter"], ["until", "42-yes", 8000],
+        ["open", "tools"], ["expect", "tabs", 0], ["expect", "terminals", "1 put away"], ["text", "x"], ["open", "../demo"], ["expect", "grid", "*main.cpp | *terminal"], ["until", "42-yes", 500], ["expect", "terminals", "1 in panes"], ["expect", "focus", "terminal"], ["leave"]]),
     "layout": (M, ["--light"], [
         ["key", "cmd+shift+e"], ["expect", "focus", "tree"], ["wait", 400], ["key", "cmd+shift+e"], ["key", "cmd+\\"], ["open", P], ["until", "not assignable", 25000], ["expect", "panes", 2], ["key", "cmd+1"], ["expect", "file", "main.cpp"], ["open", "src/mesh.h"], ["wait", 500], ["shot", "light"],
         ["key", "cmd+b"], ["key", "ctrl+tab"], ["expect", "file", "main.cpp"], ["size", 620, 460], ["wait", 400], ["shot", "small"]]),
@@ -320,7 +341,7 @@ S = {
 }
 
 # Steps for a second start of the same scenario.
-AGAIN = {"terminalmove": [["key", "ctrl+`"], ["wait", 500], ["expect", "terminals", "1 bottom 288"], ["drag", 40, 478, 1100, 200], ["wait", 400], ["expect", "terminals", "1 right 524"]], "folders": [["wait", 300], ["expect", "grid", "*main.cpp | main.cpp,*a.txt"], ["open", "tools"], ["expect", "grid", "*steps.py"], ["open", "../demo"], ["expect", "grid", "*main.cpp | main.cpp,*a.txt"]], "picturesvg": [["until", "Q40 0 60", 500], ["expect", "panes", 2], ["key", "cmd+2"], ["until", "120 \u00d7 80", 3000]], "gridsession": [["wait", 300], ["expect", "grid", "*main.cpp / (main.cpp,*mesh.h | *shape.h)"], ["expect", "file", "mesh.h"], ["expect", "line", 3]]}
+AGAIN = {"terminalfolder": [["wait", 300], ["expect", "grid", "*main.cpp | *terminal"], ["expect", "focus", "terminal"], ["wait", 700], ["text", "echo $((2+3))-again"], ["key", "enter"], ["until", "5-again", 8000]], "terminalmove": [["key", "ctrl+`"], ["wait", 500], ["expect", "terminals", "1 bottom 288"], ["drag", 40, 478, 1100, 200], ["wait", 400], ["expect", "terminals", "1 right 524"]], "folders": [["wait", 300], ["expect", "grid", "*main.cpp | main.cpp,*a.txt"], ["open", "tools"], ["expect", "grid", "*steps.py"], ["open", "../demo"], ["expect", "grid", "*main.cpp | main.cpp,*a.txt"]], "picturesvg": [["until", "Q40 0 60", 500], ["expect", "panes", 2], ["key", "cmd+2"], ["until", "120 \u00d7 80", 3000]], "gridsession": [["wait", 300], ["expect", "grid", "*main.cpp / (main.cpp,*mesh.h | *shape.h)"], ["expect", "file", "mesh.h"], ["expect", "line", 3]]}
 
 
 # ---- Windows: the scenarios are written with the Mac's shortcuts.
@@ -330,6 +351,9 @@ MAC_ONLY = {"lisp", "latex", "texpreview"}
 # Steps that differ, by scenario: what is there, what takes its place.
 INSTEAD = {
     "typing": [(["key", "ctrl+k"], [])],
+    # Ctrl+W and Ctrl+\ belong to the shell there
+    "terminalgrid": [(["key", "cmd+w"], [["run", "workbench.action.closeActiveEditor"]]), (["key", "cmd+\\"], [["run", "workbench.action.splitEditor"]]), (["text", "echo $((6*7))-yes"], [["text", "echo \"$(6*7)-yes\""]]), (["text", "echo $((2+3))-pane"], [["text", "echo \"$(2+3)-pane\""]]), (["text", "echo $((3+4))-second"], [["text", "echo \"$(3+4)-second\""]])],
+    "terminalfolder": [(["text", "echo $((6*7))-yes"], [["text", "echo \"$(6*7)-yes\""]]), (["text", "echo $((2+3))-again"], [["text", "echo \"$(2+3)-again\""]])],
     "terminalmove": [(["text", "echo $((6*7))-yes"], [["text", "echo \"$(6*7)-yes\""]]), (["text", "echo $((2+3))-right"], [["text", "echo \"$(2+3)-right\""]]), (["text", "echo $((3+4))-below"], [["text", "echo \"$(3+4)-below\""]])],
     "terminal": [(["text", "echo $((6*7))-yes; ls"], [["text", "echo \"$(6*7)-yes\"; ls"]]), (["text", "printf '\\033[32mgreen\\033[0m \\033[1;34mblue\\033[0m\\n'"], [["text", "Write-Host green -ForegroundColor Green"]])],
     "texpairs": [(["text", "\\begin{enu"], [["text", "\\begin{enumerate}"]]), (["until", "\"enumerate", 9000], []), (["key", "tab"], [])],  # the list of names comes with TeX

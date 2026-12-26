@@ -176,8 +176,7 @@ void App::kernelEvent(Document& d, const Json& j) {
             int r = platform_.confirm("Running cells needs the package ipykernel", "It is not installed for " + relative(j["python"].str()) + ". This command adds it:\n\n" + cmd, {"Run in Terminal", "Cancel", "Copy Command"});
             if (r == 2) platform_.setClipboard(cmd);
             if (r == 0) {
-                newTerminal();
-                if (!term_.tabs.empty()) term_.tabs[term_.active].t->write(cmd + "\r");
+                if (newTerminal()) term_.tabs[term_.active].t->write(cmd + "\r");
             }
         }
     } else if (what == "count") {

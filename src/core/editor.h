@@ -29,6 +29,7 @@ private:
     std::unique_ptr<sys::Regex> re_;
 };
 
+class Terminal;
 struct EditorOptions {
     int tabSize = 4;
     bool insertSpaces = true;
@@ -53,6 +54,7 @@ public:
     struct { bool on = false; float zoom = 0, x = 0, y = 0, shown = 1; } pic;  // shown as a picture; zoom 0 fits it in
     // A notebook: whether keys act on whole cells instead of the text, and where the cells were drawn last
     struct { bool command = false; int reveal = 0; std::vector<CellBox> cells; double end = 0, height = 0; std::string at; } note;
+    std::shared_ptr<Terminal> term;  // a tab that shows a terminal; its document stays empty
     double scrollX = 0, scrollY = 0, targetX = 0, targetY = 0;
 
     Cursor& main() { return cursors[primary]; }

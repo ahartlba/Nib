@@ -82,7 +82,9 @@ struct Pane {
     float cellEnd = 0;    // right edge of the cells of a notebook
     float tabScroll = 0;
     std::vector<Box> tabBoxes;  // as last drawn, for drops
-    Editor* current() const { return active >= 0 && active < (int)tabs.size() ? tabs[active].get() : nullptr; }
+    Editor* front() const { return active >= 0 && active < (int)tabs.size() ? tabs[active].get() : nullptr; }
+    Editor* current() const { auto* e = front(); return e && !e->term ? e : nullptr; }  // not for a terminal, which has no text to work on
+    Terminal* terminal() const { auto* e = front(); return e ? e->term.get() : nullptr; }
 };
 
 std::string keyLabel(const std::string& chord);  // a shortcut as it is shown
@@ -95,7 +97,7 @@ public:
     void start(const std::vector<std::string>& paths, bool restore);
 
     // Input. key() receives candidate spellings of one key press, best first.
-    bool key(const std::vector<std::string>& chords);
+    bool key(const std::vector<std::string>& chords) { settleFocus(); bool r = press(chords); settleFocus(); return r; }
     void insertText(const std::string& text);
     void setMarked(const std::string& text) { marked_ = text; touch(); }
     Box caretBox() const { return caret_; }
@@ -131,7 +133,7 @@ public:
     std::string debugState() const;                         // for scripted UI tests
 
 private:
-    enum class Dock { Bottom, Left, Right, None };
+    enum class Dock { Bottom, Left, Right, None, Pane };  // Pane: a tab among the files
     struct Command { std::string title; std::function<void()> fn; };
     struct DocInfo {
         std::vector<std::shared_ptr<LspClient>> clients;
@@ -153,6 +155,7 @@ private:
     void reloadConfig(bool first = false);
     void applyOptions(Editor& e);
     std::set<std::string> contexts() const;
+    bool press(const std::vector<std::string>& chords);
     bool runBinding(const std::string& chord);
     bool listKey(const std::string& chord);
     bool terminalKey(const std::string& chord);
@@ -381,8 +384,17 @@ private:
     void updateFind(bool jump);
     void startSearch();
     void toggleTerminal();
-    void newTerminal();
+    int startTerminal(Dock dock);  // -1 when it did not start
+    bool newTerminal();
+    void paneTerminal(Side side);  // a new one as a tab in the active pane, or in a new pane beside it
     void closeTerminal(int i);
+    int terminalIndex(const Terminal* t) const;
+    bool findTab(const Terminal* t, int& pane, int& tab) const;
+    void toPane(int i, int pane, int slot);  // makes a terminal a tab
+    void dropTerminal(const Drop& to, int i, bool all);
+    void settleFocus();  // focus on a pane that shows a terminal is focus on that terminal
+    void tabMenu(int pane, int tab);
+    std::string tabName(const Editor& e) const;
     void refreshTree();
     void activateTree(int row);
 
@@ -393,6 +405,8 @@ private:
     void drawWelcome(Canvas& c, Box b);
     void drawTree(Canvas& c);
     void drawTerminal(Canvas& c, Dock d);
+    void drawScreen(Canvas& c, int i, Box g, Color back);
+    void scrollTerminal(int i, float dy);
     void drawProblems(Canvas& c);
     void drawPalette(Canvas& c);
     void drawFind(Canvas& c);
@@ -472,15 +486,19 @@ private:
     struct TreeRow { std::string path, name; int depth; bool dir, open; };
     struct { bool open = false, automatic = false; std::vector<TreeRow> rows; std::set<std::string> expanded; std::string target; int sel = 0; float scroll = 0, anim = 0; } tree_;
     struct { bool open = false; int sel = 0; float scroll = 0, anim = 0; } problems_;
-    // Terminals start at the bottom. Each can be dragged to a side of the window, by its name.
-    struct TermView { std::shared_ptr<Terminal> t; Dock dock = Dock::Bottom; float scroll = 0; std::optional<std::pair<Pos, Pos>> sel; bool commands = false, waiting = false; };  // commands: for /run and the like, waiting: for its prompt
+    // Terminals start at the bottom. Each can be dragged to a side of the window or into a pane, by its name.
+    // One in a pane whose folder is not open now goes on without a tab until the folder comes back.
+    struct TermView { std::shared_ptr<Terminal> t; Dock dock = Dock::Bottom; float scroll = 0; std::optional<std::pair<Pos, Pos>> sel = {}; bool commands = false, waiting = false; Box grid = {}; std::string id = ""; };  // commands: for /run and the like, waiting: for its prompt
     struct TermPanel { float size = 0, anim = 0; Box grid, box; const Terminal* front = nullptr; };  // size: 0 is the usual one
     struct { bool open = false; std::vector<TermView> tabs; int active = 0; TermPanel panels[3]; float cell = 8, line = 16; } term_;
     TermPanel& panel(Dock d) { return term_.panels[(int)d]; }
-    TermPanel& panel() { return panel(term_.tabs.empty() ? Dock::Bottom : term_.tabs[term_.active].dock); }
+    TermView* term();                          // the one keys and commands are for, or null
+    const TermView* term() const { return const_cast<App*>(this)->term(); }
+    int docked() const;                        // how many are not in panes
     int frontTerminal(Dock d) const;           // the one a side shows, or -1
     float panelSize(Dock d) const;
-    Dock dockAt(float x, float y) const;
+    Dock dockAt(float x, float y) const;       // the side a dragged terminal goes to, or None over the panes
+    Drop dropSpot() const;
     void moveTerminal(int i, Dock to, bool all);  // all: with those next to it
     struct { std::string text; bool error = false; double until = 0; float anim = 0; } toast_;
 

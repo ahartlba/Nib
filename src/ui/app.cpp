@@ -1,5 +1,6 @@
 #include "app.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include "system.h"
@@ -94,6 +95,12 @@ Json App::layout() const {
         int act = 0;
         for (int i = 0; i < (int)p.tabs.size(); i++) {
             auto& e = *p.tabs[i];
+            if (e.term) {
+                if (i == p.active) act = (int)tabs.a.size();
+                int k = terminalIndex(e.term.get());
+                tabs.a.push_back(Json::object({{"terminal", k < 0 ? "" : term_.tabs[k].id}}));
+                continue;
+            }
             if (e.doc->path.empty()) continue;
             if (i == p.active) act = (int)tabs.a.size();
             tabs.a.push_back(Json::object({{"path", e.doc->path}, {"line", e.main().head.line}, {"col", e.main().head.col}, {"picture", e.pic.on}}));
@@ -103,6 +110,14 @@ Json App::layout() const {
     return Json::object({{"panes", panes}, {"active", activePane_}, {"grid", grid_.save()}});
 }
 Editor* App::reopen(const Json& tab) {
+    if (tab.find("terminal")) {  // the same one if it still runs, or else a new one in its place
+        int k = -1, a, b;
+        for (int i = 0; i < (int)term_.tabs.size(); i++) if (auto& v = term_.tabs[i]; v.dock == Dock::Pane && v.id == tab["terminal"].str() && !findTab(v.t.get(), a, b)) k = i;
+        if (k < 0) k = startTerminal(Dock::Pane);
+        if (k < 0) return nullptr;
+        toPane(k, activePane_, (int)pane().tabs.size());
+        return pane().front();
+    }
     Pos p{tab["line"].integer(), tab["col"].integer()};
     if (!fileExists(tab["path"].str())) return nullptr;
     auto* e = openFile(tab["path"].str(), Range{p, p});
@@ -149,7 +164,7 @@ void App::restoreSession(const Json& j) {
 }
 void App::updateTitle() {
     auto* e = editor();
-    std::string t = e ? e->doc->name() : "Nib";
+    std::string t = pane().front() ? tabName(*pane().front()) : "Nib";
     if (!root_.empty()) t += " \u2014 " + root_.substr(root_.rfind('/') + 1);
     platform_.windowTitle(t, e ? e->doc->path : "", e && e->doc->dirty());
 }
@@ -158,7 +173,7 @@ void App::updateTitle() {
 
 std::vector<std::shared_ptr<Document>> App::docs() const {
     std::vector<std::shared_ptr<Document>> r;
-    for (auto& p : panes_) for (auto& t : p.tabs) if (std::find(r.begin(), r.end(), t->doc) == r.end()) r.push_back(t->doc);
+    for (auto& p : panes_) for (auto& t : p.tabs) if (!t->term && std::find(r.begin(), r.end(), t->doc) == r.end()) r.push_back(t->doc);
     return r;
 }
 std::shared_ptr<Document> App::findDoc(const std::string& path) const {
@@ -235,6 +250,7 @@ void App::openFolder(const std::string& raw) {
     // Files opened without a folder stay, as nothing would bring them back.
     auto open = docs();
     bool keep = root_.empty() && std::any_of(open.begin(), open.end(), [](auto& d) { return !d->path.empty() || d->dirty(); });
+    if (root_.empty()) for (auto& p : panes_) for (auto& t : p.tabs) keep |= t->term != nullptr;
     if (!keep) {
         panes_.assign(1, {});
         grid_.row(1);
@@ -266,13 +282,13 @@ void App::openFolder(const std::string& raw) {
         Json j = it->second;
         if (!keep) applyLayout(j);
         else {
-            auto front = pane().current();
-            for (auto& p : j["panes"].a) for (auto& t : p["tabs"].a) if (!findDoc(t["path"].str())) reopen(t);
+            auto front = pane().front();
+            for (auto& p : j["panes"].a) for (auto& t : p["tabs"].a) if (t.find("terminal") || !findDoc(t["path"].str())) reopen(t);
             for (int i = 0; i < (int)pane().tabs.size(); i++) if (pane().tabs[i].get() == front) pane().active = i;
         }
     }
     // Panels show up when called. A folder on its own is the exception: there would be nothing to look at.
-    if (!tree_.open || tree_.automatic) tree_.open = tree_.automatic = !editor();
+    if (!tree_.open || tree_.automatic) tree_.open = tree_.automatic = !pane().front();
     search_.hits.clear();
     search_.stale = true;  // repeated once the files here are known
     focus_ = Focus::Editor;
@@ -356,6 +372,7 @@ bool App::confirmClose(Document& d) {
 void App::closeTab(int pi, int ti, bool ask) {
     if (pi >= (int)panes_.size() || ti < 0 || ti >= (int)panes_[pi].tabs.size()) return;
     auto e = panes_[pi].tabs[ti];
+    if (e->term) return closeTerminal(terminalIndex(e->term.get()));
     int views = 0;
     for (auto& p : panes_) for (auto& t : p.tabs) views += t->doc == e->doc;
     if (ask && views == 1 && !confirmClose(*e->doc)) return;
@@ -388,6 +405,7 @@ std::shared_ptr<Editor> App::copyOf(const Editor& e) const {
     return c;
 }
 void App::split(Side side) {
+    if (pane().terminal()) return paneTerminal(side);
     std::shared_ptr<Editor> c;
     if (auto* e = editor()) c = copyOf(*e);
     int i = addPane(activePane_, side);
@@ -455,11 +473,12 @@ void App::drop(const Drop& t, const std::shared_ptr<Editor>& tab, const std::vec
         return false;
     };
     int from = 0, at = 0, to = t.pane;
+    if (tab && tab->term) copy = false;  // there is only one of it
     if (tab ? !find(from, at) : paths.empty()) return;
     bool fresh = t.side != Side::Center;
     if (fresh) {
         // The only tab of a pane leaves a copy behind, because an empty pane helps nobody.
-        if (tab && from == to && panes_[from].tabs.size() == 1) copy = true;
+        if (tab && from == to && panes_[from].tabs.size() == 1) { if (tab->term) return; copy = true; }
         if ((to = addPane(to, t.side)) < 0) return;
         if (tab) find(from, at);
     }
@@ -864,36 +883,108 @@ void App::startSearch() {
 
 // ---------------------------------------------------------------- terminal and tree
 
-void App::newTerminal() {
+int App::startTerminal(Dock dock) {
     std::string cwd = !root_.empty() ? root_ : editor() && !editor()->doc->path.empty() ? dirName(editor()->doc->path) : !sys::home().empty() ? sys::home() : "/", err;
-    Box grid = panel(Dock::Bottom).grid;
+    Box grid = dock == Dock::Pane ? pane().code.inset(10) : panel(Dock::Bottom).grid;
     int cols = std::max(20, int(grid.w / term_.cell)), rows = std::max(4, int(grid.h / term_.line));
     if (grid.w <= 0) { cols = 100; rows = 16; }
     auto t = Terminal::start(config_.settings.shell, cwd, cols, rows, err);
-    if (!t) return toast(err, true);
+    if (!t) { toast(err, true); return -1; }
     t->onUpdate = [this] { touch(); };
     t->onExit = [this, raw = t.get(), a = alive()] {
-        platform_.after(0, [this, raw, a] {
-            if (a.expired()) return;
-            for (size_t i = 0; i < term_.tabs.size(); i++) if (term_.tabs[i].t.get() == raw) { closeTerminal((int)i); break; }
-        });
+        platform_.after(0, [this, raw, a] { if (!a.expired()) closeTerminal(terminalIndex(raw)); });
     };
-    term_.tabs.push_back({t});
-    term_.active = (int)term_.tabs.size() - 1;
+    // The id finds it again when its folder comes back, and must not fit one of an earlier run.
+    static int count = 0;
+    static const auto run = std::chrono::system_clock::now().time_since_epoch().count();
+    term_.tabs.push_back({t, dock});
+    term_.tabs.back().id = std::to_string(run) + "-" + std::to_string(++count);
+    return (int)term_.tabs.size() - 1;
+}
+bool App::newTerminal() {
+    int i = startTerminal(Dock::Bottom);
+    if (i < 0) return false;
+    term_.active = i;
     term_.open = true;
     focus_ = Focus::Terminal;
     touch();
+    return true;
 }
+void App::paneTerminal(Side side) {
+    int to = activePane_;
+    bool fresh = side != Side::Center;
+    if (fresh && (to = addPane(to, side)) < 0) return;
+    int i = startTerminal(Dock::Pane);
+    if (i < 0) { if (fresh) removePane(to); return; }
+    toPane(i, to, panes_[to].active + 1);
+}
+void App::toPane(int i, int pi, int slot) {
+    auto& v = term_.tabs[i];
+    v.dock = Dock::Pane;
+    v.sel.reset();
+    auto e = std::make_shared<Editor>(std::make_shared<Document>());
+    e->term = v.t;
+    auto& tabs = panes_[pi].tabs;
+    slot = std::clamp(slot, 0, (int)tabs.size());
+    tabs.insert(tabs.begin() + slot, e);
+    if (!docked()) term_.open = false;
+    selectTab(pi, slot);
+}
+void App::dropTerminal(const Drop& to, int i, bool all) {
+    if (to.pane < 0 || to.pane >= (int)panes_.size() || i < 0 || i >= (int)term_.tabs.size()) return;
+    int pi = to.pane, tab = 0;
+    if (to.side != Side::Center && (pi = addPane(pi, to.side)) < 0) return;
+    Dock from = term_.tabs[i].dock;
+    auto* front = term_.tabs[i].t.get();
+    int slot = to.tab < 0 ? (int)panes_[pi].tabs.size() : to.tab;
+    for (int k = 0; k < (int)term_.tabs.size(); k++) if (k == i || (all && term_.tabs[k].dock == from)) toPane(k, pi, slot++);
+    if (findTab(front, pi, tab)) selectTab(pi, tab);
+}
+int App::terminalIndex(const Terminal* t) const {
+    for (int i = 0; i < (int)term_.tabs.size(); i++) if (term_.tabs[i].t.get() == t) return i;
+    return -1;
+}
+bool App::findTab(const Terminal* t, int& pi, int& ti) const {
+    for (pi = 0; pi < (int)panes_.size(); pi++) for (ti = 0; ti < (int)panes_[pi].tabs.size(); ti++) if (panes_[pi].tabs[ti]->term.get() == t) return true;
+    return false;
+}
+int App::docked() const { return (int)std::count_if(term_.tabs.begin(), term_.tabs.end(), [](auto& v) { return v.dock != Dock::Pane; }); }
+App::TermView* App::term() {
+    if (term_.active < 0 || term_.active >= (int)term_.tabs.size()) return nullptr;
+    auto& v = term_.tabs[term_.active];
+    int a, b;
+    return v.dock != Dock::Pane || findTab(v.t.get(), a, b) ? &v : nullptr;
+}
+void App::settleFocus() {
+    if (focus_ == Focus::Terminal) {
+        auto* v = term();
+        if (!v) focus_ = Focus::Editor;
+        else if (int pi, ti; v->dock == Dock::Pane && findTab(v->t.get(), pi, ti) && (pi != activePane_ || ti != panes_[pi].active)) selectTab(pi, ti);
+    }
+    if (auto* t = pane().terminal(); t && focus_ == Focus::Editor) { focus_ = Focus::Terminal; term_.active = terminalIndex(t); }
+}
+std::string App::tabName(const Editor& e) const { return !e.term ? e.doc->name() : e.term->screen.title.empty() ? e.term->name : e.term->screen.title; }
 void App::closeTerminal(int i) {
     if (i < 0 || i >= (int)term_.tabs.size()) return;
     Dock dock = term_.tabs[i].dock;
+    const bool front = term_.active == i;
+    int pi, ti;
+    if (dock == Dock::Pane && findTab(term_.tabs[i].t.get(), pi, ti)) takeTab(pi, ti);
+    auto gone = term_.tabs[i].t;  // ends after the list is in order again
     term_.tabs.erase(term_.tabs.begin() + i);
-    if (term_.active == i) {  // go on with a neighbour in the same place
+    if (front) {  // go on with a neighbour in the same place, or else in another panel
         int next = -1;
-        for (int k = 0; k < (int)term_.tabs.size(); k++) if (term_.tabs[k].dock == dock && (next < 0 || k < i)) next = k;
-        term_.active = next >= 0 ? next : std::max(0, i - 1);
+        for (Dock want : {dock, Dock::None})
+            for (int k = 0; next < 0 && dock != Dock::Pane && k < (int)term_.tabs.size(); k++)
+                if (term_.tabs[k].dock == want || (want == Dock::None && term_.tabs[k].dock != Dock::Pane)) {
+                    next = k;
+                    for (int m = k + 1; m < i && m < (int)term_.tabs.size(); m++) if (term_.tabs[m].dock == term_.tabs[k].dock) next = m;
+                }
+        term_.active = std::max(0, next);
+        if (next < 0 && focus_ == Focus::Terminal) focus_ = Focus::Editor;
     } else if (term_.active > i) term_.active--;
-    if (term_.tabs.empty()) { term_.open = false; if (focus_ == Focus::Terminal) focus_ = Focus::Editor; }
+    if (!docked()) term_.open = false;
+    updateTitle();
     touch();
 }
 int App::frontTerminal(Dock d) const {
@@ -905,24 +996,52 @@ int App::frontTerminal(Dock d) const {
     return any;
 }
 void App::moveTerminal(int i, Dock to, bool all) {
-    if (i < 0 || i >= (int)term_.tabs.size() || to == Dock::None) return;
+    if (i < 0 || i >= (int)term_.tabs.size() || to == Dock::None || to == Dock::Pane) return;
     Dock from = term_.tabs[i].dock;
     if (from == to) return;
+    int pi, ti;
+    if (from == Dock::Pane) {
+        all = false;
+        if (findTab(term_.tabs[i].t.get(), pi, ti)) takeTab(pi, ti);
+    }
     for (int k = 0; k < (int)term_.tabs.size(); k++) if (k == i || (all && term_.tabs[k].dock == from)) term_.tabs[k].dock = to;
     term_.active = i;
     term_.open = true;
     focus_ = Focus::Terminal;
+    updateTitle();
     touch();
 }
+// Shows and hides the panels. Terminals in panes stay where they are.
 void App::toggleTerminal() {
-    if (term_.open) { term_.open = false; if (focus_ == Focus::Terminal) focus_ = Focus::Editor; }
-    else {
+    if (term_.open) {
+        term_.open = false;
+        if (auto* v = term(); focus_ == Focus::Terminal && (!v || v->dock != Dock::Pane)) focus_ = Focus::Editor;
+    } else {
         problems_.open = false;
-        if (term_.tabs.empty()) return newTerminal();
+        if (!docked()) { newTerminal(); return; }
+        if (auto* v = term(); !v || v->dock == Dock::Pane) for (int i = 0; i < (int)term_.tabs.size(); i++) if (term_.tabs[i].dock != Dock::Pane) term_.active = i;
         term_.open = true;
         focus_ = Focus::Terminal;
     }
     touch();
+}
+void App::tabMenu(int pi, int ti) {
+    if (pi >= (int)panes_.size()) return;
+    if (ti >= 0 && ti < (int)panes_[pi].tabs.size()) selectTab(pi, ti); else { activePane_ = pi; focus_ = Focus::Editor; updateTitle(); }
+    bool file = pane().current() && !pane().current()->doc->path.empty();
+    std::vector<std::pair<std::string, std::string>> items = {{"New File", "workbench.action.files.newUntitledFile"}, {"New Terminal", "workbench.action.createTerminalEditor"}};
+    auto more = [&](std::initializer_list<std::pair<std::string, std::string>> l) { items.push_back({"", ""}); items.insert(items.end(), l); };
+    more({{"Split Right", "workbench.action.splitEditor"}, {"Split Down", "workbench.action.splitEditorDown"}});
+    if (ti >= 0 && file) more({{"Copy Path", "copyFilePath"}, {words::kReveal, "revealFileInOS"}});
+    if (ti >= 0) more({{"Close", "workbench.action.closeActiveEditor"}});
+    if (ti >= 0 && pane().tabs.size() > 1) items.push_back({"Close Others", "workbench.action.closeOtherEditors"});
+    std::vector<std::string> titles;
+    for (auto& i : items) titles.push_back(i.first);
+    touch();
+    auto life = alive();
+    int n = platform_.menu(titles);
+    if (life.expired() || n < 0 || n >= (int)items.size()) return;
+    run(items[n].second);
 }
 void App::refreshTree() {
     scm_.next = 0;
@@ -1080,7 +1199,8 @@ std::set<std::string> App::contexts() const {
     on("editorHasSelection", e && e->main().hasSelection());
     on("editorHasMultipleSelections", e && e->cursors.size() > 1);
     on("overlayVisible", focus_ != Focus::Terminal && (focus_ != Focus::Editor || hover_.open || (plain && (find_.open || search_.open || problems_.open))));
-    on("terminalTextSelected", !term_.tabs.empty() && term_.tabs[term_.active].sel && term_.tabs[term_.active].sel->first != term_.tabs[term_.active].sel->second);
+    auto* shell = term();
+    on("terminalTextSelected", shell && shell->sel && shell->sel->first != shell->sel->second);
     if (e) c.insert("editorLangId=" + e->doc->lang->id);
     return c;
 }
@@ -1190,8 +1310,8 @@ bool App::listKey(const std::string& k) {
     return true;
 }
 bool App::terminalKey(const std::string& k) {
-    if (term_.tabs.empty()) return false;
-    auto& v = term_.tabs[term_.active];
+    if (!term()) return false;
+    auto& v = *term();
     std::string base = k, pre;
     bool shift = false, alt = false, ctrl = false;
     for (bool more = true; more;) {
@@ -1233,7 +1353,7 @@ static bool skipsShell(const std::string& c) {
     static const std::set<std::string> ours = {"ctrl+p", "ctrl+b", "ctrl+j", "ctrl+c", "ctrl+v", "ctrl+insert", "shift+insert", "ctrl+pageup", "ctrl+pagedown", "ctrl+,", "ctrl+=", "ctrl+-", "ctrl+0", "f1", "f10", "f11", "alt+f4"};
     return ours.count(c) || startsWith(c, "ctrl+shift+") || (c.size() == 6 && startsWith(c, "ctrl+") && isdigit((unsigned char)c[5]));
 }
-bool App::key(const std::vector<std::string>& cands) {
+bool App::press(const std::vector<std::string>& cands) {
     blinkFrom_ = now_; blinkOn_ = true;
     if (!marked_.empty()) return false;
     if (dnd_.on && cands[0] == "escape") { dnd_ = {}; drag_ = Drag::None; touch(); return true; }
@@ -1262,13 +1382,14 @@ bool App::key(const std::vector<std::string>& cands) {
     return false;
 }
 void App::insertText(const std::string& raw) {
+    settleFocus();
     marked_.clear();
     blinkFrom_ = now_; blinkOn_ = true;
     if (raw.empty()) return;
-    if (focus_ == Focus::Terminal && !term_.tabs.empty()) {
-        term_.tabs[term_.active].scroll = 0;
-        term_.tabs[term_.active].sel.reset();
-        return term_.tabs[term_.active].t->write(raw);
+    if (auto* v = term(); v && focus_ == Focus::Terminal) {
+        v->scroll = 0;
+        v->sel.reset();
+        return v->t->write(raw);
     }
     auto* e = target();
     if (!e || (!field() && e->note.command)) return;  // keys that mean nothing to whole cells
@@ -1314,7 +1435,9 @@ void App::run(const std::string& id) {
     auto it = commands_.find(id);
     if (it == commands_.end()) return toast("Unknown command: " + id, true);
     auto fn = it->second.fn;
+    settleFocus();
     fn();
+    settleFocus();
     touch();
 }
 void App::withEditor(const std::function<void(Editor&)>& f) { if (auto* e = editor(); e && !e->pic.on) { guarded(*e, f); afterCommand(true); } }
@@ -1426,8 +1549,12 @@ void App::registerCommands() {
     });
     add("workbench.action.files.saveAs", "Save As\u2026", [this] { if (auto* e = editor()) save(*e, true); });
     add("workbench.action.files.saveAll", "Save All", [this] { for (auto& d : docs()) if (d->dirty()) for (auto& p : panes_) { bool did = false; for (auto& t : p.tabs) if (t->doc == d) { save(*t); did = true; break; } if (did) break; } });
-    add("workbench.action.closeActiveEditor", "Close Tab", [this] { if (editor()) closeTab(activePane_, pane().active); else if (panes_.size() > 1) removePane(activePane_); });
-    add("workbench.action.closeAllEditors", "Close All Tabs", [this] { while (editor()) { size_t n = 0, m = 0; for (auto& p : panes_) n += p.tabs.size(); closeTab(activePane_, pane().active); for (auto& p : panes_) m += p.tabs.size(); if (m == n) break; } });
+    add("workbench.action.closeActiveEditor", "Close Tab", [this] { if (pane().front()) closeTab(activePane_, pane().active); else if (panes_.size() > 1) removePane(activePane_); });
+    add("workbench.action.closeAllEditors", "Close All Tabs", [this] { while (pane().front()) { size_t n = 0, m = 0; for (auto& p : panes_) n += p.tabs.size(); closeTab(activePane_, pane().active); for (auto& p : panes_) m += p.tabs.size(); if (m == n) break; } });
+    add("workbench.action.closeOtherEditors", "Close Other Tabs in This Pane", [this] {
+        auto* keep = pane().front();
+        for (int i = (int)pane().tabs.size() - 1; i >= 0; i--) if (pane().tabs[i].get() != keep) closeTab(activePane_, i);
+    });
     add("workbench.action.reopenClosedEditor", "Reopen Closed Tab", [this] { if (closed_.empty()) return; auto c = closed_.back(); closed_.pop_back(); if (fileExists(c.first)) openFile(c.first, Range{c.second, c.second}); });
     add("copyFilePath", "Copy Path", [this] { if (auto p = fileTarget(); !p.empty()) { platform_.setClipboard(p); toast("Path copied"); } });
     add("copyRelativeFilePath", "Copy Relative Path", [this] { if (auto p = fileTarget(); !p.empty()) { platform_.setClipboard(startsWith(p, root_ + "/") ? p.substr(root_.size() + 1) : p); toast("Path copied"); } });
@@ -1569,15 +1696,29 @@ void App::registerCommands() {
     });
     add("workbench.action.terminal.toggleTerminal", "Toggle Terminal", [this] { toggleTerminal(); });
     add("workbench.action.terminal.new", "New Terminal", [this] { problems_.open = false; newTerminal(); });
+    add("workbench.action.createTerminalEditor", "New Terminal in This Pane", [this] { paneTerminal(Side::Center); });
+    add("workbench.action.createTerminalEditorSide", "New Terminal to the Side", [this] { paneTerminal(Side::Right); });
+    add("workbench.action.terminal.moveToEditor", "Move Terminal into This Pane", [this] {
+        if (!docked()) return paneTerminal(Side::Center);
+        if (auto* v = term(); !v || v->dock == Dock::Pane) for (int i = 0; i < (int)term_.tabs.size(); i++) if (term_.tabs[i].dock != Dock::Pane) term_.active = i;
+        toPane(term_.active, activePane_, pane().active + 1);
+    });
     for (auto& [id, title, to] : {std::tuple<const char*, const char*, Dock>{"workbench.action.positionPanelBottom", "Move Terminal to the Bottom", Dock::Bottom}, {"workbench.action.positionPanelLeft", "Move Terminal to the Left", Dock::Left}, {"workbench.action.positionPanelRight", "Move Terminal to the Right", Dock::Right}})
-        add(id, title, [this, to = to] { if (term_.tabs.empty()) newTerminal(); moveTerminal(term_.active, to, true); });
-    add("workbench.action.terminal.kill", "Close Terminal", [this] { closeTerminal(term_.active); });
-    add("workbench.action.terminal.focusNext", "", [this] { if (!term_.tabs.empty()) term_.active = (term_.active + 1) % (int)term_.tabs.size(); });
-    add("workbench.action.terminal.focusPrevious", "", [this] { if (!term_.tabs.empty()) term_.active = (term_.active + (int)term_.tabs.size() - 1) % (int)term_.tabs.size(); });
-    add("workbench.action.terminal.clear", "Clear Terminal", [this] { if (!term_.tabs.empty()) { auto& t = term_.tabs[term_.active]; t.t->screen.clearAll(); t.scroll = 0; t.sel.reset(); } });
+        add(id, title, [this, to = to] { if (term() || newTerminal()) moveTerminal(term_.active, to, true); });
+    add("workbench.action.terminal.kill", "Close Terminal", [this] { if (term()) closeTerminal(term_.active); });
+    auto nextTerminal = [this, cycle](int d) {
+        auto* v = term();
+        if (!v) return;
+        if (v->dock == Dock::Pane) return cycle(d);  // its neighbours are the tabs beside it
+        int n = (int)term_.tabs.size();
+        do term_.active = (term_.active + d + n) % n; while (term_.tabs[term_.active].dock == Dock::Pane);
+    };
+    add("workbench.action.terminal.focusNext", "", [nextTerminal] { nextTerminal(1); });
+    add("workbench.action.terminal.focusPrevious", "", [nextTerminal] { nextTerminal(-1); });
+    add("workbench.action.terminal.clear", "Clear Terminal", [this] { if (auto* t = term()) { t->t->screen.clearAll(); t->scroll = 0; t->sel.reset(); } });
     add("workbench.action.terminal.copySelection", "", [this] {
-        if (term_.tabs.empty() || !term_.tabs[term_.active].sel) return;
-        auto& v = term_.tabs[term_.active];
+        if (!term() || !term()->sel) return;
+        auto& v = *term();
         auto [a, b] = *v.sel;
         if (b < a) std::swap(a, b);
         std::string out;
@@ -1592,8 +1733,8 @@ void App::registerCommands() {
         if (sys::kWindows) v.sel.reset();  // so that Ctrl+C interrupts again
     });
     add("workbench.action.terminal.paste", "", [this] {
-        if (term_.tabs.empty()) return;
-        auto& v = term_.tabs[term_.active];
+        if (!term()) return;
+        auto& v = *term();
         std::string t = platform_.clipboard();
         // Remove escape bytes, so pasted text cannot fake the end of a bracketed paste.
         std::erase(t, '\x1b');
@@ -1660,7 +1801,7 @@ std::string App::debugState() const {
         j.set("top", editor() ? 1 + (int)std::lround(editor()->targetY / std::max(1.f, lineH_)) : 0); j.set("treeTop", std::to_string((int)tree_.scroll)); j.set("scmSel", scm_.sel);
     }
     j.set("panes", (int)panes_.size());
-    { std::vector<std::string> n; for (auto& p : panes_) { std::string t; for (int i = 0; i < (int)p.tabs.size(); i++) t += (i ? "," : "") + std::string(i == p.active ? "*" : "") + p.tabs[i]->doc->name(); n.push_back(t); } j.set("grid", grid_.describe(n)); }
+    { std::vector<std::string> n; for (auto& p : panes_) { std::string t; for (int i = 0; i < (int)p.tabs.size(); i++) t += (i ? "," : "") + std::string(i == p.active ? "*" : "") + (p.tabs[i]->term ? "terminal" : p.tabs[i]->doc->name()); n.push_back(t); } j.set("grid", grid_.describe(n)); }
     if (auto* e = editor()) {
         j.set("file", e->doc->name()); j.set("textLeft", (int)std::round(panes_[activePane_].textX)); j.set("text", e->doc->text()); j.set("dirty", e->doc->dirty());
         j.set("line", e->main().head.line + 1); j.set("col", e->main().head.col + 1); j.set("cursors", (int)e->cursors.size());
@@ -1703,6 +1844,10 @@ std::string App::debugState() const {
             for (auto& v : term_.tabs) n += v.dock == d;
             if (n) where += (where.empty() ? "" : ", ") + std::to_string(n) + (d == Dock::Bottom ? " bottom " : d == Dock::Left ? " left " : " right ") + std::to_string((int)panelSize(d));
         }
+        int n = 0, hidden = 0, a, b;
+        for (auto& v : term_.tabs) if (v.dock == Dock::Pane) (findTab(v.t.get(), a, b) ? n : hidden)++;
+        if (n) where += (where.empty() ? "" : ", ") + std::to_string(n) + " in panes";
+        if (hidden) where += (where.empty() ? "" : ", ") + std::to_string(hidden) + " put away";
         j.set("terminals", where);
     }
     return j.dump(1);

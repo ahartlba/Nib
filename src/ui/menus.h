@@ -29,7 +29,7 @@ inline std::vector<MenuGroup> appMenus() {
         }},
         {"View", {
             {"Command Palette\u2026", "workbench.action.showCommands"}, {"", ""}, {"File Tree", "workbench.action.toggleSidebarVisibility"},
-            {"Problems", "workbench.actions.view.problems"}, {"Terminal", "workbench.action.terminal.toggleTerminal"}, {"New Terminal", "workbench.action.terminal.new"},
+            {"Problems", "workbench.actions.view.problems"}, {"Terminal", "workbench.action.terminal.toggleTerminal"}, {"New Terminal", "workbench.action.terminal.new"}, {"New Terminal in This Pane", "workbench.action.createTerminalEditor"},
             {"", ""}, {"Split Right", "workbench.action.splitEditor"}, {"Split Down", "workbench.action.splitEditorDown"},
             {"Make Panes Equal", "workbench.action.evenEditorWidths"}, {"", ""}, {"Larger Text", "workbench.action.zoomIn"},
             {"Smaller Text", "workbench.action.zoomOut"}, {"Reset Text Size", "workbench.action.zoomReset"}, {"", ""},

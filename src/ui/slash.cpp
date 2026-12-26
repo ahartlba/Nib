@@ -109,15 +109,13 @@ void App::runSlash(const std::string& name, const std::string& args) {
     }
 
     // One terminal is kept for commands. While a program still runs in it, the next command gets another.
-    int at = -1;
-    for (int i = 0; i < (int)term_.tabs.size(); i++) if (auto& v = term_.tabs[i]; v.commands && !v.waiting && !v.t->exited && !v.t->busy()) at = i;
+    int at = -1, pi, ti;
+    for (int i = 0; i < (int)term_.tabs.size(); i++) if (auto& v = term_.tabs[i]; v.commands && !v.waiting && !v.t->exited && !v.t->busy() && (v.dock != Dock::Pane || findTab(v.t.get(), pi, ti))) at = i;
     Focus before = focus_ == Focus::Terminal ? Focus::Editor : focus_;
     bool fresh = at < 0;
     if (fresh) {
-        size_t n = term_.tabs.size();
-        newTerminal();
-        if (term_.tabs.size() == n) return;  // it said why
-        at = (int)n;
+        if (!newTerminal()) return;  // it said why
+        at = term_.active;
         term_.tabs[at].commands = true;
     }
     auto& v = term_.tabs[at];
@@ -127,8 +125,8 @@ void App::runSlash(const std::string& name, const std::string& args) {
     std::replace(text.begin(), text.end(), '\n', '\r');
     text += "\r";
     term_.active = at;
-    term_.open = true;
-    problems_.open = false;
+    if (v.dock == Dock::Pane) { if (findTab(v.t.get(), pi, ti)) { panes_[pi].active = ti; if (pi == activePane_) updateTitle(); } }
+    else { term_.open = true; problems_.open = false; }
     focus_ = before;  // stay in the text, to go on editing
     v.scroll = 0;
     if (!fresh) v.t->write((shell == ShellKind::Posix || shell == ShellKind::Fish ? "\x15" : "") + text);  // without what was typed there
