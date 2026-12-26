@@ -1,0 +1,75 @@
+name: macOS
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      built: ${{ steps.image.outcome }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        run: |
+          python3 tests/ci.py Configure cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+          python3 tests/ci.py Build cmake --build build -j4
+      - name: Disk image
+        id: image
+        run: |
+          lipo build/Nib.app/Contents/MacOS/Nib -verify_arch arm64 x86_64
+          tools/dmg.sh build/Nib.app Nib.dmg
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Nib for macOS
+          path: Nib.dmg
+          if-no-files-found: error
+      - name: Language servers
+        run: |
+          npm install --global --silent pyright
+          brew install --quiet ruff sbcl
+      - name: Engine tests
+        run: python3 tests/ci.py Engine ctest --test-dir build -E "^ui$" -j 3 --output-on-failure --timeout 180
+
+  # The app from the disk image, without a window.
+  interface:
+    needs: mac
+    if: ${{ !cancelled() && needs.mac.outputs.built == 'success' }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: Nib for macOS
+      - uses: actions/setup-python@v6
+        with:
+          python-version: |
+            3.9
+            3.12
+      - name: Install
+        run: |
+          hdiutil attach -quiet -nobrowse -mountpoint "$RUNNER_TEMP/image" Nib.dmg
+          cp -R "$RUNNER_TEMP/image/Nib.app" .
+          npm install --global --silent pyright
+          brew install --quiet ruff sbcl
+      - name: Interface tests
+        run: python tests/ci.py Interface python tests/ui_tests.py Nib.app/Contents/MacOS/Nib --shots shots --part ${{ matrix.part }}/2
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: Mac screenshots ${{ matrix.part }}
+          path: shots

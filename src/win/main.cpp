@@ -17,6 +17,7 @@
 #include "../ui/app.h"
 #include "../ui/menus.h"
 #include "../ui/script.h"
+#include "nib_version.h"
 #include "pictures.h"
 #include "programs.h"
 #include "renderer.h"
@@ -857,7 +858,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         else if (a == "--light") o.dark = 0;
         else if (a == "--dark") o.dark = 1;
         else if (a == "--size") { std::string s = next(); sscanf_s(s.c_str(), "%fx%f", &o.w, &o.h); }
-        else if (a == "--version") { say("Nib 0.1.0\n"); return 0; }
+        else if (a == "--version") { say("Nib " NIB_VERSION "\n"); return 0; }
         else if (a == "--help") { say("Usage: Nib [--new] [--light|--dark] [--config DIR] [file[:line[:col]] | folder]...\n"); return 0; }
         else if (!a.empty() && a[0] != '-') o.paths.push_back(absolutePath(sys::typed(a)));
     }

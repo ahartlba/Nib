@@ -6,7 +6,7 @@ This version is new. It is built and tested automatically on GitHub's Windows ma
 
 ## Get it
 
-Open the latest run of the [Windows workflow](../../../actions/workflows/windows.yml) while signed in to GitHub, download "Nib for Windows", unpack it and start `Nib.exe`. It is not signed, so Windows asks for confirmation the first time. Keep the `resources` folder next to it.
+Download the zip file for Windows from the [releases](../../../releases), unpack it and start `Nib.exe`. It is not signed, so Windows may ask the first time: choose "More info", then "Run anyway". Keep the `resources` folder next to it.
 
 To build it yourself you need Visual Studio 2022 with "Desktop development with C++", and CMake:
 

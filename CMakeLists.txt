@@ -16,6 +16,7 @@ if(MSVC)
 else()
   add_compile_options(-Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter)
 endif()
+configure_file(src/version.h.in ${CMAKE_BINARY_DIR}/generated/nib_version.h @ONLY)
 option(NIB_SANITIZE "Build with address and undefined behaviour sanitizers" OFF)
 if(NIB_SANITIZE)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
@@ -58,12 +59,14 @@ set(NIB_UI src/ui/app.cpp src/ui/git.cpp src/ui/kernel.cpp src/ui/lang.cpp src/u
 # The window. Another system adds its own block here.
 if(APPLE)
   add_executable(Nib MACOSX_BUNDLE src/mac/main.mm src/mac/renderer.mm ${NIB_UI})
+  target_include_directories(Nib PRIVATE ${CMAKE_BINARY_DIR}/generated)
   target_compile_options(Nib PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
   target_link_libraries(Nib PRIVATE nibcore "-framework AppKit" "-framework Metal" "-framework QuartzCore"
     "-framework CoreText" "-framework ImageIO" "-framework UniformTypeIdentifiers" "-framework Carbon")
   set_target_properties(Nib PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/src/mac/Info.plist.in)
   add_custom_command(TARGET Nib POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/resources $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Resources
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/LICENSE $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Resources/LICENSE.txt
     COMMAND codesign --force --sign - $<TARGET_BUNDLE_DIR:Nib>
     COMMENT "Bundling fonts and signing")
 else()
@@ -75,6 +78,7 @@ else()
   FetchContent_Declare(lunasvg GIT_REPOSITORY https://github.com/sammycage/lunasvg.git GIT_TAG 470e78e2953dcf0d4b46322d64eed6ca84156fec)
   FetchContent_MakeAvailable(lunasvg)
   add_executable(Nib WIN32 src/win/main.cpp src/win/pictures.cpp src/win/renderer.cpp src/win/Nib.rc src/win/Nib.manifest ${NIB_UI})
+  target_include_directories(Nib PRIVATE ${CMAKE_BINARY_DIR}/generated)
   target_link_libraries(Nib PRIVATE nibcore lunasvg::lunasvg d3d11 dxgi d3dcompiler dwrite windowscodecs dwmapi comctl32 dbghelp imm32 propsys uuid gdi32 advapi32)
   if(MSVC)  # names for crash reports, kept beside the build and not in the download
     target_compile_options(Nib PRIVATE /Zi)

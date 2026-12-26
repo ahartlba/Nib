@@ -217,7 +217,7 @@ public:
     // ------------------------------------------------------------ pictures
     int addImage(const void* bgra, int w, int h, bool shrinks) override {
         MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:shrinks];
-        d.storageMode = MTLStorageModeShared;
+        d.storageMode = textures();
         id<MTLTexture> t = [dev_ newTextureWithDescriptor:d];
         if (!t) return 0;
         [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:bgra bytesPerRow:w * 4];
@@ -279,10 +279,15 @@ public:
             int pw = (int)(w * s), ph = (int)(h * s);
             MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:pw height:ph mipmapped:NO];
             td.usage = MTLTextureUsageRenderTarget;
-            td.storageMode = MTLStorageModeShared;
+            td.storageMode = textures();
             id<MTLTexture> t = [dev_ newTextureWithDescriptor:td];
             id<MTLCommandBuffer> cb = [queue_ commandBuffer];
             encode(cb, t, clear);
+            if (t.storageMode == MTLStorageModeManaged) {
+                id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+                [e synchronizeResource:t];
+                [e endEncoding];
+            }
             [cb commit];
             [cb waitUntilCompleted];
             std::vector<uint8_t> px(pw * ph * 4);
@@ -300,9 +305,11 @@ public:
     }
 
 private:
+    // Graphics cards of Intel Macs keep their own copy of a texture.
+    MTLStorageMode textures() const { return dev_.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged; }
     Atlas makeAtlas(int n, MTLPixelFormat f) {
         MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:n height:n mipmapped:NO];
-        d.storageMode = MTLStorageModeShared;
+        d.storageMode = textures();
         return {[dev_ newTextureWithDescriptor:d]};
     }
     void makeAtlases() override {

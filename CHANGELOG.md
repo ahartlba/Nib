@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (not released yet)
+## 0.1.0
 
 - Editor with a Metal renderer, VS Code's shortcuts, multiple cursors and JSON settings
 - Light and dark themes that follow macOS, and bundled coding fonts

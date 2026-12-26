@@ -6,6 +6,7 @@ Usage: ui_tests.py path/to/Nib [--shots DIR] [--part 1/3] [--repeat 20] [scenari
 import base64, concurrent.futures, json, math, os, shutil, struct, subprocess, sys, tempfile, time, zlib
 
 WINDOWS = os.name == "nt"
+SLOW = WINDOWS or "CI" in os.environ  # GitHub's machines
 
 CPP = '''#include "mesh.h"
 #include <cstdio>
@@ -364,6 +365,8 @@ AGAIN = {"terminalfolder": [["wait", 300], ["expect", "grid", "*main.cpp | *term
 KEYS = {"cmd+up": "ctrl+home", "cmd+down": "ctrl+end", "cmd+backspace": "delete", "ctrl+-": "alt+left", "ctrl+shift+-": "alt+right", "alt+cmd+f": "ctrl+h", "alt+cmd+c": "alt+c", "ctrl+cmd+left": "ctrl+alt+left"}
 # Need programs or a sandbox that are not there.
 MAC_ONLY = {"lisp", "latex", "texpreview", "notebookmaths", "notebookmathsmd", "terminalmouse"}
+# What a scenario cannot do without, where not everything is installed
+NEEDS = {"lisp": "sbcl", "latex": "chktex", "texpairs": "digestif", "texpreview": "pdflatex", "notebookmaths": "pdflatex", "notebookmathsmd": "pdflatex"}
 # Steps that differ, by scenario: what is there, what takes its place.
 INSTEAD = {
     "typing": [(["key", "ctrl+k"], [])],
@@ -376,6 +379,10 @@ INSTEAD = {
     "gitrevert": [(["wait", 2500], [["wait", 9000]])],
     "picture": [(["open", "pics/full.heic"], []), (["until", "300 \u00d7 200  HEIC", 3000], [])],
 }
+
+
+def patient(s):
+    return ["until", s[1], (s[2] if len(s) > 2 else 8000) * 3 + 2000]
 
 
 def for_windows(name, steps):
@@ -391,7 +398,7 @@ def for_windows(name, steps):
                 s = ["key", k.replace("cmd+", "ctrl+")]
                 chord = s[1] == "ctrl+k" and not chord
             elif s[0] == "until":
-                s = ["until", s[1], (s[2] if len(s) > 2 else 8000) * 3 + 2000]  # slower machines
+                s = patient(s)
             out.append(s)
     return out
 
@@ -517,6 +524,8 @@ def run(nib, name, shots):
     file, extra, steps = S[name]
     if WINDOWS:
         steps = for_windows(name, steps)
+    elif SLOW:
+        steps = [patient(s) if s[0] == "until" else s for s in steps]
     d = os.path.realpath(tempfile.mkdtemp(prefix="nib-ui-"))
     try:
         proj = os.path.join(d, "demo")
@@ -609,12 +618,12 @@ def run(nib, name, shots):
         if name.startswith("notebook"):
             env["PYTHONPATH"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jupyter")
         began = time.time()
-        r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150 if WINDOWS else 55, env=env, stdin=subprocess.DEVNULL)
+        r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150 if SLOW else 55, env=env, stdin=subprocess.DEVNULL)
         if name in AGAIN and r.returncode == 0:
             # Started once more without files, as from the Dock.
             with open(script, "w") as h:
                 json.dump(prepare(for_windows(name, AGAIN[name]) if WINDOWS else AGAIN[name]), h)
-            r = subprocess.run(args[:-2], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60 if WINDOWS else 30, env=env, stdin=subprocess.DEVNULL)
+            r = subprocess.run(args[:-2], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60 if SLOW else 30, env=env, stdin=subprocess.DEVNULL)
         return r.returncode == 0 and "script ok" in r.stdout, f"exit code {r.returncode:#x}\n" + (r.stdout + r.stderr)[-3500:], time.time() - began
     except subprocess.TimeoutExpired as e:
         return False, "timed out\n" + str(e.stdout)[-1500:], 55
@@ -638,6 +647,9 @@ def main():
         repeat = int(a[1])
         a = a[2:]
     names = a or [n for n in S if not WINDOWS or n not in MAC_ONLY]
+    for n in [] if WINDOWS else [n for n in names if n in NEEDS and not shutil.which(NEEDS[n])]:
+        print(f"skip  {n}: {NEEDS[n]} is not installed")
+        names.remove(n)
     names = names[part - 1::parts] * repeat
     if WINDOWS:
         sys.stdout.reconfigure(encoding="utf-8")

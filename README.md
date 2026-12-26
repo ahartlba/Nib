@@ -5,9 +5,21 @@ A small, fast code editor for macOS and Windows, written in C++20 with a thin sy
 ![Dark theme](docs/dark.png)
 ![Light theme](docs/light.png)
 
-## Build and run
+## Install
 
-This page describes the macOS version. [Nib on Windows](docs/windows.md) says how to get the Windows version and what is different there.
+Download Nib from the [releases](../../releases): a disk image for macOS 14 or later, on Apple silicon and Intel, and a zip file for Windows.
+
+Nib is not notarized by Apple, so macOS refuses to open it the first time. Then go to System Settings › Privacy & Security and choose "Open Anyway".
+
+This page describes the macOS version. [Nib on Windows](docs/windows.md) says what is different there.
+
+To use `nib` in a terminal, link the program to a place on your `PATH`; `nib folder`, `nib file.cpp:12:5` and several paths at once all work:
+
+```bash
+ln -s /Applications/Nib.app/Contents/MacOS/Nib /opt/homebrew/bin/nib
+```
+
+## Build and run
 
 You need Xcode's command line tools and CMake.
 
@@ -15,11 +27,13 @@ You need Xcode's command line tools and CMake.
 cmake -S . -B build && cmake --build build -j8 && open build/Nib.app
 ```
 
-To open files from a terminal, link the binary somewhere on your `PATH`; `nib folder`, `nib file.cpp:12:5` and several paths at once all work:
+### Releases
 
-```bash
-ln -s "$PWD/build/Nib.app/Contents/MacOS/Nib" /opt/homebrew/bin/nib
-```
+1. Set the version in `CMakeLists.txt` and describe it under the same number in `CHANGELOG.md`. That text becomes the release notes.
+2. Push to `main` and wait until the macOS and Windows workflows pass.
+3. Push a tag with that version: `git tag v0.1.0 && git push origin v0.1.0`.
+
+GitHub then builds and tests both versions again and publishes them only if everything passes. Starting the Release workflow by hand does the same without publishing.
 
 ## Languages
 

@@ -7,6 +7,7 @@
 #include "../ui/app.h"
 #include "../ui/menus.h"
 #include "../ui/script.h"
+#include "nib_version.h"
 #include "programs.h"
 #import <ImageIO/ImageIO.h>
 #import "renderer.h"
@@ -712,7 +713,7 @@ int main(int argc, const char** argv) {
             else if (a == "--light") o.dark = 0;
             else if (a == "--dark") o.dark = 1;
             else if (a == "--size") { std::string s = next(); sscanf(s.c_str(), "%fx%f", &o.w, &o.h); }
-            else if (a == "--version") { printf("Nib 0.1.0\n"); return 0; }
+            else if (a == "--version") { printf("Nib " NIB_VERSION "\n"); return 0; }
             else if (a == "--help") { printf("Usage: Nib [--new] [--light|--dark] [--config DIR] [file[:line[:col]] | folder]...\n"); return 0; }
             else if (a[0] == '-') { if (startsWith(a, "-NS") || startsWith(a, "-Apple")) i++; }
             else o.paths.push_back(absolutePath(a));

@@ -1,0 +1,69 @@
+# A tag such as v0.1.0 builds and tests Nib for macOS and Windows, and publishes both once everything passed.
+# Started by hand, it does the same without publishing, and leaves the files with the run.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - name: Version and changelog
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: python3 tools/release.py check $TAG
+  mac:
+    needs: check
+    uses: ./.github/workflows/mac.yml
+  windows:
+    needs: check
+    uses: ./.github/workflows/windows.yml
+
+  publish:
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: Nib for macOS
+          path: in/mac
+      - uses: actions/download-artifact@v5
+        with:
+          name: Nib for Windows
+          path: in/Nib
+      - uses: actions/download-artifact@v5
+        with:
+          name: Symbols
+          path: in/symbols
+      - name: Pack
+        run: |
+          set -eu
+          version=$(python3 tools/release.py version)
+          mkdir out
+          mv in/mac/Nib.dmg "out/Nib-$version-mac.dmg"
+          test -f in/Nib/Nib.exe && test -d in/Nib/resources
+          (cd in && zip -qr "../out/Nib-$version-windows.zip" Nib)
+          (cd in/symbols && zip -q "../../out/Nib-$version-windows-symbols.zip" Nib.pdb)
+          (cd out && sha256sum Nib-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          python3 tools/release.py notes > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Release
+          path: out
+      - name: Publish
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" out/* --verify-tag --title "Nib ${TAG#v}" --notes-file notes.md
