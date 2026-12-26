@@ -369,11 +369,13 @@ void Editor::type(const std::string& t) {
             if (over) return {{{c.head, {c.head.line, col + 1}}, t}};
         }
         if (usePair && !c.hasSelection()) {
+            // {{ in an f-string is a brace as text, so the closing one that was added goes away again
+            if (t == "{" && prev == '{' && doc->braceAt(c.head) == Document::Brace::Doubled) return {{{c.head, {c.head.line, col + (next == '}')}}, t}};
             bool room = !next || strchr(" \t)]};,:>", next);
             bool quote = t == "\"" || t == "'" || t == "`";
             if (quote) room = room && !isWordByte(prev) && prev != t[0] && prev != '\\' && !inStringOrComment(c.head);
             if (quote && doc->lang->family == Lang::Python && prev && strchr("rbfuRBFU", prev) && (col < 2 || !isWordByte(s[col - 2]))) room = !next || strchr(" \t)]},:", next);
-            if (!quote && inStringOrComment(c.head)) room = false;
+            if (!quote && inStringOrComment(c.head)) room = t == "{" && (room || strchr("\"'", next)) && doc->braceAt(c.head) == Document::Brace::Code;
             if (room) return {{c.range(), t + pair->second}, 1};
         }
         if (t == "}" && !c.hasSelection() && opt.autoIndent && doc->lang->family == Lang::CLike) {

@@ -181,6 +181,10 @@ S = {
     "python": (P, [], [
         ["until", "not assignable", 25000], ["until", "imported but unused", 9000], ["key", "cmd+shift+m"], ["wait", 500], ["shot", "python"], ["key", "enter"], ["expect", "line", 1], ["key", "escape"], ["key", "escape"],
         ["key", "cmd+down"], ["text", "os.path.ex"], ["until", "\"exists\"", 15000], ["key", "enter"], ["until", "os.path.exists", 1000]]),
+    # Code in an f-string is completed like any other
+    "fstring": (P, [], [
+        ["until", "not assignable", 25000], ["key", "cmd+down"], ["text", "label = f'"], ["text", "{"], ["until", "label = f'{}'", 500], ["text", "os.path.ex"], ["until", "\"exists\"", 15000], ["key", "enter"], ["until", "f'{os.path.exists}'", 1000],
+        ["key", "end"], ["text", "\nwide = f\"\"\"\n{total([]):>{len(label)}.2f} {label!r} {{no}} {'yes' if count else 3} text"], ["wait", 400], ["shot", "fstring"]]),
     # `match` needs 3.10. The project says 3.9 first, then 3.12 while the file is open.
     "pyversion": ("py/m.py", [], [["expect", "python", "3.9"], ["until", "require Python 3.10", 15000], ["until", "on Python 3.9", 5000],
         ["write", "py/.python-version", "3.12\n"], ["until", "\"python\": \"3.12\"", 5000], ["until", "\"problems\": []", 15000], ["wait", 200], ["shot", "pyversion"]]),

@@ -209,6 +209,51 @@ static void testFind() {
     Ed u("GRÜN grün");
     CHECK(u->findAll(Finder("grün", {})).size() >= 1);
 }
+// One letter for every byte: s string, b bracket, . plain text and so on
+static std::string kinds(const std::string& text) {
+    std::string out;
+    int state = 0;
+    bool first = true;
+    for (auto& l : split(text, '\n')) {
+        std::vector<Token> t;
+        state = lexLine(*langById("python"), l, state, &t);
+        std::string k(l.size(), ' ');
+        for (auto& x : t) for (int i = x.start; i < x.start + x.len; i++) { if (i < (int)k.size() && k[i] == ' ') k[i] = ".ktfsncCpobKB"[(int)x.kind]; else CHECK(false); }
+        out += (first ? "" : "/") + k;
+        first = false;
+    }
+    return out + (state ? "+" : "");
+}
+static void testFStrings() {
+    EQ(kinds("f'a{b}c'"), "sssb.bss");
+    EQ(kinds("x = '{b}'"), ". o sssss");
+    EQ(kinds("f'{{a}} {b!r:>{w}.2f}' + c"), "ssssssssb.oo.sb.bsssbs o .");
+    EQ(kinds("f'{x=}' f'{a[1:2]}'"), "ssb.obs ssb.bn.nbbs");
+    EQ(kinds("f'{a != b}'"), "ssb. oo .bs");
+    EQ(kinds("f'{d[\"k\"]}' + 1"), "ssb.bsssbbs o n");
+    EQ(kinds("f'{d['k']}' + 1"), "ssb.bsssbbs o n");  // since Python 3.12
+    EQ(kinds("f'{f\"{a}\"}' + 1"), "ssbssb.bsbs o n");
+    EQ(kinds("f'{a' + 1"), "ssb.s o n");  // not finished yet
+    EQ(kinds("f'{a\nb"), "ssb./.");
+    EQ(kinds("rf'\\{a}' + 1"), "ssssb.bs o n");
+    EQ(kinds("f'\\N{DASH}\\'{a}'"), "ssssssssssssb.bs");
+    EQ(kinds("t'{a}'"), "ssb.bs");
+    EQ(kinds("f'{ {1: 2}[1] }' + 1"), "ssb bn. nbbnb bs o n");
+    EQ(kinds("f\"\"\"a {b +\n c} \"d\" {e:\n>3}\"\"\" + 1"), "ssssssb. o/ .bsssssb../ssbsss o n");
+    EQ(kinds("f'''{a\n\n''' + 1"), "ssssb.//sss o n");
+    EQ(kinds("f'''{a\n}''"), "ssssb./bss+");
+    std::string deep;
+    for (int i = 0; i < 3000; i++) deep += "f'{f\"{";
+    CHECK(kinds(deep).size() == deep.size());
+    // Typing: braces come in pairs where they start code, and code in them is no text
+    { Ed e("x = f'|'", "python"); for (auto* t : {"{", "a", "["}) e->type(t); EQ(e.show(), "x = f'{a[|]}'"); for (auto* t : {"\"", "k", "\"", "]", "}"}) e->type(t); EQ(e.show(), "x = f'{a[\"k\"]}|'"); }
+    { Ed e("x = '|'", "python"); e->type("{"); EQ(e.show(), "x = '{|'"); }
+    { Ed e("x = f'a|b'", "python"); e->type("{"); EQ(e.show(), "x = f'a{|b'"); }
+    { Ed e("x = f'''\n|\n'''", "python"); e->type("{"); EQ(e.show(), "x = f'''\n{|}\n'''"); }
+    { Ed e("x = f'|'", "python"); for (char ch : std::string("{{no}} {a}{{")) e->type(std::string(1, ch)); EQ(e.show(), "x = f'{{no}} {a}{{|'"); }
+    { Ed e("x = {|}", "python"); e->type("{"); EQ(e.show(), "x = {{|}}"); }
+    { Ed e("x = f'|'", "python"); e->type("("); EQ(e.show(), "x = f'(|'"); }
+}
 static std::string lexed(Document& d) {
     std::string out;
     for (int l = 0; l < d.lineCount(); l++) { for (auto& t : d.tokens(l)) out += std::to_string(t.start) + ":" + std::to_string(t.len) + ":" + std::to_string((int)t.kind) + " "; out += "/"; }
@@ -222,7 +267,7 @@ static void testRandomEdits() {
     for (const char* lang : {"cpp", "python", "commonlisp", "latex", "bibtex"})
         for (int round = 0; round < 60; round++) {
             auto d = std::make_shared<Document>();
-            d->setText("int main() {\n  /* x */ return 0;\n}\n");
+            d->setText(std::string(lang) == "python" ? "x = f'''a {b[\"c\"]:>{w}}\n{d} e\n'''\ny = f'{z}'\n" : "int main() {\n  /* x */ return 0;\n}\n");
             d->lang = langById(lang);
             std::string start = d->text();
             Document mirror;
@@ -971,7 +1016,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> groups(argv + 1, argv + argc);
     if (groups.empty()) groups = {"unit", "git", "shell", "lisp", "tex", "clangd", "pyright-langserver", "ruff", "bench"};
     for (auto& g : groups) {
-        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testRandomEdits(); testDiff(); testNotebook(dir); testTabOut(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); }
+        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testFStrings(); testRandomEdits(); testDiff(); testNotebook(dir); testTabOut(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); }
         else if (g == "git") testGit(dir);
         else if (g == "shell") testShell(dir);
         else if (g == "lisp") testLisp();

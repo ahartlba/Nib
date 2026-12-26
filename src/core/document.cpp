@@ -358,6 +358,19 @@ int Document::cellAt(int line) const {
     auto it = std::upper_bound(c.begin(), c.end(), line, [](int l, const Notebook::Cell& x) { return l < x.head; });
     return std::max(0, (int)(it - c.begin()) - 1);
 }
+// What a brace typed into an f-string would do, tried out on a copy of the line.
+Document::Brace Document::braceAt(Pos p) {
+    if (lang->family != Lang::Python || (notebook && langAt(p.line) != lang)) return Brace::Plain;
+    tokens(p.line);  // the states up to here are known then
+    auto is = [&](const char* typed, int col, Tok kind) {
+        std::string s = lines_[p.line];
+        std::vector<Token> t;
+        lexLine(*lang, s.insert(p.col, typed), p.line ? states_[p.line - 1] : 0, &t);
+        return std::any_of(t.begin(), t.end(), [&](auto& x) { return x.kind == kind && x.start <= col && col < x.start + x.len; });
+    };
+    if (p.col && lines_[p.line][p.col - 1] == '{' && is("{", p.col - 1, Tok::String)) return Brace::Doubled;
+    return is("{}", p.col, Tok::Bracket) ? Brace::Code : Brace::Plain;
+}
 bool Document::openBrackets(int line, int from) const {
     int state = 0, depth = 0;
     std::vector<Token> t;

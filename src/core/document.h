@@ -105,6 +105,9 @@ public:
     std::shared_ptr<Notebook> notebook;  // set when the text is the cells of a notebook
     const std::vector<Notebook::Cell>& cells() const;
     int cellAt(int line) const;
+    // For a brace typed in an f-string: it starts code, or doubles the one before, which makes it text
+    enum class Brace { Plain, Code, Doubled };
+    Brace braceAt(Pos p);
     bool openBrackets(int line, int from) const;  // inside brackets or a text that began on an earlier line
     void makeNotebook();                    // an empty one
     void outputsChanged() { forcedDirty_ = true; }

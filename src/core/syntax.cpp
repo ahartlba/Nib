@@ -72,7 +72,7 @@ const Lang* langForFile(const std::string& path, std::string_view first) {
 
 // Exit states. The low byte is the mode, the rest carries data.
 namespace {
-enum Mode { Normal = 0, Block = 1, RawString = 2, Triple = 3, LispString = 4, PreprocCont = 5, Fence = 6, LineCont = 7, Template = 8, Dollar = 9, Dollars = 10, Bracketed = 11, Parens = 12, MathEnv = 13, Verbatim = 14, BibBrace = 15, BibQuote = 16 };
+enum Mode { Normal = 0, Block = 1, RawString = 2, Triple = 3, LispString = 4, PreprocCont = 5, Fence = 6, LineCont = 7, Template = 8, Dollar = 9, Dollars = 10, Bracketed = 11, Parens = 12, MathEnv = 13, Verbatim = 14, BibBrace = 15, BibQuote = 16, FString = 17 };
 
 // Raw string delimiters seen so far. Only used from the main thread.
 std::vector<std::string>& delims() { static std::vector<std::string> d; return d; }
@@ -236,60 +236,117 @@ struct Lexer {
             char q = st >> 8 & 255; bool raw = st >> 16;
             if (!triple(q, raw)) { emit(0, s.size(), Tok::String); return st; }
             emit(0, i, Tok::String);
+        } else if ((st & 255) == FString) {
+            fstring(st >> 8 & 1 ? '"' : '\'', true, st >> 9 & 1, st >> 10 & 3, st >> 12 & 63, st >> 18 & 63);
+            if (exit) return exit;
         }
         std::string prev;
+        while (i < s.size() && !exit) token(prev);
+        return exit;
+    }
+    int nested = 0;  // f-strings in f-strings
+    int exit = 0;  // the state after the line, when it ends inside something
+    void token(std::string& prev) {
+        char ch = s[i];
+        if (ch == ' ' || ch == '\t') { i++; return; }
+        if (ch == '#') { emit(i, s.size(), Tok::Comment); i = s.size(); return; }
+        size_t p = i;
+        while (p < i + 2 && isalpha((unsigned char)at(p)) && strchr("rRbBuUfFtT", at(p))) p++;
+        if (at(p) == '"' || at(p) == '\'') {
+            size_t b = i;
+            bool raw = false, code = false;
+            for (size_t k = i; k < p; k++) { raw |= s[k] == 'r' || s[k] == 'R'; code |= strchr("fFtT", s[k]) != nullptr; }
+            char q = s[p];
+            prev.clear();
+            if (code && nested < 16) {
+                bool three = at(p + 1) == q && at(p + 2) == q;
+                i = p + (three ? 3 : 1);
+                emit(b, i, Tok::String);
+                nested++;
+                fstring(q, three, raw);
+                nested--;
+                return;
+            }
+            if (at(p + 1) == q && at(p + 2) == q) {
+                i = p + 3;
+                bool ok = triple(q, raw);
+                emit(b, i, Tok::String);
+                if (!ok) exit = Triple | (unsigned char)q << 8 | (int)raw << 16;
+            } else { i = p + 1; quoted(q); emit(b, i, Tok::String); }
+            return;
+        }
+        if (isdigit((unsigned char)ch) || (ch == '.' && isdigit((unsigned char)at(i + 1)))) { number(); return; }
+        if (ch == '@' && s.find_first_not_of(" \t") == i) {
+            size_t b = i++;
+            while (i < s.size() && (ident(s[i]) || s[i] == '.')) i++;
+            emit(b, i, Tok::Preproc);
+            return;
+        }
+        if (ident(ch)) {
+            size_t b = i;
+            while (i < s.size() && ident(s[i])) i++;
+            std::string w(s.substr(b, i - b));
+            bool attr = b && s[b - 1] == '.';
+            Tok k = Tok::Text;
+            bool soft = w == "match" || w == "case" || w == "type";
+            if (!attr && L.keywords.count(w) && !(soft && (s.find_first_not_of(" \t") != b || at(i) != ' ' || at(i + 1) == '='))) k = Tok::Keyword;
+            else if (!attr && L.constants.count(w)) k = Tok::Constant;
+            else if (prev == "def") k = Tok::Function;
+            else if (prev == "class") k = Tok::Type;
+            else if (!attr && L.types.count(w)) k = Tok::Type;
+            else if (at(i) == '(') k = isupper((unsigned char)w[0]) ? Tok::Type : Tok::Function;
+            else if (isupper((unsigned char)w[0])) {
+                bool caps = w.size() > 1;
+                for (char x : w) caps &= !islower((unsigned char)x);
+                k = caps ? Tok::Constant : Tok::Type;
+            }
+            emit(b, i, k);
+            prev = w;
+            return;
+        }
+        punct();
+    }
+    // The rest of an f-string or t-string. What is in braces is code, up to a colon and the format after it,
+    // which can have braces again. level: 0 text, 1 code, 2 format, 3 code in the format; deep: open brackets there.
+    void fstring(char q, bool three, bool raw, int level = 0, int first = 0, int second = 0) {
+        int deep[4] = {0, first, 0, second};
+        std::string prev;
+        auto ends = [&](size_t k) { return at(k) == q && (!three || (at(k + 1) == q && at(k + 2) == q)); };
+        auto close = [&] { emit(i, i + (three ? 3 : 1), Tok::String); i += three ? 3 : 1; };
         while (i < s.size()) {
             char ch = s[i];
-            if (ch == ' ' || ch == '\t') { i++; continue; }
-            if (ch == '#') { emit(i, s.size(), Tok::Comment); return 0; }
+            if (level == 0 || level == 2) {
+                if (ends(i)) return close();
+                if (ch == '\\') {
+                    size_t b = i++;
+                    if (!raw && at(i) == 'N' && at(i + 1) == '{') { size_t e = s.find('}', i); i = e == s.npos ? s.size() : e + 1; }
+                    else if (at(i) != '{' && at(i) != '}') i = std::min(i + 1, s.size());
+                    emit(b, i, Tok::String);
+                } else if (!level && (ch == '{' || ch == '}') && at(i + 1) == ch) { emit(i, i + 2, Tok::String); i += 2; }
+                else if (ch == '{') { emit(i, i + 1, Tok::Bracket); i++; deep[++level] = 0; prev.clear(); }
+                else if (ch == '}' && level) { emit(i, i + 1, Tok::Bracket); i++; level = 0; }
+                else { emit(i, i + 1, Tok::String); i++; }
+                continue;
+            }
+            int& d = deep[level];
+            if (ch == '}' && !d) { emit(i, i + 1, Tok::Bracket); i++; level--; continue; }
+            if (ch == ':' && !d && level == 1) { punct(); level = 2; continue; }
+            if (ch == '!' && !d && isalpha((unsigned char)at(i + 1)) && (at(i + 2) == '}' || at(i + 2) == ':')) { emit(i, i + 2, Tok::Operator); i += 2; continue; }
+            if (strchr("([{", ch)) d = std::min(d + 1, 63); else if (strchr(")]}", ch)) d = std::max(d - 1, 0);
             size_t p = i;
             while (p < i + 2 && isalpha((unsigned char)at(p)) && strchr("rRbBuUfFtT", at(p))) p++;
-            if (at(p) == '"' || at(p) == '\'') {
-                size_t b = i;
-                bool raw = false;
-                for (size_t k = i; k < p; k++) raw |= s[k] == 'r' || s[k] == 'R';
-                char q = s[p];
-                if (at(p + 1) == q && at(p + 2) == q) {
-                    i = p + 3;
-                    bool ok = triple(q, raw);
-                    emit(b, i, Tok::String);
-                    if (!ok) return Triple | (unsigned char)q << 8 | (int)raw << 16;
-                } else { i = p + 1; quoted(q); emit(b, i, Tok::String); }
-                prev.clear();
-                continue;
-            }
-            if (isdigit((unsigned char)ch) || (ch == '.' && isdigit((unsigned char)at(i + 1)))) { number(); continue; }
-            if (ch == '@' && s.find_first_not_of(" \t") == i) {
-                size_t b = i++;
-                while (i < s.size() && (ident(s[i]) || s[i] == '.')) i++;
-                emit(b, i, Tok::Preproc);
-                continue;
-            }
-            if (ident(ch)) {
-                size_t b = i;
-                while (i < s.size() && ident(s[i])) i++;
-                std::string w(s.substr(b, i - b));
-                bool attr = b && s[b - 1] == '.';
-                Tok k = Tok::Text;
-                bool soft = w == "match" || w == "case" || w == "type";
-                if (!attr && L.keywords.count(w) && !(soft && (s.find_first_not_of(" \t") != b || at(i) != ' ' || at(i + 1) == '='))) k = Tok::Keyword;
-                else if (!attr && L.constants.count(w)) k = Tok::Constant;
-                else if (prev == "def") k = Tok::Function;
-                else if (prev == "class") k = Tok::Type;
-                else if (!attr && L.types.count(w)) k = Tok::Type;
-                else if (at(i) == '(') k = isupper((unsigned char)w[0]) ? Tok::Type : Tok::Function;
-                else if (isupper((unsigned char)w[0])) {
-                    bool caps = w.size() > 1;
-                    for (char x : w) caps &= !islower((unsigned char)x);
-                    k = caps ? Tok::Constant : Tok::Type;
-                }
-                emit(b, i, k);
-                prev = w;
-                continue;
-            }
-            punct();
+            if ((at(p) == '"' || at(p) == '\'') && !(p > i && i && ident(s[i - 1]))) {
+                // The quote of the string itself can be used again since Python 3.12. Without the rest of the braces it is the end.
+                size_t e = s.find(at(p), p + 1), z = e == s.npos ? e : s.find('}', e);
+                bool inner = three ? !ends(p) : at(p) != q || (z != s.npos && s.find(q, z) != s.npos);
+                if (!inner && p == i) return close();
+                if (!inner) { emit(i, p, Tok::Text); i = p; continue; }
+                if (e == s.npos) { emit(i, p + 1, Tok::String); i = p + 1; continue; }
+            } else if (ch == '#') { punct(); continue; }
+            token(prev);
+            exit = 0;
         }
-        return 0;
+        if (three) exit = FString | (q == '"') << 8 | (int)raw << 9 | level << 10 | deep[1] << 12 | deep[3] << 18;
     }
     bool triple(char q, bool) {
         while (i < s.size()) {
