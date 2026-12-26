@@ -17,6 +17,7 @@
 - Jupyter notebooks: cells, outputs, Markdown and plots, run by the Python of the project, with Run All and the other usual commands above the cells and outputs you can select and copy
 - Terminals can be resized and moved to the sides of the window with the mouse, and long lines wrap again
 - Programs in the terminal can use the mouse
+- Links in the terminal open with `⌘` and a click, or `Ctrl` and a click on Windows
 - Your own commands in the palette: `/run`, `/lint`, `/format` and what you add to `"commands"`, depending on the open file, with flags passed on and suggested
 - Zooming leaves the left edge of the text where it is
 - A search typed right after opening a folder no longer comes back empty

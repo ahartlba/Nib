@@ -156,7 +156,7 @@ void Screen::sgr() {
             if (i + 2 < args_.size() && args_[i + 1] == 5) { out = std::clamp(args_[i + 2], 0, 255); i += 2; }
             else if (i + 4 < args_.size() && args_[i + 1] == 2) { out = 0x1000000 | (args_[i + 2] & 255) << 16 | (args_[i + 3] & 255) << 8 | (args_[i + 4] & 255); i += 4; }
         };
-        if (a == 0) { pen_ = TermCell{}; }
+        if (a == 0) { int link = pen_.link; pen_ = TermCell{}; pen_.link = link; }
         else if (a == 1) pen_.attr |= TermCell::Bold;
         else if (a == 2) pen_.attr |= TermCell::Dim;
         else if (a == 3) pen_.attr |= TermCell::Italic;
@@ -263,7 +263,118 @@ void Screen::osc() {
         title = text_.substr(2);
         // Windows names a console after its program: "Administrator: C:\\...\\pwsh.exe" says less than "pwsh".
         if (size_t cut = title.rfind('\\'); cut != std::string::npos && endsWith(lower(title), ".exe")) title = title.substr(cut + 1, title.size() - cut - 5);
+    } else if (startsWith(text_, "8;")) {
+        size_t at = text_.find(';', 2);
+        std::string url = at == std::string::npos || text_.size() >= 4096 ? "" : text_.substr(at + 1);
+        pen_.link = 0;
+        if (url.empty()) return;
+        // Programs that draw again and again repeat their links
+        for (size_t i = links_.size(), n = 0; i-- && n < 64; n++) if (links_[i] == url) { pen_.link = linkBase_ + (int)i; return; }
+        links_.push_back(std::move(url));
+        if (links_.size() > 5000) { links_.pop_front(); linkBase_++; }
+        pen_.link = linkBase_ + (int)links_.size() - 1;
     }
+}
+// Whether a character can be part of an address.
+static bool inUrl(const TermCell& k) {
+    if (k.ch.empty()) return false;
+    unsigned char c = k.ch[0];
+    if (c < 0x80) return c > ' ' && c != 0x7F && !strchr("<>\"`{}|\\^", c);
+    size_t i = 0;
+    uint32_t cp = decodeUtf8(k.ch, i);
+    // Quotes, dots and spaces of typography, frames and symbols, and the punctuation of Chinese and Japanese
+    return cp >= 0xA1 && cp != 0xAB && cp != 0xBB && !(cp >= 0x2000 && cp < 0x2C00) && !(cp >= 0x3000 && cp < 0x3040) && !(cp >= 0xFF00 && cp < 0xFF66) && cp != 0xFFFD && !(cp >= 0xE000 && cp < 0xF900);
+}
+Screen::Link Screen::linkAt(int line, int col) const {
+    Link out;
+    const int total = lineTotal();
+    if (line < 0 || line >= total || col < 0 || col >= (int)lineAt(line).size()) return out;
+    if (int id = lineAt(line)[col].link; id >= linkBase_ && id < linkBase_ + (int)links_.size()) {
+        out.url = links_[id - linkBase_];
+        out.marked = true;
+        auto spans = [&](int l) {  // false where the row has none of it
+            const Row& r = lineAt(l);
+            bool any = false;
+            for (int x = 0; x < (int)r.size(); x++) if (r[x].link == id) {
+                int a = x;
+                while (x < (int)r.size() && r[x].link == id) x++;
+                out.parts.push_back({l, a, x});
+                any = true;
+            }
+            return any;
+        };
+        int top = line;
+        while (top > 0 && line - top < 50) { auto& r = lineAt(top - 1); if (std::none_of(r.begin(), r.end(), [&](auto& k) { return k.link == id; })) break; top--; }
+        for (int l = top; l < total && l < line + 50 && spans(l); l++) {}
+        return out;
+    }
+    if (!inUrl(lineAt(line)[col]) && lineAt(line)[col].width) return out;
+    auto first = [](const Row& r) { int x = 0; while (x < (int)r.size() && r[x].ch.empty()) x++; return x; };
+    auto alone = [](const Row& r, int x) {  // one word and nothing else, so hardly a sentence
+        while (x < (int)r.size() && (!r[x].ch.empty() || !r[x].width)) x++;
+        return std::all_of(r.begin() + x, r.end(), [](auto& k) { return k.ch.empty(); });
+    };
+    auto starts = [](const Row& r, int x) {
+        for (const char* s : {"https://", "http://"}) {
+            size_t n = strlen(s), k = 0;
+            while (k < n && x + k < r.size() && r[x + k].ch.size() == 1 && tolower((unsigned char)r[x + k].ch[0]) == s[k]) k++;
+            if (k == n) return (int)n;
+        }
+        return 0;
+    };
+    for (int top = line; top >= 0 && line - top < 40; top--) {
+        const Row& head = lineAt(top);
+        if (top < line && first(head) == (int)head.size()) break;
+        for (int x = 0; x < (int)head.size(); x++) {
+            const int scheme = starts(head, x);
+            if (!scheme) continue;
+            struct Piece { std::string ch; int line, col; };
+            std::vector<Piece> text;
+            int l = top, at = x, begin = x;
+            while (true) {
+                const Row& r = lineAt(l);
+                int e = at;
+                for (; e < (int)r.size() && (inUrl(r[e]) || (!r[e].width && e > at)); e++) if (r[e].width) text.push_back({r[e].ch, l, e});
+                if (l + 1 >= total || l + 1 - top >= 40) break;
+                const Row& next = lineAt(l + 1);
+                const int n = first(next), width = (int)r.size();
+                if (n >= (int)next.size() || !inUrl(next[n])) break;
+                bool rest = false;  // more text behind it in this row
+                for (int k = e; k < width; k++) rest |= !r[k].ch.empty();
+                if (rest) break;
+                bool wrapped = !r.empty() && (r.back().attr & TermCell::Wrapped);
+                // Programs that break their lines themselves fill them and go on below, some with the same margin.
+                if (wrapped ? n != 0 || e < width - 1 : starts(next, n) || !((n == 0 && e == width) || (n == begin && n > 0 && e >= width - 3 && alone(next, n)))) break;
+                l++;
+                at = begin = n;
+            }
+            // What ends the sentence does not belong to it, nor a bracket that was opened before it.
+            while ((int)text.size() > scheme) {
+                const std::string& z = text.back().ch;
+                bool drop = z.size() == 1 && strchr(".,;:!?'*", z[0]);
+                if (z == ")" || z == "]") {
+                    int open = 0;
+                    for (auto& p : text) open += p.ch == (z == ")" ? "(" : "[") ? 1 : p.ch == z ? -1 : 0;
+                    drop = open < 0;
+                }
+                if (!drop) break;
+                text.pop_back();
+            }
+            if ((int)text.size() > scheme) {
+                Link k;
+                bool hit = false;
+                for (auto& p : text) {
+                    k.url += p.ch;
+                    int to = p.col + std::max<int>(1, lineAt(p.line)[p.col].width);
+                    if (k.parts.empty() || k.parts.back().line != p.line) k.parts.push_back({p.line, p.col, to}); else k.parts.back().to = to;
+                    hit |= p.line == line && col >= p.col && col < to;
+                }
+                if (hit) return k;
+            }
+            if (l == top) x = std::max(x, text.empty() ? x : text.back().col);
+        }
+    }
+    return out;
 }
 void Screen::feed(const char* p, size_t n) {
     for (size_t i = 0; i < n; i++) {
@@ -306,7 +417,7 @@ void Screen::feed(const char* p, size_t n) {
                 else if (c == 'D') newlineFeed();
                 else if (c == 'E') { cx = 0; newlineFeed(); }
                 else if (c == 'M') { if (cy == top_) scrollDown(top_, 1); else if (cy) cy--; }
-                else if (c == 'c') { int a = cols, b = rows; auto h = std::move(history); *this = Screen(a, b); history = std::move(h); }
+                else if (c == 'c') { int a = cols, b = rows; auto h = std::move(history); auto l = std::move(links_); int base = linkBase_; *this = Screen(a, b); history = std::move(h); links_ = std::move(l); linkBase_ = base; }
                 inter_ = 0;
                 break;
             case Charset: if (!inter_) graphics_ = c == '0'; inter_ = 0; state_ = Ground; break;

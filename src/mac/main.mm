@@ -507,6 +507,7 @@ static void wheel(App* app, NSEvent* e) {
 - (void)mouseDragged:(NSEvent*)e { app->mouseDrag([self mouse:e]); }
 - (void)mouseUp:(NSEvent*)e { app->mouseUp([self mouse:e]); }
 - (void)mouseMoved:(NSEvent*)e { app->mouseMove([self mouse:e]); }
+- (void)flagsChanged:(NSEvent*)e { app->modifiers(e.modifierFlags & NSEventModifierFlagCommand); [super flagsChanged:e]; }
 - (void)mouseExited:(NSEvent*)e { app->mouseLeave(); }
 - (void)scrollWheel:(NSEvent*)e { wheel(app, e); }
 - (void)magnifyWithEvent:(NSEvent*)e { app->zoomGesture(1 + e.magnification, 0); }

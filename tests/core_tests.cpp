@@ -686,6 +686,31 @@ static void testScreen() {
         run(m, "\x1b[?9h\x1b[?1015l"); EQ(m.mouse(E::Press, 0, 4, 2, true), "\x1b[M %#"); EQ(m.mouse(E::Release, 0, 4, 2), "");
         run(m, "\x1b" "c"); CHECK(!m.mouseMode);
     }
+    {
+        auto at = [&](Screen& s, int line, int col) { auto k = s.linkAt(line, col); std::string r = k.url; for (auto& p : k.parts) r += " " + std::to_string(p.line) + ":" + std::to_string(p.from) + "-" + std::to_string(p.to); return r; };
+        Screen w(30, 8);
+        run(w, "see https://a.io/x_(y)?q=1&r=2.\r\n(http://b.io/c), **https://c.io**\r\nhttps:// http://d.io/\xc3\xa9\xe2\x80\x9d x");
+        EQ(at(w, 0, 3), ""); EQ(at(w, 0, 4), "https://a.io/x_(y)?q=1&r=2 0:4-30"); EQ(at(w, 0, 29), "https://a.io/x_(y)?q=1&r=2 0:4-30"); EQ(at(w, 1, 0), "");
+        EQ(at(w, 9, 3), ""); EQ(at(w, -1, 3), ""); EQ(at(w, 0, 99), "");
+        Screen v(40, 6);
+        run(v, "(http://b.io/c), **https://c.io** t\r\nhttps:// http://d.io/\xc3\xa9\xe2\x80\x9d x\r\nHTTP://E.io! http://f.io,http://g.io");
+        EQ(at(v, 0, 0), ""); EQ(at(v, 0, 1), "http://b.io/c 0:1-14"); EQ(at(v, 0, 14), ""); EQ(at(v, 0, 20), "https://c.io 0:19-31"); EQ(at(v, 0, 31), "");
+        EQ(at(v, 1, 2), ""); EQ(at(v, 1, 20), "http://d.io/\xc3\xa9 1:9-22"); EQ(at(v, 1, 22), ""); EQ(at(v, 2, 3), "HTTP://E.io 2:0-11");
+        // Over the edge: broken by the terminal, or by the program, with and without a margin
+        Screen b(20, 12);
+        run(b, "go https://a.io/123456789012345678901234567890 x\r\n");
+        EQ(at(b, 1, 3), "https://a.io/123456789012345678901234567890 0:3-20 1:0-20 2:0-6"); EQ(at(b, 2, 5), at(b, 0, 5)); EQ(at(b, 2, 7), "");
+        run(b, "\x1b[2J\x1b[H* https://a.io/12345\r\n  6789012345678901\r\n  end of text");
+        EQ(at(b, b.history.size() + 1, 4), "https://a.io/123456789012345678901 " + std::to_string(b.history.size()) + ":2-20 " + std::to_string(b.history.size() + 1) + ":2-18");
+        run(b, "\x1b[2J\x1b[Hhttps://a.io/1\r\nnext\r\nhttps://a.io/1234567\r\nhttps://b.io");
+        EQ(at(b, b.history.size(), 4), "https://a.io/1 " + std::to_string(b.history.size()) + ":0-14"); EQ(at(b, b.history.size() + 1, 1), ""); EQ(at(b, b.history.size() + 2, 1), "https://a.io/1234567 " + std::to_string(b.history.size() + 2) + ":0-20");
+        // Links a program marks itself
+        Screen o(20, 4);
+        run(o, "a \x1b]8;id=1;https://x.io/long\x1b\\\x1b[34mcli\x1b[0mck\x1b]8;;\x07 b");
+        EQ(at(o, 0, 2), "https://x.io/long 0:2-7"); EQ(at(o, 0, 6), at(o, 0, 2)); EQ(at(o, 0, 7), ""); CHECK(o.linkAt(0, 2).marked);
+        for (int i = 0; i < 6000; i++) run(o, "\x1b]8;;https://y.io/" + std::to_string(i) + "\x07z\x1b]8;;\x07\r\n");
+        EQ(at(o, 0, 2), ""); EQ(o.linkAt(o.lineTotal() - 2, 0).url, "https://y.io/5999");
+    }
     std::mt19937 rng(1);
     for (int i = 0; i < 400; i++) {  // garbage must never crash or break invariants
         std::string g;
@@ -694,6 +719,7 @@ static void testScreen() {
         s.resize(2 + rng() % 40, 1 + rng() % 20);
         bool ok = (int)s.grid.size() == s.rows && s.cx >= 0 && s.cx < s.cols && s.cy >= 0 && s.cy < s.rows;
         for (auto& r : s.grid) ok &= (int)r.size() == s.cols;
+        for (int l = 0; l < s.lineTotal(); l += 7) for (auto& p : s.linkAt(l, (int)(rng() % 40)).parts) ok &= p.from < p.to;
         CHECK(ok);
     }
 }

@@ -8,6 +8,7 @@
 struct TermCell {
     std::string ch;            // empty means blank
     int fg = -1, bg = -1;      // -1 default, 0..255 palette, 0x1000000 | rgb
+    int link = 0;              // of a link the program marked itself, else 0
     unsigned char attr = 0;    // Attr bits
     unsigned char width = 1;   // 0 for the right half of a wide cell
     enum Attr { Bold = 1, Dim = 2, Italic = 4, Underline = 8, Inverse = 16, Strike = 32, Wrapped = 64 };  // Wrapped: at the end of a row whose line goes on below
@@ -33,6 +34,14 @@ public:
     std::string title, reply;  // reply holds answers to device queries
     const Row& lineAt(int i) const { return i < (int)history.size() ? history[i] : grid[i - (int)history.size()]; }
     int lineTotal() const { return (int)history.size() + rows; }
+    // The web address under a cell, also one that goes on in the next rows, or what the program linked there (OSC 8).
+    struct Link {
+        struct Part { int line, from, to; };
+        std::string url;
+        std::vector<Part> parts;  // the cells it covers
+        bool marked = false;      // the text may say something else than the address
+    };
+    Link linkAt(int line, int col) const;
 
 private:
     void put(uint32_t cp);
@@ -61,6 +70,8 @@ private:
     int mx_ = 0, my_ = 0;
     uint32_t cp_ = 0;
     int need_ = 0;
+    std::deque<std::string> links_;  // the newest ones; cells hold their numbers
+    int linkBase_ = 1;               // number of the first one
     int mouseCode_ = 0;  // how the mouse is written: 0, 1006 or 1015
 };
 

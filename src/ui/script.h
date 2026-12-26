@@ -7,7 +7,7 @@
 // Runs the app without a window, for tests: nib --script steps.json. Steps:
 //   ["key", "cmd+p"]  ["text", "abc"]  ["run", "command.id"]  ["wait", 200]  ["shot", "file.png"]
 //   ["until", "text that must appear in the state", 5000]  ["click", x, y, "shift+alt", clicks]
-//   ["drag", x0, y0, x1, y1, "shift+alt"]  ["move", x, y]  ["wheel", n, "ctrl", precise]  ["pinch", 0.1]  ["scroll", dx, dy]  ["state", "file.json"]
+//   ["drag", x0, y0, x1, y1, "shift+alt"]  ["move", x, y, "cmd"]  ["wheel", n, "ctrl", precise]  ["pinch", 0.1]  ["scroll", dx, dy]  ["state", "file.json"]
 //   ["expect", "key", "value"]  ["dark", 1]  ["size", w, h]  ["answer", 0]
 struct ScriptHost {
     float w, h;

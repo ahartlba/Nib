@@ -1801,6 +1801,7 @@ std::string App::debugState() const {
         j.set("top", editor() ? 1 + (int)std::lround(editor()->targetY / std::max(1.f, lineH_)) : 0); j.set("treeTop", std::to_string((int)tree_.scroll)); j.set("scmSel", scm_.sel);
     }
     j.set("panes", (int)panes_.size());
+    j.set("opened", opened_);
     { std::vector<std::string> n; for (auto& p : panes_) { std::string t; for (int i = 0; i < (int)p.tabs.size(); i++) t += (i ? "," : "") + std::string(i == p.active ? "*" : "") + (p.tabs[i]->term ? "terminal" : p.tabs[i]->doc->name()); n.push_back(t); } j.set("grid", grid_.describe(n)); }
     if (auto* e = editor()) {
         j.set("file", e->doc->name()); j.set("textLeft", (int)std::round(panes_[activePane_].textX)); j.set("text", e->doc->text()); j.set("dirty", e->doc->dirty());

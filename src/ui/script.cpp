@@ -50,7 +50,7 @@ int Script::step(double now) {
         if (got != want) { printf("step %zu: %s is [%s], expected [%s]\n", at_, v.c_str(), got.c_str(), want.c_str()); fails_++; }
     } else if (op == "click" || op == "drag" || op == "move") {
         Mouse m; m.x = s[1].num(); m.y = s[2].num();
-        if (op == "move") app_.mouseMove(m);
+        if (op == "move") { m = mods(m, s[3].str()); app_.mouseMove(m); app_.modifiers(m.cmd); }
         else if (op == "click") { m = mods(m, s[3].str()); m.clicks = s[4].integer(1); app_.mouseMove(m); app_.mouseDown(m); app_.mouseUp(m); }
         else { m = mods(m, s[5].str()); app_.mouseDown(m); m.x = s[3].num(); m.y = s[4].num(); app_.mouseDrag(m); app_.mouseUp(m); }
     } else if (op == "grab" || op == "over" || op == "release") {  // a drag in steps

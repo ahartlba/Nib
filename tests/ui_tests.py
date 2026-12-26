@@ -291,6 +291,14 @@ S = {
         ["move", 300, 610], ["scroll", 0, 60], ["until", " <65;", 3000], ["scroll", 0, -60], ["until", " <64;", 3000], ["shot", "terminal-mouse"],
         ["text", "c"], ["until", "cleared", 3000], ["wait", 100], ["drag", 200, 560, 500, 640, "shift"], ["wait", 200], ["shot", "terminal-mouse-shift"], ["text", "n"], ["until", "events 0", 3000],
         ["text", "k"], ["until", "illed", 5000], ["wait", 300], ["click", 300, 600], ["scroll", 0, 60], ["wait", 200], ["text", "echo $((6*7))-clean"], ["key", "enter"], ["until", "42-clean", 5000], ["shot", "terminal-mouse-killed"]]),
+    # Links open with Command or Control and a click, also while a program has the mouse
+    "terminallinks": (M, [], [
+        ["key", "ctrl+`"], ["wait", 700], ["text", "clear"], ["key", "enter"], ["wait", 600], ["text", "echo 'https://example.com/a?b=1'"], ["key", "enter"], ["wait", 800],
+        ["move", 60, 522], ["wait", 100], ["shot", "terminal-link"], ["click", 60, 522], ["expect", "opened", ""], ["click", 60, 522, "cmd"], ["wait", 100], ["expect", "opened", "https://example.com/a?b=1"], ["expect", "focus", "terminal"]]),
+    "terminalmarked": (M, [], [
+        ["key", "ctrl+`"], ["wait", 700], ["text", "python3 links.py"], ["key", "enter"], ["until", "ready", 8000], ["wait", 200],
+        ["click", 60, 506, "cmd"], ["expect", "opened", "https://example.com/%C3%BC"], ["move", 62, 506, "cmd"], ["wait", 100], ["shot", "terminal-link-marked"],
+        ["click", 60, 522, "cmd"], ["expect", "file", "mesh.h"], ["click", 500, 700], ["until", "got <0;", 3000]]),
     "terminalmove": (M, [], [
         ["key", "ctrl+`"], ["wait", 700], ["expect", "terminals", "1 bottom 288"], ["text", "echo $((6*7))-yes"], ["key", "enter"], ["until", "42-yes", 8000],
         # Taller, shorter, never too small, and the usual height with a double click
@@ -364,7 +372,7 @@ AGAIN = {"terminalfolder": [["wait", 300], ["expect", "grid", "*main.cpp | *term
 # ---- Windows: the scenarios are written with the Mac's shortcuts.
 KEYS = {"cmd+up": "ctrl+home", "cmd+down": "ctrl+end", "cmd+backspace": "delete", "ctrl+-": "alt+left", "ctrl+shift+-": "alt+right", "alt+cmd+f": "ctrl+h", "alt+cmd+c": "alt+c", "ctrl+cmd+left": "ctrl+alt+left"}
 # Need programs or a sandbox that are not there.
-MAC_ONLY = {"lisp", "latex", "texpreview", "notebookmaths", "notebookmathsmd", "terminalmouse"}
+MAC_ONLY = {"lisp", "latex", "texpreview", "notebookmaths", "notebookmathsmd", "terminalmouse", "terminalmarked"}
 # What a scenario cannot do without, where not everything is installed
 NEEDS = {"lisp": "sbcl", "latex": "chktex", "texpairs": "digestif", "texpreview": "pdflatex", "notebookmaths": "pdflatex", "notebookmathsmd": "pdflatex"}
 # Steps that differ, by scenario: what is there, what takes its place.
@@ -491,6 +499,9 @@ while True:
 '''
 
 
+LINKS = MOUSE.replace('ready")', '\\x1b[2J\\x1b[H\\x1b]8;;https://example.com/\u00fc\\x07click here\\x1b]8;;\\x07")\nsay("\\x1b]8;;file://host" + os.getcwd() + "/src/mesh.h\\x07the file\\x1b]8;;\\x07 ready")')
+
+
 def notebook(cells, minor=5):
     """The text of a file, just as Jupyter writes it."""
     out = []
@@ -536,6 +547,9 @@ def run(nib, name, shots):
         if name == "terminalmouse":
             with open(proj + "/mouse.py", "w") as h:
                 h.write(MOUSE)
+        if name == "terminalmarked":
+            with open(proj + "/links.py", "w", encoding="utf-8") as h:
+                h.write(LINKS)
         if name.startswith("notebook") or name == "zoomleft":
             notebooks(proj)
             with open(proj + "/nb/maths.md", "w", encoding="utf-8", newline="\n") as h:

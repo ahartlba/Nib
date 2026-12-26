@@ -710,6 +710,12 @@ private:
             case WM_IME_COMPOSITION: composition(l); return 0;
             case WM_IME_ENDCOMPOSITION: app_.setMarked(""); return 0;
 
+            case WM_KEYDOWN: case WM_SYSKEYDOWN:
+                if (w == VK_CONTROL) app_.modifiers(true);
+                break;
+            case WM_KEYUP: case WM_SYSKEYUP:
+                if (w == VK_CONTROL) app_.modifiers(false);
+                break;
             case WM_MOUSEMOVE: move(w, l); return 0;
             case WM_MOUSELEAVE: inside_ = false; if (!down_) app_.mouseLeave(); return 0;
             case WM_LBUTTONDOWN: press(l); return 0;

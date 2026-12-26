@@ -111,6 +111,7 @@ public:
     void mouseUp(const Mouse& m);
     void mouseMove(const Mouse& m);
     void mouseLeave();
+    void modifiers(bool cmd);  // the key for links was pressed or released
     // Files dragged in from other apps
     bool dragOver(const Mouse& m);
     void dragExit();
@@ -428,6 +429,9 @@ private:
     void drawScreen(Canvas& c, int i, Box g, Color back);
     void scrollTerminal(int i, float dy);
     struct { std::weak_ptr<Terminal> shell; int button = 3; Pos cell{-1, -1}; } report_;  // the mouse as told to a program
+    Screen::Link terminalLink(int i, const Mouse& m) const;  // under the mouse, if any
+    void openLink(const std::string& url);
+    std::string opened_;  // the last one
     bool reports(int i) const;  // the program in it wants the mouse
     bool reportMouse(int i, Screen::MouseEvent e, int button, const Mouse& m);
     void drawProblems(Canvas& c);

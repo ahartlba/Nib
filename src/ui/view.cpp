@@ -817,6 +817,32 @@ void App::drawProblems(Canvas& c) {
     c.popClip();
     layer_--;
 }
+Screen::Link App::terminalLink(int i, const Mouse& m) const {
+    auto& v = term_.tabs[i];
+    if (!v.grid.has(m.x, m.y)) return {};
+    auto& s = v.t->screen;
+    return s.linkAt((int)std::floor((m.y - v.grid.y - v.scroll) / term_.line) + (int)s.history.size(), (int)((m.x - v.grid.x) / term_.cell));
+}
+void App::openLink(const std::string& url) {
+    std::string scheme = lower(url.substr(0, url.find(':')));
+    if (scheme == "http" || scheme == "https") {
+        std::string out = scheme;
+        for (unsigned char ch : url.substr(scheme.size())) {
+            static const char* hex = "0123456789ABCDEF";
+            if (ch > ' ' && ch < 0x7F && ch != '"') out += (char)ch; else { out += '%'; out += hex[ch >> 4]; out += hex[ch & 15]; }
+        }
+        opened_ = out;
+        platform_.openUrl(out);
+    } else if (startsWith(url, "file://")) {
+        // Some name the computer first: file://host/path. Files open here and are never run.
+        size_t at = url.find('/', 7);
+        std::string file = at == std::string::npos ? "" : uriToPath("file://" + url.substr(at));
+        auto slash = [](char ch) { return ch == '/' || ch == '\\'; };
+        while (file.size() > 1 && slash(file[0]) && slash(file[1])) file.erase(0, 1);  // never the computer of someone else
+        opened_ = file;
+        if (isDir(file)) platform_.reveal(file); else if (fileExists(file)) openFile(file); else toast((file.empty() ? url : file) + " was not found");
+    } else toast("Only links to web pages and files can be opened");
+}
 bool App::reports(int i) const {
     // One that was killed cannot take its request back, and the shell would print what it is sent.
     if (i < 0 || !config_.settings.terminalMouse) return false;
@@ -858,12 +884,14 @@ void App::drawScreen(Canvas& c, int index, Box g, Color back) {
     const bool mine = index == term_.active;
     const float cw = term_.cell, lh = term_.line;
     v.grid = g;
-    hot(g, [this, shell = v.t.get()](const Mouse& ms) {
+    const bool over = hot(g, [this, shell = v.t.get()](const Mouse& ms) {
         int i = terminalIndex(shell);
         if (i < 0) return;
         term_.active = i;
         focus_ = Focus::Terminal;
         auto& v = term_.tabs[i];
+        // Before the program gets the click, which has no use for one on a link
+        if (ms.cmd && !ms.alt) if (auto link = terminalLink(i, ms); !link.url.empty()) return openLink(link.url);
         if (!ms.shift && reports(i)) {
             v.sel.reset();
             reportMouse(i, Screen::MouseEvent::Press, 0, ms);
@@ -939,6 +967,24 @@ void App::drawScreen(Canvas& c, int index, Box g, Color back) {
         if (!marked_.empty() && on) { c.rect({x0, y, visualColumn(marked_, marked_.size(), 8) * cw, lh}, t.currentLine); c.grid(fontTerm_[0], x0, y + rise, cw, marked_, t.text); }
         else if (!on) c.frame({x0, y, cw, lh}, t.muted, 2);
         else if (blinkOn_) c.rect({x0, y, cw, lh}, t.cursor.value_or(t.accent).alpha(0.6f), 2);
+    }
+    if (over && drag_ == Drag::None) if (auto link = terminalLink(index, mouse_); !link.url.empty()) {
+        const bool ready = mouse_.cmd && !mouse_.alt;
+        for (auto& p : link.parts) {
+            float y = std::round(g.y + (p.line - hist) * lh + v.scroll + rise + 2.5f);
+            c.line(g.x + p.from * cw, y, g.x + p.to * cw, y, ready ? t.accent : t.muted, ready ? 1.5f : 1.f);
+        }
+        if (ready) hand_ = true;
+        if (ready && link.marked) {  // where it really leads
+            auto m = c.metrics(fontSmall_);
+            std::string to = fit(c, fontSmall_, link.url, std::max(60.f, g.w - 24));
+            float w = c.measure(fontSmall_, to) + 16, y = g.y + (link.parts[0].line - hist) * lh + v.scroll - 26;
+            for (auto& p : link.parts) if (y < g.y) y = g.y + (p.line + 1 - hist) * lh + v.scroll + 4;
+            Box b{std::clamp(mouse_.x - w / 2, g.x, std::max(g.x, g.right() - w)), y, w, 22};
+            c.rect(b, t.panel, 6);
+            c.frame(b, t.border, 6);
+            c.text(fontSmall_, b.x + 8, b.y + (b.h + m.ascent - m.descent) / 2, to, t.text);
+        }
     }
     c.popClip();
 }
@@ -1623,6 +1669,11 @@ void App::drawDrag(Canvas& c) {
     c.rect(b, t.panel, 8);
     c.frame(b, t.border, 8);
     c.text(fontUi_, b.x + 12, b.y + (b.h + m.ascent - m.descent) / 2, s, t.text);
+}
+void App::modifiers(bool cmd) {
+    if (mouse_.cmd == cmd) return;
+    mouse_.cmd = cmd;
+    if (mouseIn_) touch();
 }
 void App::mouseLeave() { mouseIn_ = false; hoverGen_++; touch(); }
 void App::mouseMove(const Mouse& m) {
