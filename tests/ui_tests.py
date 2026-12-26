@@ -629,6 +629,12 @@ def run(nib, name, shots):
             json.dump(prepare(steps), h)
         args = [nib, "--script", script, "--config", d + "/cfg", "--state", d + "/state"] + (extra or ["--dark"]) + ([] if name == "loose" else [proj]) + [os.path.join(proj, file)]
         env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
+        if not WINDOWS:  # a short prompt, whatever the computer is called
+            env["ZDOTDIR"] = d + "/shell"
+            os.makedirs(d + "/shell")
+            for rc, more in ((".zprofile", ""), (".zshrc", "PS1='%1~ %% '\n")):
+                with open(f"{d}/shell/{rc}", "w") as h:
+                    h.write(f"[ -f ~/{rc} ] && . ~/{rc}\n{more}")
         if name.startswith("notebook"):
             env["PYTHONPATH"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jupyter")
         began = time.time()

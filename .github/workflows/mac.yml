@@ -14,9 +14,7 @@ concurrency:
 jobs:
   mac:
     runs-on: macos-15
-    timeout-minutes: 30
-    outputs:
-      built: ${{ steps.image.outcome }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - name: Build
@@ -39,37 +37,21 @@ jobs:
           brew install --quiet ruff sbcl
       - name: Engine tests
         run: python3 tests/ci.py Engine ctest --test-dir build -E "^ui$" -j 3 --output-on-failure --timeout 180
-
-  # The app from the disk image, without a window.
-  interface:
-    needs: mac
-    if: ${{ !cancelled() && needs.mac.outputs.built == 'success' }}
-    runs-on: macos-15
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2]
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v5
-        with:
-          name: Nib for macOS
       - uses: actions/setup-python@v6
         with:
           python-version: |
             3.9
             3.12
-      - name: Install
-        run: |
-          hdiutil attach -quiet -nobrowse -mountpoint "$RUNNER_TEMP/image" Nib.dmg
-          cp -R "$RUNNER_TEMP/image/Nib.app" .
-          npm install --global --silent pyright
-          brew install --quiet ruff sbcl
+      # The app from the disk image, without a window. In the same job, because GitHub has few Macs to wait for.
       - name: Interface tests
-        run: python tests/ci.py Interface python tests/ui_tests.py Nib.app/Contents/MacOS/Nib --shots shots --part ${{ matrix.part }}/2
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: |
+          sudo chsh -s /bin/zsh "$USER"  # as on every new Mac; here it is an old bash
+          hdiutil attach -quiet -nobrowse -mountpoint "$RUNNER_TEMP/image" Nib.dmg
+          cp -R "$RUNNER_TEMP/image/Nib.app" "$RUNNER_TEMP/"
+          python tests/ci.py Interface python tests/ui_tests.py "$RUNNER_TEMP/Nib.app/Contents/MacOS/Nib" --shots shots
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
         with:
-          name: Mac screenshots ${{ matrix.part }}
+          name: Mac screenshots
           path: shots
