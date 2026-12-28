@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Files and folders move by dragging them in the file tree, with `⌥` they are copied, and files from the Finder can be dropped there
+- Several files can be chosen in the file tree, with `⌘` or `⇧` and a click or `⇧` and the arrows, and then moved, copied or deleted together
+- `Open in Default Program` opens a file in the program the system has for it
 - VS Code's keys for renaming, deleting, copying, cutting and pasting in the file tree
 - A click in the file tree opens the file and leaves the keys with the tree, as in VS Code; a double-click goes on to the text
 

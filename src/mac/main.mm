@@ -319,6 +319,7 @@ public:
         });
     }
     void dropImage(int id) override { renderer->dropImage(id); }
+    bool openOutside(const std::string& p) override { return headless || [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:ns(p)]]; }
     void openUrl(const std::string& url) override {
         NSURL* u = [NSURL URLWithString:ns(url)];
         if (!headless && ([u.scheme isEqualToString:@"http"] || [u.scheme isEqualToString:@"https"])) [NSWorkspace.sharedWorkspace openURL:u];

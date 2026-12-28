@@ -14,6 +14,7 @@ bool isDir(const std::string& path);
 bool fileExists(const std::string& path);  // files and folders
 bool dirExists(const std::string& path);
 std::string dirName(const std::string& path);
+std::string nameOf(const std::string& path);  // the last part
 std::string absolutePath(const std::string& path);
 
 // All project files, relative to root. Honours .gitignore inside git repositories.

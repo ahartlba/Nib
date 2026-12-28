@@ -549,7 +549,6 @@ void App::openBeside(const std::string& path) {
 
 // ---------------------------------------------------------------- dragging tabs and files
 
-static std::string nameOf(const std::string& p) { return p.substr(p.rfind('/') + 1); }
 void App::grab(const Mouse& m, const std::string& label, std::shared_ptr<Editor> tab, const std::string& path, std::function<void()> click) {
     dnd_ = {};
     dnd_.x = m.x; dnd_.y = m.y;
@@ -1062,6 +1061,7 @@ void App::tabMenu(int pi, int ti) {
 }
 void App::refreshTree() {
     scm_.next = 0;
+    const std::string at = tree_.sel < (int)tree_.rows.size() ? tree_.rows[tree_.sel].path : "";
     tree_.rows.clear();
     if (root_.empty()) return;
     std::function<void(const std::string&, int)> walk = [&](const std::string& dir, int depth) {
@@ -1074,6 +1074,12 @@ void App::refreshTree() {
         }
     };
     walk(root_, 0);
+    std::set<std::string> picked;  // only what can be seen
+    for (size_t i = 0; i < tree_.rows.size(); i++) {
+        if (tree_.rows[i].path == at) tree_.sel = (int)i;
+        if (tree_.picked.count(tree_.rows[i].path)) picked.insert(tree_.rows[i].path);
+    }
+    tree_.picked = std::move(picked);
     tree_.sel = std::clamp(tree_.sel, 0, std::max(0, (int)tree_.rows.size() - 1));
     touch();
 }
@@ -1082,6 +1088,13 @@ std::string App::fileTarget() const {
     if (focus_ == Focus::Tree && tree_.sel < (int)tree_.rows.size()) return tree_.rows[tree_.sel].path;
     auto& p = panes_[activePane_];
     return p.current() ? p.current()->doc->path : "";
+}
+std::vector<std::string> App::fileTargets() const {
+    const bool some = tree_.target.empty() ? focus_ == Focus::Tree && !tree_.picked.empty() : tree_.picked.count(tree_.target) > 0;
+    std::vector<std::string> out;
+    if (!some) { if (auto p = fileTarget(); !p.empty() && p != root_) out.push_back(p); return out; }
+    for (auto& r : tree_.rows) if (tree_.picked.count(r.path) && (out.empty() || !startsWith(r.path, out.back() + "/"))) out.push_back(r.path);
+    return out;
 }
 // Open files and folders follow a rename.
 void App::moved(const std::string& from, const std::string& to) {
@@ -1095,13 +1108,17 @@ void App::fileMenu(const std::string& path) {
     focus_ = Focus::Tree;
     bool root = path == root_;
     for (size_t i = 0; i < tree_.rows.size(); i++) if (tree_.rows[i].path == path) tree_.sel = (int)i;
+    if (!tree_.picked.count(path)) { tree_.picked.clear(); tree_.anchor = path; }
+    const bool one = tree_.picked.size() < 2;
     touch();
     std::vector<std::pair<std::string, std::string>> items = {{"New File\u2026", "explorer.newFile"}, {"New Folder\u2026", "explorer.newFolder"}, {"", ""}};
-    if (!root) for (auto& x : {std::pair<std::string, std::string>{"Rename\u2026", "renameFile"}, {"Duplicate", "explorer.duplicate"}, {"Cut", "filesExplorer.cut"}, {"Copy", "filesExplorer.copy"}, {words::kMoveToTrash, "deleteFile"}, {"", ""}}) items.push_back(x);
-    if (!fileClip_.path.empty()) items.insert(items.end() - (root ? 1 : 2), {"Paste", "filesExplorer.paste"});
-    for (auto& x : {std::pair<std::string, std::string>{"Copy Path", "copyFilePath"}, {"Copy Relative Path", "copyRelativeFilePath"}, {words::kReveal, "revealFileInOS"}}) if (!root || x.first != "Copy Relative Path") items.push_back(x);
-    if (!branch_.empty() && !dirExists(path)) for (auto& x : {std::pair<std::string, std::string>{"", ""}, {"Show Changes", "git.openChange"}, {"File History\u2026", "gitlens.showQuickFileHistory"}}) items.push_back(x);
-    if (!dirExists(path)) items.insert(items.begin(), {{"Open to the Side", "explorer.openToSide"}, {"", ""}});
+    if (!root && one) items.push_back({"Rename\u2026", "renameFile"});
+    if (!root) for (auto& x : {std::pair<std::string, std::string>{"Duplicate", "explorer.duplicate"}, {"Cut", "filesExplorer.cut"}, {"Copy", "filesExplorer.copy"}, {words::kMoveToTrash, "deleteFile"}, {"", ""}}) items.push_back(x);
+    if (!fileClip_.paths.empty()) items.insert(items.end() - (root ? 1 : 2), {"Paste", "filesExplorer.paste"});
+    for (auto& x : {std::pair<std::string, std::string>{"Copy Path", "copyFilePath"}, {"Copy Relative Path", "copyRelativeFilePath"}, {words::kReveal, "revealFileInOS"}}) if ((!root || x.first != "Copy Relative Path") && (one || x.first != words::kReveal)) items.push_back(x);
+    if (one && !branch_.empty() && !dirExists(path)) for (auto& x : {std::pair<std::string, std::string>{"", ""}, {"Show Changes", "git.openChange"}, {"File History\u2026", "gitlens.showQuickFileHistory"}}) items.push_back(x);
+    if (one && !dirExists(path)) items.insert(items.begin(), {{"Open to the Side", "explorer.openToSide"}, {"Open in Default Program", "openInDefaultProgram"}, {"", ""}});
+    if (!one) items.insert(items.begin(), {{"Open in Default Program", "openInDefaultProgram"}, {"", ""}});
     std::vector<std::string> titles;
     for (auto& i : items) titles.push_back(i.first);
     auto life = alive();
@@ -1112,7 +1129,38 @@ void App::fileMenu(const std::string& path) {
     tree_.target.clear();
 }
 void App::selectInTree(const std::string& path) {
+    tree_.picked.clear();
+    tree_.anchor = path;
     for (size_t i = 0; i < tree_.rows.size(); i++) if (tree_.rows[i].path == path) { tree_.sel = (int)i; follow_ = true; }
+}
+void App::pickRange(int to) {
+    if (to < 0 || to >= (int)tree_.rows.size()) return;
+    int from = tree_.sel;
+    for (size_t i = 0; i < tree_.rows.size(); i++) if (tree_.rows[i].path == tree_.anchor) from = (int)i;
+    tree_.anchor = tree_.rows[from].path;
+    tree_.picked.clear();
+    for (int i = std::min(from, to); i <= std::max(from, to); i++) tree_.picked.insert(tree_.rows[i].path);
+    tree_.sel = to;
+    touch();
+}
+void App::clickTree(const std::string& path, const Mouse& m, bool had) {
+    int k = 0;
+    while (k < (int)tree_.rows.size() && tree_.rows[k].path != path) k++;
+    if (k == (int)tree_.rows.size()) return;
+    if (m.shift) return pickRange(k);
+    if (m.cmd) {
+        auto& p = tree_.picked;
+        if (p.empty() && had && tree_.sel < (int)tree_.rows.size()) p.insert(tree_.rows[tree_.sel].path);
+        if (!p.erase(path)) { p.insert(path); tree_.sel = k; }
+        else for (int i = 0; i < (int)tree_.rows.size(); i++) if (p.count(tree_.rows[i].path)) tree_.sel = i;
+        tree_.anchor = path;
+        return touch();
+    }
+    tree_.picked.clear();
+    const bool dir = tree_.rows[k].dir;
+    activateTree(k);
+    // The keys stay with the tree until a second click
+    if (!dir && m.clicks < 2 && tree_.open) focus_ = Focus::Tree;
 }
 // "a copy.txt" gives "a copy 2.txt", not "a copy copy.txt".
 static std::string freeName(const std::string& dir, std::string name, bool folder) {
@@ -1132,9 +1180,16 @@ std::string App::treeFolderAt(float x, float y) const {
 bool App::canTransfer(const std::string& from, const std::string& dir, Transfer how) const {
     return !dir.empty() && dir != from && !startsWith(dir, from + "/") && (how != Transfer::Move || dirName(from) != dir);
 }
+bool App::canTransfer(const std::vector<std::string>& from, const std::string& dir, Transfer how) const {
+    return std::any_of(from.begin(), from.end(), [&](auto& f) { return canTransfer(f, dir, how); });
+}
 void App::transfer(const std::vector<std::string>& all, const std::string& dir, Transfer how, bool ask) {
     const bool move = how == Transfer::Move;
-    std::string last;
+    std::vector<std::string> done;
+    if (int n = (int)std::count_if(all.begin(), all.end(), [&](auto& f) { return canTransfer(f, dir, how); }); move && ask && n > 1) {
+        if (platform_.confirm("Move " + std::to_string(n) + " items to " + nameOf(dir) + "?", "", {"Move", "Cancel"}) != 0) return;
+        ask = false;
+    }
     for (auto& from : all) {
         std::string name = nameOf(from), to = dir + "/" + name, err;
         if (!canTransfer(from, dir, how)) {
@@ -1146,6 +1201,7 @@ void App::transfer(const std::vector<std::string>& all, const std::string& dir, 
         else if (fileExists(to)) {
             // The one that is there may hold the other: a/b/a dragged to where a is
             if (startsWith(from, to + "/")) { toast(name + " is inside of the one it would replace", true); continue; }
+            if (std::find(done.begin(), done.end(), to) != done.end()) { toast("Two of them are called " + name + "; one stayed where it was", true); continue; }
             bool unsaved = false;
             for (auto& d : docs()) unsaved |= d->dirty() && (d->path == to || startsWith(d->path, to + "/"));
             if (unsaved) { toast(name + " in " + nameOf(dir) + " has unsaved changes", true); continue; }
@@ -1155,12 +1211,13 @@ void App::transfer(const std::vector<std::string>& all, const std::string& dir, 
         } else if (move && ask && platform_.confirm("Move " + name + " to " + nameOf(dir) + "?", "", {"Move", "Cancel"}) != 0) continue;
         if (!(move ? sys::move(from, to, err) : sys::duplicate(from, to, err))) { toast("Cannot " + std::string(move ? "move " : "copy ") + name + ": " + err, true); continue; }
         if (move) moved(from, to);
-        last = to;
+        done.push_back(to);
     }
-    if (dir != root_ && !last.empty()) tree_.expanded.insert(dir);
+    if (dir != root_ && !done.empty()) tree_.expanded.insert(dir);
     refreshTree();
-    if (last.empty()) return;
-    selectInTree(last);
+    if (done.empty()) return;
+    selectInTree(done.back());
+    if (done.size() > 1) tree_.picked.insert(done.begin(), done.end());
     focus_ = Focus::Tree;
     reindex();
     updateTitle();
@@ -1333,6 +1390,7 @@ bool App::listKey(const std::string& k) {
     int step = k == "down" || (!sys::kWindows && k == "ctrl+n") ? 1 : k == "up" || (!sys::kWindows && k == "ctrl+p") ? -1 : k == "pagedown" ? 10 : k == "pageup" ? -10 : 0;
     if (step) {
         if (n) *sel = std::abs(step) == 1 ? (*sel + step + n) % n : std::clamp(*sel + step, 0, n - 1);
+        if (focus_ == Focus::Tree && n) { tree_.picked.clear(); tree_.anchor = tree_.rows[*sel].path; }
         if (focus_ == Focus::Palette && *sel < (int)pal_.shown.size() && pal_.shown[*sel].preview) pal_.shown[*sel].preview();
         follow_ = true;
         touch();
@@ -1340,6 +1398,7 @@ bool App::listKey(const std::string& k) {
     }
     if (focus_ == Focus::Tree && *sel < n) {
         auto r = tree_.rows[*sel];
+        if (k == "left" || k == "right") { tree_.picked.clear(); tree_.anchor.clear(); }
         if (k == "right") { if (r.dir && !r.open) activateTree(*sel); else if (r.dir && *sel + 1 < n) ++*sel; touch(); return true; }
         if (k == "left") {
             if (r.dir && r.open) activateTree(*sel);
@@ -1628,9 +1687,30 @@ void App::registerCommands() {
         for (int i = (int)pane().tabs.size() - 1; i >= 0; i--) if (pane().tabs[i].get() != keep) closeTab(activePane_, i);
     });
     add("workbench.action.reopenClosedEditor", "Reopen Closed Tab", [this] { if (closed_.empty()) return; auto c = closed_.back(); closed_.pop_back(); if (fileExists(c.first)) openFile(c.first, Range{c.second, c.second}); });
-    add("copyFilePath", "Copy Path", [this] { if (auto p = fileTarget(); !p.empty()) { platform_.setClipboard(p); toast("Path copied"); } });
-    add("copyRelativeFilePath", "Copy Relative Path", [this] { if (auto p = fileTarget(); !p.empty()) { platform_.setClipboard(startsWith(p, root_ + "/") ? p.substr(root_.size() + 1) : p); toast("Path copied"); } });
+    auto copyPaths = [this](bool relative) {
+        auto all = fileTargets();
+        if (all.empty()) if (auto p = fileTarget(); !p.empty()) all.push_back(p);
+        std::string out;
+        for (auto& p : all) out += (out.empty() ? "" : "\n") + (relative && startsWith(p, root_ + "/") ? p.substr(root_.size() + 1) : p);
+        if (out.empty()) return;
+        platform_.setClipboard(out);
+        toast(all.size() > 1 ? std::to_string(all.size()) + " paths copied" : "Path copied");
+    };
+    add("copyFilePath", "Copy Path", [copyPaths] { copyPaths(false); });
+    add("copyRelativeFilePath", "Copy Relative Path", [copyPaths] { copyPaths(true); });
     add("revealFileInOS", words::kReveal, [this] { if (auto p = fileTarget(); !p.empty()) platform_.reveal(p); });
+    add("openInDefaultProgram", "Open in Default Program", [this] {
+        std::vector<std::string> files;
+        for (auto& p : fileTargets()) if (!isDir(p)) files.push_back(p);
+        if (files.empty()) return toast("Choose a file first");
+        if (files.size() > 5 && platform_.confirm("Open " + std::to_string(files.size()) + " files in their default programs?", "", {"Open", "Cancel"}) != 0) return;
+        opened_.clear();
+        for (auto& p : files) {
+            if (!platform_.openOutside(p)) { toast("No program could open " + nameOf(p), true); continue; }
+            opened_ += (opened_.empty() ? "" : "\n") + p;
+            if (auto d = findDoc(p); d && d->dirty()) toast(nameOf(p) + " has unsaved changes, which the other program does not see");
+        }
+    });
     auto treeDir = [this] {
         std::string p = !tree_.target.empty() || focus_ == Focus::Tree ? fileTarget() : root_;
         return p.empty() || p == root_ ? root_ : dirExists(p) ? p : dirName(p);
@@ -1664,23 +1744,26 @@ void App::registerCommands() {
         });
     });
     add("explorer.duplicate", "Duplicate File", [this] {
-        std::string from = fileTarget();
-        if (from.empty() || from == root_) return;
-        std::string to = freeName(dirName(from), nameOf(from), dirExists(from));
-        if (std::string err; !sys::duplicate(from, to, err)) return toast("Cannot duplicate: " + err, true);
+        std::vector<std::string> made;
+        for (auto& from : fileTargets()) {
+            std::string to = freeName(dirName(from), nameOf(from), dirExists(from));
+            if (std::string err; sys::duplicate(from, to, err)) made.push_back(to); else toast("Cannot duplicate " + nameOf(from) + ": " + err, true);
+        }
+        if (made.empty()) return;
         refreshTree(); reindex();
-        selectInTree(to);
+        selectInTree(made.back());
+        if (made.size() > 1) tree_.picked.insert(made.begin(), made.end());
     });
-    add("filesExplorer.copy", "Copy File", [this] { if (auto p = fileTarget(); !p.empty() && p != root_) { fileClip_ = {p, false}; touch(); } });
-    add("filesExplorer.cut", "Cut File", [this] { if (auto p = fileTarget(); !p.empty() && p != root_) { fileClip_ = {p, true}; touch(); } });
+    add("filesExplorer.copy", "Copy File", [this] { if (auto p = fileTargets(); !p.empty()) { fileClip_ = {p, false}; touch(); } });
+    add("filesExplorer.cut", "Cut File", [this] { if (auto p = fileTargets(); !p.empty()) { fileClip_ = {p, true}; touch(); } });
     add("filesExplorer.paste", "Paste File", [this, treeDir] {
-        if (fileClip_.path.empty()) return toast("Copy or cut a file in the tree first");
+        if (fileClip_.paths.empty()) return toast("Copy or cut a file in the tree first");
         if (root_.empty()) return;
         auto clip = fileClip_;
         if (clip.cut) fileClip_ = {};
         std::string dir = treeDir();
-        if (dir == clip.path) dir = dirName(dir);  // still selected after it was copied
-        transfer({clip.path}, dir, clip.cut ? Transfer::Move : Transfer::Paste, false);
+        if (std::find(clip.paths.begin(), clip.paths.end(), dir) != clip.paths.end()) dir = dirName(dir);  // still selected after it was copied
+        transfer(clip.paths, dir, clip.cut ? Transfer::Move : Transfer::Paste, false);
     });
     add("filesExplorer.open", "Open Selected File", [this] { if (focus_ == Focus::Tree) activateTree(tree_.sel); });
     add("renameFile", "Rename File\u2026", [this] {
@@ -1701,12 +1784,14 @@ void App::registerCommands() {
         if (size_t dot = nameOf(from).rfind('.'); dot != std::string::npos && dot && !dirExists(from)) pal_.input->select({{0, 0}, {0, (int)dot}});
     });
     add("deleteFile", "Move File to " + words::kTrash, [this] {
-        std::string p = fileTarget();
-        if (p.empty() || p == root_ || platform_.confirm("Move " + p.substr(p.rfind('/') + 1) + " to the " + words::kTrash + "?", "You can restore it from the " + words::kTrash + ".", {words::kMoveToTrash, "Cancel"}) != 0) return;
-        if (!platform_.trash(p)) return toast("Cannot move the file to the " + words::kTrash, true);
-        closeTabsOf(p);
+        auto all = fileTargets();
+        const bool one = all.size() == 1;
+        if (all.empty() || platform_.confirm("Move " + (one ? nameOf(all[0]) : std::to_string(all.size()) + " items") + " to the " + words::kTrash + "?", "You can restore " + std::string(one ? "it" : "them") + " from the " + words::kTrash + ".", {words::kMoveToTrash, "Cancel"}) != 0) return;
+        for (auto& p : all) if (platform_.trash(p)) closeTabsOf(p); else toast("Cannot move " + nameOf(p) + " to the " + words::kTrash, true);
         refreshTree(); reindex();
     });
+    add("list.selectAll", "", [this] { if (focus_ == Focus::Tree) for (auto& r : tree_.rows) tree_.picked.insert(r.path); touch(); });
+    for (int by : {-1, 1}) add(by < 0 ? "list.expandSelectionUp" : "list.expandSelectionDown", "", [this, by] { if (focus_ == Focus::Tree) { pickRange(tree_.sel + by); follow_ = true; } });
 
     // Workbench
     add("workbench.action.showCommands", "Show All Commands", [this] { openPalette(PMode::Commands, ">"); });
@@ -1762,7 +1847,7 @@ void App::registerCommands() {
         // Unfold down to the active file.
         if (auto* e = editor(); e && startsWith(e->doc->path, root_ + "/")) for (std::string d = dirName(e->doc->path); d.size() > root_.size(); d = dirName(d)) tree_.expanded.insert(d);
         refreshTree();
-        if (auto* e = editor()) for (size_t i = 0; i < tree_.rows.size(); i++) if (tree_.rows[i].path == e->doc->path) tree_.sel = (int)i;
+        if (auto* e = editor()) for (size_t i = 0; i < tree_.rows.size(); i++) if (tree_.rows[i].path == e->doc->path) { tree_.sel = (int)i; tree_.picked.clear(); }
         focus_ = Focus::Tree;
         follow_ = true;
     });
@@ -1829,6 +1914,7 @@ void App::registerCommands() {
     });
     add("closeOverlay", "", [this] {
         if (pal_.open) closePalette(true);
+        else if (focus_ == Focus::Tree && (!tree_.picked.empty() || fileClip_.cut)) { tree_.picked.clear(); if (fileClip_.cut) fileClip_ = {}; }
         else if (hover_.open) hover_.open = false;
         else if (focus_ == Focus::Search || (search_.open && focus_ == Focus::Editor)) { search_.open = false; focus_ = Focus::Editor; }
         else if (find_.open && (focus_ == Focus::Find || focus_ == Focus::Replace || focus_ == Focus::Editor)) { find_.open = false; focus_ = Focus::Editor; }
@@ -1884,7 +1970,10 @@ std::string App::debugState() const {
         j.set("sync", std::to_string(scm_.now.ahead) + "/" + std::to_string(scm_.now.behind) + " " + scm_.now.upstream); j.set("sidebar", !tree_.open ? "" : scm_.on ? "changes" : "files");
         j.set("top", editor() ? 1 + (int)std::lround(editor()->targetY / std::max(1.f, lineH_)) : 0); j.set("treeTop", std::to_string((int)tree_.scroll));
         auto rel = [&](const std::string& p) { return startsWith(p, root_ + "/") ? p.substr(root_.size() + 1) : p; };
-        j.set("treeSel", tree_.sel < (int)tree_.rows.size() ? rel(tree_.rows[tree_.sel].path) : ""); j.set("dropInto", dnd_.on ? rel(dnd_.into) : ""); j.set("scmSel", scm_.sel);
+        j.set("treeSel", tree_.sel < (int)tree_.rows.size() ? rel(tree_.rows[tree_.sel].path) : ""); j.set("dropInto", dnd_.on ? rel(dnd_.into) : "");
+        std::string picks;
+        for (auto& p : tree_.picked) picks += (picks.empty() ? "" : ", ") + rel(p);
+        j.set("treePicks", picks); j.set("scmSel", scm_.sel);
     }
     j.set("panes", (int)panes_.size());
     j.set("opened", opened_);

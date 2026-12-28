@@ -10,6 +10,7 @@
 
 bool isDir(const std::string& p) { auto f = sys::fileInfo(p); return f && f->folder; }
 bool fileExists(const std::string& p) { return sys::fileInfo(p).has_value(); }
+std::string nameOf(const std::string& p) { return p.substr(p.rfind('/') + 1); }
 bool dirExists(const std::string& p) { return isDir(p); }
 std::string dirName(const std::string& p) {
     size_t s = p.rfind('/');

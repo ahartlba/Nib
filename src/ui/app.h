@@ -54,6 +54,7 @@ public:
     virtual std::string resource(const std::string& rel) = 0;
     virtual std::string stateDir() = 0;
     virtual void reveal(const std::string& path) = 0;
+    virtual bool openOutside(const std::string& path) = 0;  // in the program the system has for this kind of file
     virtual void openUrl(const std::string& url) = 0;  // http and https only
     virtual bool trash(const std::string& path) = 0;
     virtual void windowTitle(const std::string& title, const std::string& path, bool edited) = 0;
@@ -394,9 +395,13 @@ private:
     void openPalette(PMode m, const std::string& text = "");
     std::string fileTarget() const;       // what file commands act on: the right-clicked item, the tree's selection or the open file
     void fileMenu(const std::string& path);
+    std::vector<std::string> fileTargets() const;  // the same for commands that take several; none lies in another
     void selectInTree(const std::string& path);
+    void pickRange(int to);
+    void clickTree(const std::string& path, const Mouse& m, bool had);  // had: the tree had the keys before
     std::string treeFolderAt(float x, float y) const;  // where something dropped there goes, or "" beside the tree
     enum class Transfer { Move, Copy, Paste };         // Paste copies too, but takes a free name instead of asking
+    bool canTransfer(const std::vector<std::string>& from, const std::string& dir, Transfer how) const;  // at least one of them
     bool canTransfer(const std::string& from, const std::string& dir, Transfer how) const;
     void transfer(const std::vector<std::string>& from, const std::string& dir, Transfer how, bool ask);
     void drawTreeDrop(Canvas& c);
@@ -468,7 +473,7 @@ private:
     Grid grid_;
     int resize_ = 0, divider_ = 0;
     float held_ = 0;  // from the edge of a panel to where it was taken
-    struct { bool on = false, outside = false; float x = 0, y = 0; std::string label, path; std::weak_ptr<Editor> tab; std::weak_ptr<Terminal> term; bool all = false; std::function<void()> click; Box mark; std::string item, into; } dnd_;  // item: of the tree, also a folder; into: the folder it would go to
+    struct { bool on = false, outside = false; float x = 0, y = 0; std::string label, path; std::weak_ptr<Editor> tab; std::weak_ptr<Terminal> term; bool all = false; std::function<void()> click; Box mark; std::vector<std::string> items; std::string into; } dnd_;  // items: of the tree, also folders; into: the folder it would go to
     int dragGen_ = 0;
     int activePane_ = 0, untitled_ = 0;
     bool fullScreen_ = false;  // no window buttons to keep clear of
@@ -519,8 +524,9 @@ private:
     void compilePreview(const std::string& key, const TexShot& shot, TexSetup setup, const std::string& colour, bool plain);
     TexSetup texSetupFor(Document& d);
     struct TreeRow { std::string path, name; int depth; bool dir, open; };
-    struct { bool open = false, automatic = false; std::vector<TreeRow> rows; std::set<std::string> expanded; std::string target; int sel = 0; float scroll = 0, anim = 0; Box card, area; } tree_;
-    struct { std::string path; bool cut = false; } fileClip_;  // copied or cut in the tree
+    struct { bool open = false, automatic = false; std::vector<TreeRow> rows; std::set<std::string> expanded, picked; std::string target, anchor; int sel = 0; float scroll = 0, anim = 0; Box card, area; } tree_;
+    // picked: several rows at once, empty while there is only sel. anchor: where a range starts
+    struct { std::vector<std::string> paths; bool cut = false; } fileClip_;  // copied or cut in the tree
     struct { bool open = false; int sel = 0; float scroll = 0, anim = 0; } problems_;
     // Terminals start at the bottom. Each can be dragged to a side of the window or into a pane, by its name.
     // One in a pane whose folder is not open now goes on without a tab until the folder comes back.

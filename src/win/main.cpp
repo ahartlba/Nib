@@ -336,6 +336,14 @@ public:
         if (headless) return;
         if (auto* id = ILCreateFromPathW(path(p).c_str())) { SHOpenFolderAndSelectItems(id, 0, nullptr, 0); ILFree(id); }
     }
+    bool openOutside(const std::string& p) override {
+        // In the folder of the file, as Explorer does it. Without a program for it, Windows asks for one.
+        if (headless) return true;
+        std::wstring file = path(p), dir = path(dirName(p));
+        INT_PTR r = (INT_PTR)ShellExecuteW(window, nullptr, file.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
+        if (r == SE_ERR_NOASSOC) r = (INT_PTR)ShellExecuteW(window, L"openas", file.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
+        return r > 32;
+    }
     void openUrl(const std::string& url) override {
         if (!headless && (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0)) ShellExecuteW(nullptr, L"open", wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }

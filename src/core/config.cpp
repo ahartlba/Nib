@@ -280,6 +280,7 @@ static std::vector<Binding> macBindings() {
         // The file tree
         keyBinding("f2", "renameFile", X), keyBinding("cmd+backspace", "deleteFile", X), keyBinding("delete", "deleteFile", X), keyBinding("alt+cmd+c", "copyFilePath", X), keyBinding("shift+alt+cmd+c", "copyRelativeFilePath", X), keyBinding("alt+cmd+r", "revealFileInOS", X), keyBinding("cmd+down", "filesExplorer.open", X),
         keyBinding("cmd+c", "filesExplorer.copy", X), keyBinding("cmd+x", "filesExplorer.cut", X), keyBinding("cmd+v", "filesExplorer.paste", X), keyBinding("ctrl+enter", "explorer.openToSide", X),
+        keyBinding("shift+up", "list.expandSelectionUp", X), keyBinding("shift+down", "list.expandSelectionDown", X), keyBinding("cmd+a", "list.selectAll", X),
         // Popups
         keyBinding("escape", "closeOverlay", "overlayVisible"),
         keyBinding("tab", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("enter", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"),
@@ -374,6 +375,7 @@ static std::vector<Binding> windowsBindings() {
         // The file tree
         keyBinding("f2", "renameFile", X), keyBinding("delete", "deleteFile", X), keyBinding("ctrl+shift+alt+c", "copyRelativeFilePath", X), keyBinding("shift+alt+r", "revealFileInOS", X), keyBinding("ctrl+down", "filesExplorer.open", X),
         keyBinding("ctrl+c", "filesExplorer.copy", X), keyBinding("ctrl+x", "filesExplorer.cut", X), keyBinding("ctrl+v", "filesExplorer.paste", X), keyBinding("ctrl+enter", "explorer.openToSide", X),
+        keyBinding("shift+up", "list.expandSelectionUp", X), keyBinding("shift+down", "list.expandSelectionDown", X), keyBinding("ctrl+a", "list.selectAll", X),
         // Popups
         keyBinding("escape", "closeOverlay", "overlayVisible"),
         keyBinding("tab", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("enter", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"),

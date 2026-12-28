@@ -90,6 +90,8 @@ Tabs belong to their folder. Opening another folder puts them away, and they com
 
 Drag a file or folder onto another folder to move it there; hold `⌥` to copy it. A closed folder opens when you wait on it, and Escape cancels. Nib asks before it moves something (`explorer.confirmDragAndDrop`) and before it replaces a file, which then goes to the Trash. Files from the Finder are copied in. Dragged to the text, a file opens there.
 
+Choose several with `⌘`-click, a range with `⇧`-click or `⇧↑↓`, and everything with `⌘A`; dragging, copying, cutting, duplicating and moving to the Trash then work on all of them. Escape lets go of them.
+
 A click opens a file and leaves the keys with the tree; a double-click goes on to the text.
 
 | Keys | Action | Keys | Action |
@@ -101,7 +103,7 @@ A click opens a file and leaves the keys with the tree; a double-click goes on t
 
 VS Code for Mac renames with Enter. For that, add `{ "key": "enter", "command": "renameFile", "when": "filesExplorerFocus" }` to `keybindings.json`.
 
-Right-click for the same and for new files and folders and duplicating.
+Right-click for the same and for new files and folders and duplicating. `Open in Default Program`, there and in the command palette, hands a file to the program your Mac uses for that kind; for a script, that may run it.
 
 ## Settings
 

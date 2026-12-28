@@ -230,6 +230,21 @@ S = {
         ["grab", 100, 143], ["over", 100, 120], ["over", 100, 91], ["until", "lisp/shapes.lisp", 3000], ["key", "escape"], ["release", 100, 91], ["wait", 100], ["until", "\"notes/a.txt\"", 100],
         # A whole folder, and a file from another program
         ["drag", 100, 143, 100, 221], ["until", "\"py/notes/a.txt\"", 1000], ["files", "tools/steps.py", 100, 91], ["until", "\"lisp/steps.py\"", 1000], ["answer", 1], ["files", "tex", 100, 91], ["wait", 100], ["answer", 0], ["files", "tools", 100, 91], ["until", "\"lisp/tools\"", 1000], ["until", "\"tools/steps.py\"", 100], ["wait", 200], ["shot", "file-dragged"]]),
+    # Several at once, with Command, Shift and the arrows
+    "filepick": (M, [], [
+        ["key", "cmd+b"], ["wait", 400], ["click", 100, 169], ["wait", 200], ["click", 100, 195], ["click", 100, 247, "cmd"], ["click", 100, 351, "cmd"], ["expect", "treePicks", "README.md, src/main.cpp, src/shape.h"], ["click", 100, 351, "cmd"], ["expect", "treePicks", "src/main.cpp, src/shape.h"],
+        # Asked once for all of them
+        ["drag", 100, 247, 100, 299], ["wait", 100], ["expect", "tree", TREE.split()], ["answer", 0], ["grab", 100, 247], ["over", 100, 260], ["over", 100, 299], ["wait", 100], ["expect", "dropInto", "tools"], ["shot", "file-pick"], ["release", 100, 299], ["until", "\"tools/shape.h\"", 1000],
+        ["expect", "tree", "lisp notes py src src/mesh.h tex tools tools/main.cpp tools/shape.h tools/steps.py compile_flags.txt README.md".split()], ["expect", "treePicks", "tools/main.cpp, tools/shape.h"], ["expect", "file", "main.cpp"],
+        # A range, copied into a folder. Escape lets go of it
+        ["click", 100, 351], ["expect", "treePicks", ""], ["click", 100, 299, "shift"], ["expect", "treePicks", "compile_flags.txt, tools/shape.h, tools/steps.py"], ["key", "cmd+c"], ["click", 100, 91], ["key", "cmd+v"], ["until", "\"lisp/steps.py\"", 1000],
+        ["expect", "treePicks", "lisp/compile_flags.txt, lisp/shape.h, lisp/steps.py"], ["key", "escape"], ["expect", "treePicks", ""], ["expect", "focus", "tree"],
+        ["click", 100, 91], ["key", "shift+down"], ["key", "shift+down"], ["expect", "treePicks", "lisp, notes, py"], ["key", "shift+up"], ["expect", "treePicks", "lisp, notes"], ["key", "down"], ["expect", "treePicks", ""], ["expect", "treeSel", "py"],
+        # What lies in a chosen folder goes with it, and is not counted again
+        ["key", "cmd+a"], ["key", "shift+alt+cmd+c"], ["expect", "clip", "lisp\nnotes\npy\nsrc\ntex\ntools\ncompile_flags.txt\nREADME.md"], ["answer", 1], ["key", "cmd+backspace"], ["wait", 100], ["until", "\"README.md\"", 100],
+        # Files, but not folders, open in a pane
+        ["key", "escape"], ["click", 100, 143, "cmd"], ["click", 100, 325, "cmd"], ["click", 100, 377, "cmd"], ["expect", "treePicks", "README.md, py, tools/steps.py"], ["drag", 100, 377, 800, 400], ["until", "steps.py,*README.md", 1000],
+        ["choose", "Open in Default Program"], ["click", 100, 351, "right"], ["until", "demo/compile_flags.txt\"", 500], ["run", "openInDefaultProgram"], ["until", "demo/compile_flags.txt\"", 500], ["click", 600, 300], ["run", "openInDefaultProgram"], ["until", "demo/README.md\"", 500]]),
     # Enter renames here, because keybindings.json says so
     "filekeys": (M, [], [
         ["key", "cmd+b"], ["wait", 400], ["click", 100, 117], ["click", 100, 143], ["expect", "file", "a.txt"], ["expect", "focus", "tree"], ["key", "f2"], ["expect", "focus", "palette"], ["text", "b"], ["key", "enter"], ["until", "\"notes/b.txt\"", 1000], ["expect", "focus", "tree"], ["expect", "treeSel", "notes/b.txt"], ["expect", "file", "b.txt"],
@@ -408,6 +423,7 @@ NEEDS = {"lisp": "sbcl", "latex": "chktex", "texpairs": "digestif", "texpreview"
 # Steps that differ, by scenario: what is there, what takes its place.
 INSTEAD = {
     "typing": [(["key", "ctrl+k"], [])],
+    "filepick": [(["key", "shift+alt+cmd+c"], [["key", "ctrl+shift+alt+c"]])],
     "filekeys": [(["key", "cmd+down"], [["key", "ctrl+down"]]), (["key", "alt+cmd+c"], [["key", "shift+alt+c"]]), (["key", "shift+alt+cmd+c"], [["key", "ctrl+shift+alt+c"]])],
     # Ctrl+W and Ctrl+\ belong to the shell there
     "terminalgrid": [(["key", "cmd+w"], [["run", "workbench.action.closeActiveEditor"]]), (["key", "cmd+\\"], [["run", "workbench.action.splitEditor"]]), (["text", "echo $((6*7))-yes"], [["text", "echo \"$(6*7)-yes\""]]), (["text", "echo $((2+3))-pane"], [["text", "echo \"$(2+3)-pane\""]]), (["text", "echo $((3+4))-second"], [["text", "echo \"$(3+4)-second\""]])],
