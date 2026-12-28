@@ -40,6 +40,10 @@ In the file tree, `F2` renames, `Delete` moves to the Recycle Bin, `Ctrl+C`, `Ct
 
 In the terminal, `Ctrl+C` copies if text is selected and interrupts the program otherwise. `Ctrl+V` pastes.
 
+## The `nib` command
+
+It works as in the [README](../README.md#the-nib-command). `Install the nib Command for Terminals` adds the `bin` folder next to `Nib.exe` to your own `PATH`; terminals opened after that know it. If you move Nib, run it again.
+
 ## Files and fonts
 
 - Settings and shortcuts: `%APPDATA%\Nib`. Session and caches: `%LOCALAPPDATA%\Nib`.

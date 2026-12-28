@@ -11,6 +11,7 @@
 #include "editor.h"
 #include "git.h"
 #include "grid.h"
+#include "inbox.h"
 #include "lsp.h"
 #include "project.h"
 #include "formula.h"
@@ -66,6 +67,8 @@ public:
     // Reads a picture without holding up the window, then calls back on the main thread.
     virtual void loadPicture(const PictureRequest& q, std::function<void(LoadedPicture)> done) = 0;
     virtual void dropImage(int id) = 0;
+    virtual std::string commands() = 0;    // the folder with the nib command
+    virtual void comeForward() = 0;
     virtual void newWindow() = 0;
     virtual void quit() = 0;
     virtual std::string mainMenu() { return ""; }  // where the menus are not part of the screen: shows them, returns the command
@@ -132,7 +135,7 @@ public:
     void appearanceChanged() { touch(); }
     void setActive(bool active);
     bool prepareQuit();
-    void openPath(const std::string& path);
+    Editor* openPath(const std::string& path);  // file[:line[:column]] or a folder, which gives nothing
     void zoomGesture(double factor, double points);  // pinch or Control + wheel
     void run(const std::string& command);
     std::string keyFor(const std::string& command) const;  // e.g. "cmd+shift+p"
@@ -418,6 +421,10 @@ private:
     void startSearch();
     void toggleTerminal();
     int startTerminal(Dock dock);  // -1 when it did not start
+    void readInbox();
+    std::unique_ptr<Inbox> inbox_;
+    struct Waiting { std::string name; std::vector<std::string> paths; bool terminal; };
+    std::vector<Waiting> waiting_;  // nib --wait, until its files are closed
     bool newTerminal();
     void paneTerminal(Side side);  // a new one as a tab in the active pane, or in a new pane beside it
     void closeTerminal(int i);

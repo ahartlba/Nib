@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `nib` command for terminals: `nib file.cpp:12`, `nib folder`, `nib --new`, and `nib --wait` as Git's editor. It works at once in Nib's terminal and opens things in the same window; `Install the nib Command for Terminals` in the command palette makes it known everywhere
 - Files and folders move by dragging them in the file tree, with `⌥` they are copied, and files from the Finder can be dropped there
 - Several files can be chosen in the file tree, with `⌘` or `⇧` and a click or `⇧` and the arrows, and then moved, copied or deleted together
 - `Open in Default Program` opens a file in the program the system has for it

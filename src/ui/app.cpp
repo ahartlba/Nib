@@ -41,6 +41,7 @@ std::string App::relative(const std::string& p) const {
 // ---------------------------------------------------------------- startup
 
 void App::start(const std::vector<std::string>& paths, bool restore) {
+    inbox_ = std::make_unique<Inbox>(platform_.stateDir());
     config_.createDefaults();
     reloadConfig(true);
     Json s = Json::parse(readTextFile(platform_.stateDir() + "/session.json"));
@@ -295,7 +296,8 @@ void App::openFolder(const std::string& raw) {
     updateTitle();
     touch();
 }
-void App::openPath(const std::string& p) {
+Editor* App::openPath(const std::string& p) {
+    Editor* e = nullptr;
     if (isDir(p)) openFolder(p);
     else {
         if (tree_.automatic) tree_.open = tree_.automatic = false;
@@ -308,11 +310,12 @@ void App::openPath(const std::string& p) {
             nums.insert(nums.begin(), atoi(path.c_str() + c + 1));
             path.resize(c);
         }
-        if (nums.empty() || !fileExists(path)) openFile(p);
-        else { Pos at{std::max(nums[0] - 1, 0), nums.size() > 1 ? std::max(nums[1] - 1, 0) : 0}; openFile(path, Range{at, at}); }
+        if (nums.empty() || !fileExists(path)) e = openFile(p);
+        else { Pos at{std::max(nums[0] - 1, 0), nums.size() > 1 ? std::max(nums[1] - 1, 0) : 0}; e = openFile(path, Range{at, at}); }
     }
     focus_ = Focus::Editor;
     touch();
+    return e;
 }
 void App::newFile(const std::string& lang) {
     auto d = std::make_shared<Document>();
@@ -904,7 +907,7 @@ int App::startTerminal(Dock dock) {
     Box grid = dock == Dock::Pane ? pane().code.inset(10) : panel(Dock::Bottom).grid;
     int cols = std::max(20, int(grid.w / term_.cell)), rows = std::max(4, int(grid.h / term_.line));
     if (grid.w <= 0) { cols = 100; rows = 16; }
-    auto t = Terminal::start(config_.settings.shell, cwd, cols, rows, err);
+    auto t = Terminal::start(config_.settings.shell, cwd, cols, rows, err, {"NIB_WINDOW=" + (inbox_ ? inbox_->folder() : "")}, platform_.commands());
     if (!t) { toast(err, true); return -1; }
     t->onUpdate = [this] { touch(); };
     t->onExit = [this, raw = t.get(), a = alive()] {
@@ -1243,6 +1246,7 @@ void App::activateTree(int i) {
 
 void App::setActive(bool on) {
     active_ = on;
+    if (on && inbox_) inbox_->used();
     if (on) { lastFileCheck_ = 0; if (tree_.open) refreshTree(); for (auto& d : docs()) updateGit(d, true); refreshScm(); }
     else if (config_.settings.autoSave == "onFocusChange")
         for (auto& p : panes_) for (auto& t : p.tabs) if (!t->doc->path.empty() && t->doc->dirty()) save(*t);
@@ -1253,12 +1257,32 @@ bool App::prepareQuit() {
     saveSession();
     return true;
 }
+// What the nib command asks for
+void App::readInbox() {
+    if (!inbox_) return;
+    for (size_t i = 0; i < waiting_.size(); i++) {
+        auto& w = waiting_[i];
+        if (std::any_of(w.paths.begin(), w.paths.end(), [&](auto& p) { return findDoc(p) != nullptr; })) continue;
+        inbox_->done(w.name);
+        // Back to the terminal the command was typed in
+        if (w.terminal && term_.open && focus_ == Focus::Editor && term()) { focus_ = Focus::Terminal; touch(); }
+        waiting_.erase(waiting_.begin() + i--);
+    }
+    for (auto& [name, q] : inbox_->take()) {
+        const bool terminal = !q.front && focus_ == Focus::Terminal;
+        if (q.front) platform_.comeForward();
+        std::vector<std::string> paths;
+        for (auto& p : q.paths) if (auto* e = openPath(p)) paths.push_back(e->doc->path);
+        if (q.wait) waiting_.push_back({name, paths, terminal});
+    }
+}
 void App::tick(double now) {
     if (!now_ && toast_.until > 0) toast_.until += now;  // a message from before the clock was known
     now_ = now;
     bool on = !config_.settings.cursorBlink || fmod(now - blinkFrom_, 1.06) < 0.53;
     if (on != blinkOn_ && active_) { blinkOn_ = on; touch(); }
     if (toast_.until && now > toast_.until) { toast_.until = 0; touch(); }
+    readInbox();
     if (!active_ || now - lastFileCheck_ < 1.5) return;
     lastFileCheck_ = now;
     if (config_.filesChanged()) reloadConfig();
@@ -1802,6 +1826,11 @@ void App::registerCommands() {
     add("workbench.action.editor.changeLanguageMode", "Change Language\u2026", [this] { if (editor()) openPalette(PMode::Language); });
     add("workbench.action.openSettings", "Open Settings (JSON)", [this] { openFile(config_.settingsPath()); });
     add("workbench.action.openGlobalKeybindings", "Open Keyboard Shortcuts (JSON)", [this] { openFile(config_.keysPath()); });
+    add("workbench.action.installCommandLine", "Install the nib Command for Terminals", [this] {
+        std::string message;
+        bool ok = sys::addCommand(platform_.commands() + "/nib" + (sys::kWindows ? ".exe" : ""), message);
+        toast(message, !ok);
+    });
     add("workbench.action.newWindow", "New Window", [this] { platform_.newWindow(); });
     add("workbench.action.closeWindow", "Close Window", [this] { platform_.quit(); });
     if (sys::kWindows) add("workbench.action.showMenu", "Show Menu", [this] { if (std::string c = platform_.mainMenu(); !c.empty()) run(c); });

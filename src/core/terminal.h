@@ -78,7 +78,8 @@ private:
 // A shell running on a pseudo terminal.
 class Terminal {
 public:
-    static std::shared_ptr<Terminal> start(const std::string& shell, const std::string& cwd, int cols, int rows, std::string& error);
+    static std::shared_ptr<Terminal> start(const std::string& shell, const std::string& cwd, int cols, int rows, std::string& error,
+                                           const std::vector<std::string>& variables = {}, const std::string& commands = "");  // NAME=value, and a folder for the PATH
     ~Terminal();
     void write(const std::string& s);
     void resize(int cols, int rows);

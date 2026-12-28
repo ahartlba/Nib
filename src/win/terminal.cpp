@@ -28,7 +28,7 @@ struct Terminal::Shared {
     }
 };
 
-std::shared_ptr<Terminal> Terminal::start(const std::string& shellIn, const std::string& cwd, int cols, int rows, std::string& error) {
+std::shared_ptr<Terminal> Terminal::start(const std::string& shellIn, const std::string& cwd, int cols, int rows, std::string& error, const std::vector<std::string>& variables, const std::string& commands) {
     std::string shell;
     if (!shellIn.empty()) shell = findProgram(shellIn);
     else for (auto* s : {"pwsh", "powershell", "cmd"}) if (shell = findProgram(s); !shell.empty()) break;
@@ -39,7 +39,10 @@ std::shared_ptr<Terminal> Terminal::start(const std::string& shellIn, const std:
     if (lower(base) == "pwsh" || lower(base) == "powershell") argv.push_back("-NoLogo");
     if (lower(base) == "bash") { argv.push_back("--login"); argv.push_back("-i"); }  // Git Bash
     Launch l;
-    if (!l.prepare(argv, error, {"TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Nib"})) return nullptr;
+    std::vector<std::string> extra = {"TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Nib"};
+    extra.insert(extra.end(), variables.begin(), variables.end());
+    if (!commands.empty()) for (auto& e : toolEnvironment()) if (lower(e.substr(0, 5)) == "path=") extra.push_back("Path=" + utf8(win::path(commands)) + ";" + e.substr(5));
+    if (!l.prepare(argv, error, extra)) return nullptr;
 
     auto io = std::make_shared<Shared>();
     Handle theirIn, theirOut;

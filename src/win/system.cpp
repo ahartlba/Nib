@@ -275,6 +275,39 @@ bool Regex::find(const std::string& line, size_t from, std::vector<std::pair<int
 
 bool localTime(std::time_t t, std::tm& out) { return !localtime_s(&out, &t); }
 int processId() { return (int)GetCurrentProcessId(); }
+bool processRuns(int id) {
+    if (id <= 0) return false;
+    Handle p(OpenProcess(SYNCHRONIZE, FALSE, (DWORD)id));
+    return p ? WaitForSingleObject(p.h, 0) == WAIT_TIMEOUT : GetLastError() == ERROR_ACCESS_DENIED;
+}
+bool addCommand(const std::string& program, std::string& message, std::vector<std::string>) {
+    // The user's own PATH, as it is written there: with %NAMES% and their kind of value.
+    const std::wstring dir = path(program.substr(0, program.rfind('/')));
+    HKEY key;
+    if (LSTATUS e = RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_READ | KEY_WRITE, &key); e) { message = errorText((DWORD)e); return false; }
+    DWORD kind = REG_EXPAND_SZ, size = 0;
+    std::wstring all;
+    LSTATUS e = RegQueryValueExW(key, L"Path", nullptr, &kind, nullptr, &size);
+    if (!e && size) {
+        all.resize(size / sizeof(wchar_t));
+        e = RegQueryValueExW(key, L"Path", nullptr, &kind, (BYTE*)all.data(), &size);
+        all.resize(size / sizeof(wchar_t));
+        while (!all.empty() && !all.back()) all.pop_back();
+    }
+    const bool readable = e == ERROR_FILE_NOT_FOUND || (!e && (kind == REG_SZ || kind == REG_EXPAND_SZ));
+    if (!readable) { RegCloseKey(key); message = "Cannot read the PATH"; return false; }
+    if (e) kind = REG_EXPAND_SZ;
+    if ((L";" + all + L";").find(L";" + dir + L";") == std::wstring::npos) {
+        if (!all.empty() && all.back() != L';') all += L';';
+        all += dir;
+        if (LSTATUS w = RegSetValueExW(key, L"Path", 0, kind, (const BYTE*)all.c_str(), (DWORD)((all.size() + 1) * sizeof(wchar_t))); w) { RegCloseKey(key); message = errorText((DWORD)w); return false; }
+        DWORD_PTR took;
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"Environment", SMTO_ABORTIFHUNG, 1000, &took);
+    }
+    RegCloseKey(key);
+    message = "Terminals opened from now on know nib";
+    return true;
+}
 
 // Windows has no ready-made counterpart to the sandbox used on macOS.
 bool canConfine() { return false; }

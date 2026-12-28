@@ -8,6 +8,7 @@
 #include <mutex>
 #include <random>
 #include <thread>
+#include "inbox.h"
 #include "config.h"
 #include "editor.h"
 #include "lisplint.h"
@@ -959,6 +960,44 @@ static void testPrograms(const std::string& dir) {
     runAsync({"cmd", "/c", "ping -n 20 127.0.0.1"}, project, "", [&](int c, std::string) { code = c; done = true; }, 1000);
     CHECK(pump([&] { return done; }, 15000) && code == -2 && msSince(began) < 8000);
 }
+static void testInbox(const std::string& dir) {
+    std::string state = dir + "/inbox state", err;
+    sys::makeFolders(state + "/windows/999999999");  // of a window that is gone
+    writeTextFile(state + "/windows/999999999/used", "");
+    {
+        Inbox box(state);
+        CHECK(!isDir(state + "/windows/999999999"));
+        CHECK(Inbox::alive(box.folder()));
+        CHECK(Inbox::all(state) == std::vector<std::string>{box.folder()});
+        std::string a = Inbox::post(box.folder(), {{"/a b/\xc3\xbc \"q\".txt", "/c"}, false, true}, err), b = Inbox::post(box.folder(), {{"/d"}, true, false}, err);
+        CHECK(!a.empty() && !b.empty() && fileExists(a + ".json"));
+        auto got = box.take();
+        CHECK(got.size() == 2);
+        if (got.size() == 2) {
+            CHECK(got[0].second.paths == (std::vector<std::string>{"/a b/\xc3\xbc \"q\".txt", "/c"}) && got[0].second.front && !got[0].second.wait);
+            CHECK(got[1].second.wait && !got[1].second.front);
+            CHECK(!fileExists(a + ".json") && !fileExists(a + ".open") && fileExists(b + ".open") && box.take().empty());
+            box.done(got[1].first);
+            CHECK(!fileExists(b + ".open"));
+        }
+        writeTextFile(box.folder() + "/1.json", "{broken");
+        got = box.take();
+        CHECK(got.size() == 1 && got[0].second.paths.empty() && box.take().empty());
+    }
+    CHECK(Inbox::all(state).empty() && sys::entries(state + "/windows").empty());
+    if (sys::kWindows) return;
+    // The link for other terminals: made, renewed, and never in place of something else
+    std::string bin = dir + "/links", app = dir + "/Nib.app/Contents/Helpers", said;
+    sys::makeFolders(bin);
+    sys::makeFolders(app);
+    writeTextFile(app + "/nib", "x");
+    CHECK(sys::addCommand(app + "/nib", said, {dir + "/missing", bin}) && readTextFile(bin + "/nib") == "x");
+    CHECK(sys::addCommand(app + "/nib", said, {bin}));
+    sys::removeFile(bin + "/nib");
+    writeTextFile(bin + "/nib", "other");
+    CHECK(!sys::addCommand(app + "/nib", said, {bin}) && readTextFile(bin + "/nib") == "other");
+    CHECK(!sys::addCommand("/Volumes/Nib/Nib.app/Contents/Helpers/nib", said, {bin}));
+}
 static void testProject(const std::string& dir) {
     writeTextFile(dir + "/a.py", "import os\n"); writeTextFile(dir + "/b.py", "x = 1\nimport sys\n"); makeDir((dir + "/skip")); writeTextFile(dir + "/skip/c.py", "import re\n");
     std::vector<std::string> files; bool done = false; std::vector<SearchHit> hits;
@@ -1096,7 +1135,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> groups(argv + 1, argv + argc);
     if (groups.empty()) groups = {"unit", "git", "shell", "lisp", "tex", "clangd", "pyright-langserver", "ruff", "bench"};
     for (auto& g : groups) {
-        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testFStrings(); testRandomEdits(); testDiff(); testNotebook(dir); testTabOut(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); }
+        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testFStrings(); testRandomEdits(); testDiff(); testNotebook(dir); testTabOut(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); testInbox(dir); }
         else if (g == "git") testGit(dir);
         else if (g == "shell") testShell(dir);
         else if (g == "lisp") testLisp();

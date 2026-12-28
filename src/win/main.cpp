@@ -382,6 +382,12 @@ public:
     void dropImage(int id) override { renderer->dropImage(id); }
     void windowTitle(const std::string& t, const std::string&, bool edited) override { if (window) SetWindowTextW(window, wide((edited ? "\u25cf " : "") + t).c_str()); }
     void fullScreen() override { if (onFullScreen) onFullScreen(); }
+    std::string commands() override { return dirName(resources) + "/bin"; }
+    void comeForward() override {
+        if (headless || !window) return;
+        if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+        SetForegroundWindow(window);
+    }
     void newWindow() override {
         if (headless) return;
         wchar_t me[32768];

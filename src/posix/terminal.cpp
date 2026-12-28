@@ -26,7 +26,7 @@ struct Terminal::Shared {
     Terminal* owner = nullptr;  // main thread only
 };
 
-std::shared_ptr<Terminal> Terminal::start(const std::string& shellIn, const std::string& cwd, int cols, int rows, std::string& error) {
+std::shared_ptr<Terminal> Terminal::start(const std::string& shellIn, const std::string& cwd, int cols, int rows, std::string& error, const std::vector<std::string>& variables, const std::string& commands) {
     std::string shell = shellIn;
     if (shell.empty()) { auto* pw = getpwuid(getuid()); shell = pw && pw->pw_shell && *pw->pw_shell ? pw->pw_shell : "/bin/zsh"; }
     shell = findProgram(shell);
@@ -36,6 +36,11 @@ std::shared_ptr<Terminal> Terminal::start(const std::string& shellIn, const std:
     std::vector<std::string> env;
     for (auto& e : toolEnvironment()) if (!startsWith(e, "TERM=") && !startsWith(e, "TERM_PROGRAM") && !startsWith(e, "COLORTERM=")) env.push_back(e);
     env.push_back("TERM=xterm-256color"); env.push_back("COLORTERM=truecolor"); env.push_back("TERM_PROGRAM=Nib");
+    for (auto& v : variables) {
+        std::erase_if(env, [&](auto& e) { return startsWith(e, v.substr(0, v.find('=') + 1)); });
+        env.push_back(v);
+    }
+    if (!commands.empty()) for (auto& e : env) if (startsWith(e, "PATH=")) e = "PATH=" + commands + ":" + e.substr(5);
     if (!getenv("LANG")) env.push_back("LANG=en_US.UTF-8");
     std::vector<char*> ev;
     for (auto& e : env) ev.push_back(e.data());

@@ -13,10 +13,23 @@ Nib is not notarized by Apple, so macOS refuses to open it the first time. Then 
 
 This page describes the macOS version. [Nib on Windows](docs/windows.md) says what is different there.
 
-To use `nib` in a terminal, link the program to a place on your `PATH`; `nib folder`, `nib file.cpp:12:5` and several paths at once all work:
+## The `nib` command
+
+In Nib's own terminal, `nib` is there from the start and opens things in the same window. For every other terminal, run `Install the nib Command for Terminals` from the command palette (`⇧⌘P`) once. It puts a link into `/opt/homebrew/bin`, `/usr/local/bin` or `~/.local/bin`, whichever can be written to first. There, `nib` uses the window you used last, or starts Nib.
+
+| Command | |
+|---|---|
+| `nib file.cpp` | Opens a file; one that does not exist is a new one |
+| `nib file.cpp:12:5` | Goes to a line and column |
+| `nib folder`, `nib .` | Opens a folder |
+| `nib a.cpp b.cpp` | Opens several |
+| `nib --new folder` | Opens a new window |
+| `nib --wait file` | Returns when the file is closed |
+
+To write commit messages in Nib:
 
 ```bash
-ln -s /Applications/Nib.app/Contents/MacOS/Nib /opt/homebrew/bin/nib
+git config --global core.editor "nib --wait"
 ```
 
 ## Build and run

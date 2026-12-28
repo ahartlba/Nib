@@ -5,12 +5,14 @@
 #include <fnmatch.h>
 #include <limits.h>
 #include <regex.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <filesystem>
 #include "text.h"
 
 namespace sys {
@@ -132,6 +134,32 @@ bool Regex::find(const std::string& line, size_t from, std::vector<std::pair<int
 
 bool localTime(std::time_t t, std::tm& out) { return localtime_r(&t, &out); }
 int processId() { return (int)getpid(); }
+bool processRuns(int id) { return id > 0 && (!kill(id, 0) || errno == EPERM); }
+bool addCommand(const std::string& program, std::string& message, std::vector<std::string> folders) {
+    if (program.find("/AppTranslocation/") != std::string::npos || startsWith(program, "/Volumes/")) { message = "Move Nib to the Applications folder first"; return false; }
+    if (folders.empty()) {
+        folders = {"/opt/homebrew/bin", "/usr/local/bin", home() + "/.local/bin"};
+        if (access(folders[0].c_str(), W_OK) && access(folders[1].c_str(), W_OK)) makeFolders(folders[2]);
+    }
+    const std::string name = program.substr(program.rfind('/') + 1);
+    for (auto& dir : folders) {
+        if (access(dir.c_str(), W_OK)) continue;
+        const std::string link = dir + "/" + name;
+        std::error_code e;
+        if (auto s = std::filesystem::symlink_status(link, e); std::filesystem::exists(s)) {
+            // Only a link to a Nib is replaced
+            if (!std::filesystem::is_symlink(s) || std::filesystem::read_symlink(link, e).string().find("Nib.app/Contents/") == std::string::npos) { message = link + " is another program, and stays"; return false; }
+            std::filesystem::remove(link, e);
+        }
+        std::filesystem::create_symlink(program, link, e);
+        if (e) { message = "Cannot write " + link + ": " + e.message(); return false; }
+        message = "Installed " + link;
+        if (dir == home() + "/.local/bin") message += ". That folder must be on your PATH.";
+        return true;
+    }
+    message = "No folder for programs can be written to";
+    return false;
+}
 
 std::vector<std::string> confined(std::vector<std::string> argv, const std::vector<std::string>& writable) {
     auto quoted = [](std::string p) { for (size_t i = 0; (i = p.find_first_of("\"\\", i)) != p.npos; i += 2) p.insert(i, "\\"); return "\"" + p + "\""; };

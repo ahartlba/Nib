@@ -57,6 +57,9 @@ private:
 
 bool localTime(std::time_t t, std::tm& out);
 int processId();
+bool processRuns(int id);
+// Makes a program known to every terminal. Says what was done, or why not. Folders: where a link may go, for tests.
+bool addCommand(const std::string& program, std::string& message, std::vector<std::string> folders = {});
 
 // The command, set up so that it has no network and writes only inside these folders. Empty if the system cannot do that.
 std::vector<std::string> confined(std::vector<std::string> argv, const std::vector<std::string>& writable);

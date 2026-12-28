@@ -34,7 +34,7 @@ else()
 endif()
 
 add_library(nibcore STATIC ${NIB_SYSTEM}
-  src/core/commands.cpp src/core/config.cpp src/core/document.cpp src/core/editor.cpp src/core/git.cpp src/core/grid.cpp src/core/json.cpp
+  src/core/commands.cpp src/core/config.cpp src/core/document.cpp src/core/editor.cpp src/core/git.cpp src/core/grid.cpp src/core/inbox.cpp src/core/json.cpp
   src/core/lisplint.cpp src/core/lsp.cpp src/core/notebook.cpp src/core/project.cpp src/core/python.cpp
   src/core/formula.cpp src/core/syntax.cpp src/core/terminal.cpp src/core/texlint.cpp src/core/texpreview.cpp src/core/text.cpp)
 target_include_directories(nibcore PUBLIC src/core)
@@ -56,6 +56,15 @@ endforeach()
 
 set(NIB_UI src/ui/app.cpp src/ui/git.cpp src/ui/kernel.cpp src/ui/lang.cpp src/ui/notebook.cpp src/ui/picture.cpp src/ui/scm.cpp src/ui/script.cpp src/ui/slash.cpp src/ui/view.cpp)
 
+# The nib command, inside of the app
+add_executable(nibcli src/cli/main.cpp)
+target_include_directories(nibcli PRIVATE ${CMAKE_BINARY_DIR}/generated)
+target_link_libraries(nibcli PRIVATE nibcore)
+set_target_properties(nibcli PROPERTIES OUTPUT_NAME nib RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/cli)
+if(WIN32)
+  set_target_properties(nibcli PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Nib/bin RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/Nib/bin)
+endif()
+
 # The window. Another system adds its own block here.
 if(APPLE)
   add_executable(Nib MACOSX_BUNDLE src/mac/main.mm src/mac/renderer.mm ${NIB_UI})
@@ -63,10 +72,14 @@ if(APPLE)
   target_compile_options(Nib PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
   target_link_libraries(Nib PRIVATE nibcore "-framework AppKit" "-framework Metal" "-framework QuartzCore"
     "-framework CoreText" "-framework ImageIO" "-framework UniformTypeIdentifiers" "-framework Carbon")
-  set_target_properties(Nib PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/src/mac/Info.plist.in)
+  # A new nib command is bundled and signed too, which happens after linking
+  set_target_properties(Nib PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/src/mac/Info.plist.in LINK_DEPENDS $<TARGET_FILE:nibcli>)
   add_custom_command(TARGET Nib POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/resources $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Resources
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/LICENSE $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Resources/LICENSE.txt
+    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Helpers
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:nibcli> $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Helpers/nib
+    COMMAND codesign --force --sign - $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Helpers/nib
     COMMAND codesign --force --sign - $<TARGET_BUNDLE_DIR:Nib>
     COMMENT "Bundling fonts and signing")
 else()
@@ -96,6 +109,8 @@ else()
     COMMAND ${CMAKE_COMMAND} -E copy ${lunasvg_SOURCE_DIR}/plutovg/source/FTL.TXT $<TARGET_FILE_DIR:Nib>/resources/licenses/freetype.txt
     COMMENT "Copying fonts and licences")
 endif()
+
+add_dependencies(Nib nibcli)
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)

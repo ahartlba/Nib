@@ -331,6 +331,13 @@ public:
         [window standardWindowButton:NSWindowDocumentIconButton].hidden = YES;
     }
     void fullScreen() override { [window toggleFullScreen:nil]; }
+    std::string commands() override { return str(NSBundle.mainBundle.bundlePath) + "/Contents/Helpers"; }
+    void comeForward() override {
+        if (headless) return;
+        if (window.miniaturized) [window deminiaturize:nil];
+        [window makeKeyAndOrderFront:nil];
+        [NSApp activate];
+    }
     void newWindow() override {
         if (headless) return;
         NSWorkspaceOpenConfiguration* c = [NSWorkspaceOpenConfiguration configuration];
@@ -702,6 +709,11 @@ static void makeDirs(const std::string& p) { [NSFileManager.defaultManager creat
 
 int main(int argc, const char** argv) {
     signal(SIGPIPE, SIG_IGN);
+    // A link called nib to this program was the way to have the command before it was one of its own.
+    if (std::string name = argv[0]; name == "nib" || endsWith(name, "/nib")) {
+        std::string helper = dirName(dirName(sys::realPath(str(NSBundle.mainBundle.executablePath)))) + "/Helpers/nib";
+        execv(helper.c_str(), (char**)argv);
+    }
     postMain = [](std::function<void()> f) { dispatch_async(dispatch_get_main_queue(), ^{ f(); }); };
     @autoreleasepool {
         Options o;
