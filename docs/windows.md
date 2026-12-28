@@ -33,6 +33,9 @@ VS Code's own for Windows. The ones that are more than `Ctrl` in place of `⌘`:
 | `Ctrl+Alt+↑↓` | More cursors | `Shift+Alt+→` / `←` | Grow / shrink the selection |
 | `Ctrl+Home` / `Ctrl+End` | Start / end of the file | `Ctrl+Y` | Redo |
 | `F10` | Menu | `F11` | Full screen |
+| `Ctrl+Shift+[` / `]` | Fold / unfold | `Ctrl+Shift+V`, `Ctrl+K V` | Markdown preview |
+
+While a program is being debugged, `F10` and `F11` step over and into.
 
 The menus are behind the button at the top left. `Ctrl`-click goes to the definition.
 
@@ -57,6 +60,7 @@ It works as in the [README](../README.md#the-nib-command). `Install the nib Comm
 | C and C++ | `winget install LLVM.LLVM` |
 | Python | `npm install -g pyright` and `winget install astral-sh.ruff` |
 | Git | `winget install Git.Git` |
+| Debugging C and C++ | `winget install LLVM.LLVM`, which has `lldb-dap` |
 
 ## Not on Windows
 

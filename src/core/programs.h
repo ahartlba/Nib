@@ -18,7 +18,7 @@ std::vector<std::string> toolEnvironment();
 class Process {
 public:
     using Output = std::function<void(const char*, size_t)>;
-    static std::shared_ptr<Process> start(const std::vector<std::string>& argv, const std::string& cwd, Output out, std::function<void(int)> exited, std::string& error);
+    static std::shared_ptr<Process> start(const std::vector<std::string>& argv, const std::string& cwd, Output out, std::function<void(int)> exited, std::string& error, bool withErrors = false);
     ~Process();
     void write(std::string data);  // queued, never blocks the caller
     void closeInput();

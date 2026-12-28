@@ -1,0 +1,9 @@
+{
+  "name": "editorconfig",
+  "title": "EditorConfig",
+  "description": "Follows the .editorconfig files of a project",
+  "version": "1.0.0",
+  "api": 1,
+  "start": ["file"],
+  "permissions": { "names": [".editorconfig"] }
+}

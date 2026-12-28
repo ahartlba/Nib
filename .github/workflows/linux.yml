@@ -1,0 +1,100 @@
+name: Linux
+on:
+  push:
+    branches: [main, linux]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04  # the oldest there is, because what is built there also runs on newer systems
+    outputs:
+      built: ${{ steps.build.outcome }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build squashfs-tools bubblewrap clangd sbcl chktex zsh lldb libfreetype-dev libharfbuzz-dev libfontconfig-dev libgl1-mesa-dev libegl1-mesa-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdbus-1-dev libibus-1.0-dev libdecor-0-dev >/dev/null
+      - name: Build
+        id: build
+        env:
+          CC: gcc-12
+          CXX: g++-12
+        run: |
+          python3 tests/ci.py Configure cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          python3 tests/ci.py Build cmake --build build -- -k 0
+      - name: AppImage
+        run: |
+          tools/appimage.sh build/Nib out
+          out/Nib.AppImage --appimage-extract-and-run --version
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Nib for Linux
+          path: out
+          if-no-files-found: error
+      - name: Language servers
+        run: |
+          npm install --global --silent pyright
+          pip install --quiet ruff
+      - name: Engine tests
+        run: python3 tests/ci.py Engine ctest --test-dir build -E "^ui$" -j 4 --output-on-failure --timeout 180
+
+  # The whole app without a window, spread over several machines.
+  interface:
+    needs: linux
+    if: ${{ !cancelled() && needs.linux.outputs.built == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: Nib for Linux
+          path: out
+      - uses: actions/setup-python@v6
+        with:
+          python-version: |
+            3.9
+            3.12
+      - name: Programs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clangd sbcl chktex bubblewrap lldb xvfb openbox xdotool xclip imagemagick libgl1-mesa-dri libegl1 fonts-noto-color-emoji fonts-dejavu >/dev/null
+          npm install --global --silent pyright
+          pip install --quiet ruff pillow
+          tar -xzf out/Nib.tar.gz
+      - name: Interface tests
+        run: python tests/ci.py Interface xvfb-run -a python tests/ui_tests.py Nib/Nib --shots shots --part ${{ matrix.part }}/3
+      - name: Real window
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: python tests/ci.py Window xvfb-run -a -s "-screen 0 1400x900x24" python tests/window_linux.py Nib/Nib --shots shots
+      - name: Real window pictures
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: python tests/ci.py --pictures shots/window-menu.png shots/window-ask.png
+      - name: Screenshots 1
+        if: ${{ !cancelled() }}
+        run: python tests/ci.py --pictures shots/terminal.png@20,920,1100,560 shots/jetbrains.png
+      - name: Screenshots 2
+        if: ${{ !cancelled() }}
+        run: python tests/ci.py --pictures shots/debugger.png shots/picture-svg.png
+      - name: Screenshots 3
+        if: ${{ !cancelled() }}
+        run: python tests/ci.py --pictures shots/welcome.png shots/python.png@0,0,1300,700
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: Linux screenshots ${{ matrix.part }}
+          path: shots

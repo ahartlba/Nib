@@ -1,4 +1,5 @@
 // Commands of the user: /run, /lint, /format and whatever settings.json adds.
+#include <algorithm>
 #include <sstream>
 #include "app.h"
 #include "project.h"

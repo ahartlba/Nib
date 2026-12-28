@@ -1,0 +1,67 @@
+{
+  "Function": {
+    "prefix": "defun",
+    "body": [
+      "(defun ${1:name} (${2:arguments})",
+      "  $0)"
+    ]
+  },
+  "Macro": {
+    "prefix": "defmacro",
+    "body": [
+      "(defmacro ${1:name} (${2:arguments})",
+      "  $0)"
+    ]
+  },
+  "Class": {
+    "prefix": "defclass",
+    "body": [
+      "(defclass ${1:name} (${2:parents})",
+      "  ((${3:slot} :initarg :${3:slot} :accessor ${1:name}-${3:slot}))$0)"
+    ]
+  },
+  "Method": {
+    "prefix": "defmethod",
+    "body": [
+      "(defmethod ${1:name} ((${2:object} ${3:class}))",
+      "  $0)"
+    ]
+  },
+  "Variable": {
+    "prefix": "defvar",
+    "body": [
+      "(defvar *${1:name}* ${2:nil})$0"
+    ]
+  },
+  "Constant for the program": {
+    "prefix": "defparameter",
+    "body": [
+      "(defparameter *${1:name}* ${2:nil})$0"
+    ]
+  },
+  "Local variables": {
+    "prefix": "let",
+    "body": [
+      "(let ((${1:name} ${2:value}))",
+      "  $0)"
+    ]
+  },
+  "Loop over a list": {
+    "prefix": "loop",
+    "body": [
+      "(loop for ${1:item} in ${2:list}",
+      "      do $0)"
+    ]
+  },
+  "Package": {
+    "prefix": "defpackage",
+    "body": [
+      "(defpackage :${1:name}",
+      "  (:use :cl)",
+      "  (:export $2))",
+      "",
+      "(in-package :${1:name})",
+      "$0"
+    ]
+  }
+}

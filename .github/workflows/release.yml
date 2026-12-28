@@ -1,4 +1,4 @@
-# A tag such as v0.1.0 builds and tests Nib for macOS and Windows, and publishes both once everything passed.
+# A tag such as v0.1.0 builds and tests Nib for macOS, Windows and Linux, and publishes them once everything passed.
 # Started by hand, it does the same without publishing, and leaves the files with the run.
 name: Release
 on:
@@ -25,8 +25,12 @@ jobs:
     needs: check
     uses: ./.github/workflows/windows.yml
 
+  linux:
+    needs: check
+    uses: ./.github/workflows/linux.yml
+
   publish:
-    needs: [mac, windows]
+    needs: [mac, windows, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -45,6 +49,10 @@ jobs:
         with:
           name: Symbols
           path: in/symbols
+      - uses: actions/download-artifact@v5
+        with:
+          name: Nib for Linux
+          path: in/linux
       - name: Pack
         run: |
           set -eu
@@ -53,6 +61,8 @@ jobs:
           mv in/mac/Nib.dmg "out/Nib-$version-mac.dmg"
           test -f in/Nib/Nib.exe && test -d in/Nib/resources
           (cd in && zip -qr "../out/Nib-$version-windows.zip" Nib)
+          mv in/linux/Nib.AppImage "out/Nib-$version-linux-x86_64.AppImage"
+          mv in/linux/Nib.tar.gz "out/Nib-$version-linux-x86_64.tar.gz"
           (cd in/symbols && zip -q "../../out/Nib-$version-windows-symbols.zip" Nib.pdb)
           (cd out && sha256sum Nib-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           python3 tools/release.py notes > notes.md

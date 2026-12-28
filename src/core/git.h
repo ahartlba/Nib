@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include "document.h"
+#include "page.h"
 
 // A git command line that only reads. A repository's own configuration can name programs to run
 // (monitors, hooks, signature checks, transports), so those are switched off.
@@ -40,27 +41,20 @@ std::vector<std::string> gitWriteArgs(std::vector<std::string> args, bool litera
 std::string timeAgo(long long then, long long now);
 std::string timeText(long long t);
 
-// A read-only page of changes. One row is one line of the document that shows it.
-struct DiffRow {
-    char kind = ' ';  // T title, M message, F file, H gap, or the usual ' ', '+' and '-'
-    std::string text, path;
-    int oldNo = 0, newNo = 0;
-    int from = 0, to = 0;  // the part that differs from its counterpart
-    std::vector<Token> tokens;
-    const Lang* lang = nullptr;  // of a file, where its name does not tell
-};
+// A page of changes
+struct DiffRow : PageRow { std::string path; };
 struct DiffView {
-    std::string key, root;  // root is the repository
+    std::string root;  // the repository
     std::vector<DiffRow> rows;
     int rowFor(const std::string& path, int newNo) const;  // closest row, 0 if the file is absent
 };
-void addChanges(DiffView& v, const std::string& path, const std::vector<std::string>& base, const Document& now);
+void addChanges(DiffView& v, const std::string& path, const std::vector<std::string>& base, const std::vector<std::string>& now, const Lang* cells = nullptr);  // cells: the language of a notebook
 void addPatch(DiffView& v, const std::string& patch);
 void addCommit(DiffView& v, const std::string& out, long long now);  // git show with kGitShowFormat
 extern const char* const kGitShowFormat;
-std::string finishView(DiffView& v);  // colours the rows and returns the text
 
 // The block of uncommitted lines around a line: lines [a, b) of the document stand for [c, d) of the base.
+struct Compared { std::vector<std::string> base, now; std::vector<int> from; };  // from: see diffMarks
 struct ChangeBlock { int a = 0, b = 0, c = 0, d = 0; bool any() const { return a < b || c < d; } };
-ChangeBlock changeAt(const Document& d, int line);
-Edit revertEdit(const Document& d, const ChangeBlock& b);
+ChangeBlock changeAt(const Compared& d, int line);
+Edit revertEdit(const Compared& d, const ChangeBlock& b);

@@ -1,4 +1,5 @@
 #pragma once
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -9,15 +10,16 @@
 #include "canvas.h"
 #include "config.h"
 #include "editor.h"
-#include "git.h"
 #include "grid.h"
 #include "inbox.h"
 #include "lsp.h"
+#include "plugins.h"
 #include "project.h"
 #include "formula.h"
 #include "terminal.h"
 #include "texlint.h"
 #include "texpreview.h"
+#include "unsaved.h"
 
 struct PictureRequest {
     std::string path;
@@ -34,7 +36,6 @@ struct LoadedPicture {
     std::string kind, error;
     void judge(const std::vector<uint32_t>& pixels);  // sets opaque and pale
 };
-bool isPicture(const std::string& path);  // by the name; SVG counts as text
 bool isSvg(const std::string& path);
 
 // Services the operating system provides.
@@ -94,6 +95,7 @@ struct Pane {
     Terminal* terminal() const { auto* e = front(); return e ? e->term.get() : nullptr; }
 };
 
+std::shared_ptr<Editor> makeField(const std::string& text = "");  // for one line of text
 std::string keyLabel(const std::string& chord);  // a shortcut as it is shown
 bool suggestByte(const Document& d, unsigned char c);  // part of a name that completion can finish
 
@@ -132,6 +134,7 @@ public:
     void tick(double now);              // called a few times per second
     Color background() const { return theme().background; }
     bool isDark() const { return theme().dark; }
+    const Theme& look() const { return theme(); }  // for what the platform draws itself
     void appearanceChanged() { touch(); }
     void setActive(bool active);
     bool prepareQuit();
@@ -146,13 +149,14 @@ private:
     struct Command { std::string title; std::function<void()> fn; };
     struct DocInfo {
         std::vector<std::shared_ptr<LspClient>> clients;
-        int syncGen = 0, lintGen = 0, gitGen = 0, saveGen = 0;
+        int syncGen = 0, lintGen = 0, saveGen = 0;
         bool conflict = false;
-        std::string repo, gitDir, gitPath, gitKey, blameKey;  // gitKey names the committed version, as commit:path
+        int keptAs = 0, keptRev = 0, keptOutputs = 0;  // how its unsaved changes are kept, 0 for not at all
+        double keepAfter = 0;
         int sentRev = -1;  // of a notebook, whose code is sent whole
         std::string python, pythonKey;  // version the servers check against, and what it was derived from
     };
-    enum class Focus { Editor, Terminal, Palette, Find, Replace, Search, Tree, Problems, Scm, ScmText };
+    enum class Focus { Editor, Terminal, Palette, Find, Replace, Search, SearchReplace, Tree, Problems, Side, SideText };
     struct Hot { Box box; int layer; std::function<void(const Mouse&)> down; std::function<void(float, float)> wheel; bool hand; std::function<void()> menu = nullptr; Terminal* shell = nullptr; };
 
     // ---- app.cpp: state, files, commands, input
@@ -218,6 +222,7 @@ private:
     double zoomSize_ = 0;       // exact size during a gesture, before rounding
     bool zoomPending_ = false, zoomAnchored_ = false;
     int zoomGen_ = 0;
+    float zoomHeld_ = 0;        // how far down the line is that a zoom keeps in place
     std::string relative(const std::string& path) const;
 
     // ---- lang.cpp: language servers, linting, git, completion
@@ -241,38 +246,72 @@ private:
     void rename();
     struct TexHit { std::string path; TexName name; };
     std::vector<TexHit> texHits(TexArg kind);  // labels or citation keys of the project, unsaved edits included
-    void applyWorkspaceEdit(const Json& edit);
+    bool applyWorkspaceEdit(const Json& edit, bool quiet = false);  // quiet: says nothing if only the open file changed
     void format(Editor& e, std::function<void()> then);
     void symbols();
     void requestHover(Pos p, bool withServer);
     void nextProblem(int dir);
 
-    // ---- git.cpp
-    void registerGit();
-    void git(const std::string& dir, std::vector<std::string> args, std::function<void(int, std::string)> done, const std::vector<std::string>& env = {});
-    void updateGit(const std::shared_ptr<Document>& d, bool fetch);
-    void markChanges(Document& d);
-    void watchGit();  // notices commits made elsewhere
-    void wantBlame(Document& d);
-    void askBlame(Document* d, const std::string& key, bool plain);
-    const Commit* commitAt(const Document& d, int line, int* orig = nullptr) const;
-    std::string blameNote(const Document& d, int line) const;
-    bool hoverGit(Document& d, int line);
-    void resetHover();
+    // ---- assist.cpp: parameters, fixes, snippets, symbols of the project
+    void registerAssist();
+    struct Hint { std::string label, note; std::pair<int, int> span{0, 0}; };  // span: the parameter being written
+    struct { bool open = false, picked = false; std::vector<Hint> all; int sel = 0, seq = 0, rev = 0; Pos at; Document* doc = nullptr; } hint_;
+    void typedForHint(const std::string& raw);
+    void askHint(bool manual);
+    void followHint();
+    void nextHint(int dir);
+    void closeHint() { hint_.open = false; hint_.seq++; touch(); }
+    void drawHint(Canvas& c);
+    struct CodeAction { std::shared_ptr<LspClient> client; Json action; };
+    void askActions(Range at, const std::string& only, std::function<void(std::vector<CodeAction>)> done);
+    void quickFix();
+    void organizeImports();
+    void perform(const CodeAction& action);
+    std::map<std::string, std::vector<SnippetEntry>> snippets_;  // by language, read when first needed
+    const std::vector<SnippetEntry>& snippetsFor(const Lang& lang);
+    SnippetVars snippetVars(Editor& e);
+    void addSnippets(Document& d, int line);
+    void putSnippet(Editor& e, int before, const std::string& body);
+    void moveStop(int dir);
+    void offerChoices();
+    void insertSnippet();
+    void configureSnippets();
+    struct { int seq = 0; bool fresh = false, shown = false; std::string asked; } everywhere_;
+    void findSymbols(const std::string& query);
+
+    // ---- side.cpp: what plugins show
+    struct Panel {  // a panel in the sidebar
+        std::string plugin, title, icon, command, shown;  // shown: its title at the moment
+        std::vector<PluginPart> top, rows;
+        std::shared_ptr<Editor> text;  // its field
+        std::string told;              // what the plugin knows of that
+        int field = 0, sel = 0;
+        float scroll = 0;
+        bool on = true, guest = false;
+    };
+    std::vector<std::unique_ptr<Panel>> sides_;
+    std::string sideOn_;  // the plugin whose panel the sidebar shows instead of the files
+    std::map<std::string, std::string> statuses_;
+    std::map<std::string, std::vector<PluginFile>> fileMarks_;
+    std::map<std::string, std::pair<int, std::string>> fileMark_;  // all of them, and the folders above
+    std::set<std::string> pluginContexts_;
+    Panel* side();  // the one that shows
+    const Panel* side() const;
+    void connectSides(PluginHost::Window& w);
+    void addSide(const PluginInfo& info);
+    void tellSide(Panel& s, int id, int what);
+    void tellFront();  // where the person is
+    void markFiles();
+    Color plugColour(int colour) const;
     std::shared_ptr<Document> findView(const std::string& key) const;
-    void showView(std::shared_ptr<DiffView> v, const std::string& title, const std::string& path, int line, bool activate);
-    void refreshChanges(Document& d);
-    void showChanges(const std::string& path, const std::string& from = "");
-    void withRepo(const std::string& dir, std::function<void(std::string top, std::vector<std::string> env)> f);
-    std::string gitFolder() const;
-    std::string gitTarget() const;
-    void showAllChanges();
-    void changedFiles();
-    void showCommit(const std::string& dir, const std::string& hash, const std::string& path, int line);
-    void history(const std::string& path);  // of the whole repository when empty
+    void showPage(std::shared_ptr<Page> p, const std::string& title, const std::string& text, int at);
     void openFromView(int line);
-    void revertChange();
-    void nextChange(int dir);
+    void resetHover();
+    bool sideKey(const std::string& chord);
+    void sideIcon(Canvas& c, const std::string& icon, Box b, Color col);
+    float sideIcons(Canvas& c, float right, float y, bool files);
+    void drawSide(Canvas& c);
+    void closeTabsOf(const std::string& path);
 
     // ---- picture.cpp
     struct Picture : LoadedPicture { int rev = -1; float pixels = 0; bool busy = false; double used = 0; };
@@ -292,7 +331,9 @@ private:
     std::map<Document*, std::shared_ptr<Note>> notes_;
     void registerNotebooks();
     double lineTop(const Editor& e, int line) const;   // from the top of the text; also for other files
-    int lineAtY(const Editor& e, double y) const;
+    std::pair<int, int> rowAtY(const Editor& e, double y) const;  // the line and which of its rows
+    int lineAtY(const Editor& e, double y) const { return rowAtY(e, y).first; }
+    std::pair<float, double> spotOf(const Editor& e, Pos p) const;  // from the left and the top of the text
     double textHeight(const Editor& e) const;
     double mostScroll(const Editor& e, float view) const;
     bool lineShown(const Editor& e, int line) const;
@@ -318,6 +359,8 @@ private:
     const Formula* formula(const std::string& commands, const std::string& source);  // null until it can be shown
     void startFormulas();
     void drawFormula(Canvas& c, const std::string& key, float x, float baseline, float k);
+    struct Drawn* drawnMarkdown(Canvas& c, Document& d, const std::string& key, const std::string& source, const std::string& folder, const Json& attached, float width);
+    void drawPreview(Canvas& c, int pane);
     void layoutCells(Canvas& c, Pane& p, Editor& e);
     void drawCells(Canvas& c, int pane, double scroll);
     void drawParts(Canvas& c, Document& d, const std::string& key, bool output, float x, float y, const Box& clip);
@@ -354,46 +397,8 @@ private:
     void outputsChanged(Document& d, const std::string& key);
     void clearOutputs(Document& d, const std::string& key);
 
-    // ---- scm.cpp: the current changes in the sidebar
-    struct ScmRow { bool title, staged; GitFile file; };
-    struct {
-        bool on = false;  // the sidebar shows this instead of the files
-        bool known = false, repo = false, running = false, again = false;
-        GitChanges now;
-        std::string top, raw, busy;
-        std::shared_ptr<Editor> message;
-        std::vector<ScmRow> rows;
-        std::map<std::string, char> marks;         // changed files and the folders above them
-        std::map<std::string, std::string> shown;  // what the pages of staged and unstaged changes compare
-        int sel = 0;
-        float scroll = 0;
-        double next = 0;
-    } scm_;
-    void registerScm();
-    void refreshScm();
-    void clearScm(bool noRepo);
-    void takeScm(const std::string& top, const std::string& status);
-    void sidePage(const GitFile& g, bool staged, bool activate);
-    void openScm(int row);
-    void gitWrite(const std::string& label, std::vector<std::string> args, const std::string& input, std::function<void()> then, bool literalPaths = true);
-    std::vector<GitFile> scmFiles(int row) const;
-    void stage(std::vector<GitFile> files, bool on, std::function<void()> then = nullptr);
-    void discard(const std::vector<GitFile>& files);
-    void commit();
-    void push();
-    void pull();
-    bool scmKey(const std::string& chord);
-    void scmMenu(int row);
-    void drawScm(Canvas& c);
-    void branchIcon(Canvas& c, Box b, Color col);
-    Color stateColor(char state) const;
-    void closeTabsOf(const std::string& path);
-
-    std::map<std::string, std::string> gitDirs_, bodies_;  // repository state, commit messages
-    bool authors_ = false;
-
     // ---- palette and panels
-    enum class PMode { Files, Commands, Slash, Symbols, Line, Themes, Language, Places, Prompt };
+    enum class PMode { Files, Commands, Slash, Symbols, Everywhere, Line, Themes, Language, Places, Prompt };
     struct PItem { std::string label, detail, right; std::vector<int> hits; std::function<void()> run, preview; int score = 0; std::string fill = {}; };  // fill: what Tab puts into the box
     void openPalette(PMode m, const std::string& text = "");
     std::string fileTarget() const;       // what file commands act on: the right-clicked item, the tree's selection or the open file
@@ -418,11 +423,41 @@ private:
     void closePalette(bool cancelled);
     void openFind(bool replace);
     void updateFind(bool jump);
-    void startSearch();
+    void startSearch(bool again = false);  // again: after a replacement
     void toggleTerminal();
     int startTerminal(Dock dock);  // -1 when it did not start
     void readInbox();
+    void startPlugins();
+    void loadGuests();     // plugins from others, from the folder beside the settings
+    void switchPlugin(const std::string& name, bool on);
+    void introduce(const PluginInfo& info);  // its commands, keys and settings
+    template <class F> void eachHost(F f) { if (plugins_) f(*plugins_); if (guests_) f(*guests_); }
+    std::string guestFolder() const { return config_.dir() + "/plugins"; }
+    void applyPlugins();  // after settings were read
+    void commandPlugin(PluginHost& h, const std::string& id);
+    std::deque<std::pair<std::vector<std::string>, std::string>> keyLine_;  // keys, or else text
+    bool handing_ = false;  // one of them is being handled
+    int pluginCaret_ = 0;  // NIB_CARET_
+    std::string caretOf_;
+    PluginHost* keyReader() const;
+    bool offerText(const std::string& text);
+    void nextKeys();
+    std::unique_ptr<PluginHost> plugins_, guests_;  // those that come with Nib, and all others
+    struct Guest { std::string folder; PluginInfo info; std::string error; };
+    std::vector<Guest> guestList_;
+    PluginHost::Window pluginWindow_;
+    std::vector<std::string> guestCommands_;
+    size_t ownBindings_ = 0;  // of the plugins that come with Nib
+    std::map<std::string, Json> ownDefaults_;
+    std::map<const Document*, std::pair<int, int>> seen_;  // the lines drawn in this frame
     std::unique_ptr<Inbox> inbox_;
+    std::unique_ptr<Unsaved> unsaved_;
+    int keptCount_ = 0;
+    double keepNext_ = 0, takenAt_ = 0;
+    std::string keptSession_;
+    void keepUnsaved();
+    void restoreUnsaved(std::vector<Unsaved::Item> items);
+    Json sessionNow() const;
     struct Waiting { std::string name; std::vector<std::string> paths; bool terminal; };
     std::vector<Waiting> waiting_;  // nib --wait, until its files are closed
     bool newTerminal();
@@ -501,7 +536,6 @@ private:
     std::map<std::string, std::shared_ptr<LspClient>> servers_;
     std::map<std::string, int> crashes_;
     std::set<std::string> hinted_;
-    std::string branch_;
 
     struct {
         bool open = false, manual = false;
@@ -517,10 +551,24 @@ private:
         bool loading = false, enter = false;  // Enter pressed before the list arrived
     } pal_;
     struct { bool open = false, replace = false, regexError = false; FindOptions opt; std::shared_ptr<Editor> query, with; std::vector<Range> hits; int rev = -1; Document* doc = nullptr; std::string key; } find_;
-    struct { bool open = false, running = false, stale = false; FindOptions opt; std::shared_ptr<Editor> query; std::vector<SearchHit> hits; std::shared_ptr<SearchJob> job; int sel = 0; float scroll = 0; int gen = 0; std::string title; } search_;
-    struct SItem { std::string label, insert, detail, filter, sort; int kind = 0, score = 0; std::optional<Range> range; std::vector<Json> extra; std::vector<int> hits; bool word = false; };
-    struct { bool open = false, manual = false; std::vector<SItem> all; std::vector<int> shown; int sel = 0, seq = 0, ask = 0; float scroll = 0; Pos start; bool incomplete = false; std::string trigger; } sug_;
-    struct { bool open = false; std::string text; std::vector<Diagnostic> diags; Pos at; int seq = 0; Box box; TexShot shot; std::string preview; float x = -1; struct { bool on = false, local = false; Commit commit; int orig = 0; std::vector<std::string> old; } git; } hover_;
+    struct { bool open = false, running = false, stale = false; FindOptions opt; std::shared_ptr<Editor> query, with; std::vector<SearchHit> hits; std::shared_ptr<SearchJob> job; int sel = 0; float scroll = 0; int gen = 0; std::string title;
+        bool replace = false, busy = false;       // busy: files are being changed
+        std::string asked; FindOptions askedOpt;  // what the hits are for
+        std::string note;                         // what was replaced
+        std::vector<SearchHit> dropped;           // taken off the list by hand
+    } search_;
+    // Before and after the last replacement in files, to take it back
+    struct Replaced { std::string path, before, after; bool saved = true; };
+    std::vector<Replaced> replaced_;
+    void replaceFound(std::vector<SearchHit> hits, bool all);
+    void undoReplaced();
+    void refreshHits(const FileReplaced& r);
+    bool dropped(const SearchHit& h) const;
+    void openSearch(bool replace);
+    void afterSave(Document& d);
+    struct SItem { std::string label, insert, detail, filter, sort; int kind = 0, score = 0; std::optional<Range> range; std::vector<Json> extra; std::vector<int> hits; bool word = false, snippet = false, own = false; };  // own: a snippet from a file
+    struct { bool open = false, manual = false, moved = false; std::vector<SItem> all; std::vector<int> shown; int sel = 0, seq = 0, ask = 0; float scroll = 0; Pos start; bool incomplete = false; std::string trigger; } sug_;
+    struct { bool open = false; std::string text; std::vector<Diagnostic> diags; Pos at; int seq = 0; Box box; TexShot shot; std::string preview; float x = -1; std::map<std::string, std::vector<PluginPart>> cards; } hover_;  // cards: of plugins
     struct Preview { int image = 0; float w = 0, h = 0; bool paper = false, busy = true; std::string error; unsigned used = 0; };
     std::map<std::string, Preview> previews_;  // by what was compiled
     unsigned previewClock_ = 0;

@@ -1,0 +1,85 @@
+{
+  "Function": {
+    "prefix": "def",
+    "body": [
+      "def ${1:name}($2):",
+      "\t${0:pass}"
+    ]
+  },
+  "Method": {
+    "prefix": "defs",
+    "body": [
+      "def ${1:name}(self$2):",
+      "\t${0:pass}"
+    ]
+  },
+  "Class": {
+    "prefix": "class",
+    "body": [
+      "class ${1:Name}:",
+      "\tdef __init__(self$2):",
+      "\t\t${0:pass}"
+    ]
+  },
+  "For loop": {
+    "prefix": "for",
+    "body": [
+      "for ${1:item} in ${2:items}:",
+      "\t${0:pass}"
+    ]
+  },
+  "While": {
+    "prefix": "while",
+    "body": [
+      "while ${1:condition}:",
+      "\t${0:pass}"
+    ]
+  },
+  "If": {
+    "prefix": "if",
+    "body": [
+      "if ${1:condition}:",
+      "\t${0:pass}"
+    ]
+  },
+  "If with else": {
+    "prefix": "ifelse",
+    "body": [
+      "if ${1:condition}:",
+      "\t${2:pass}",
+      "else:",
+      "\t${0:pass}"
+    ]
+  },
+  "Run as a program": {
+    "prefix": "main",
+    "body": [
+      "if __name__ == \"__main__\":",
+      "\t${0:main()}"
+    ]
+  },
+  "Try and except": {
+    "prefix": "try",
+    "body": [
+      "try:",
+      "\t${1:pass}",
+      "except ${2:Exception} as ${3:e}:",
+      "\t${0:raise}"
+    ]
+  },
+  "With": {
+    "prefix": "with",
+    "body": [
+      "with ${1:open(path)} as ${2:f}:",
+      "\t${0:pass}"
+    ]
+  },
+  "Data class": {
+    "prefix": "dataclass",
+    "body": [
+      "@dataclass",
+      "class ${1:Name}:",
+      "\t${2:value}: ${3:int}$0"
+    ]
+  }
+}

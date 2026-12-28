@@ -275,6 +275,11 @@ bool Regex::find(const std::string& line, size_t from, std::vector<std::pair<int
 
 bool localTime(std::time_t t, std::tm& out) { return !localtime_s(&out, &t); }
 int processId() { return (int)GetCurrentProcessId(); }
+std::shared_ptr<void> lockFile(const std::string& p) {
+    HANDLE h = CreateFileW(path(p).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);  // shared with nobody
+    if (h == INVALID_HANDLE_VALUE) return nullptr;
+    return std::shared_ptr<void>(h, [](void* x) { CloseHandle(x); });
+}
 bool processRuns(int id) {
     if (id <= 0) return false;
     Handle p(OpenProcess(SYNCHRONIZE, FALSE, (DWORD)id));
@@ -312,6 +317,13 @@ bool addCommand(const std::string& program, std::string& message, std::vector<st
 // Windows has no ready-made counterpart to the sandbox used on macOS.
 bool canConfine() { return false; }
 std::vector<std::string> confined(std::vector<std::string>, const std::vector<std::string>&) { return {}; }
+
+void* openLibrary(const std::string& path, std::string& error) {
+    HMODULE l = LoadLibraryExW(native(path).make_preferred().c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!l) error = fileInfo(path) ? "Windows refuses it (error " + std::to_string(GetLastError()) + ")" : "it is not there";
+    return (void*)l;
+}
+void* symbol(void* library, const char* name) { return (void*)GetProcAddress((HMODULE)library, name); }
 
 std::vector<std::string> pythonPrograms(const std::string& v) {
     std::string flat = v, local = folder(L"LOCALAPPDATA"), files = folder(L"ProgramFiles");

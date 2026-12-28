@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Debugger for C, C++ and Python: breakpoints, stepping, variables, expressions to watch and the call stack, with `F5`
+- Test panel for pytest, unittest and CTest
+- Markdown preview, beside the text or in its place
+- Vim mode, off until it is turned on
+- Code folding
+- Quick fixes with `⌘.`, parameter hints, symbols of the whole project with `⌘T`, and snippets with your own in VS Code's format; on Windows and Linux with `Ctrl`
+- Git: switch, create, merge and delete branches, buttons for conflicts, and staging of single lines. Git is a plugin now and can be turned off
+- Linux version, as an AppImage
+- Search patterns such as `[\]x]` find what they should on macOS
+- Word wrap with `⌥Z`, on Windows `Alt+Z`, and `editor.wordWrap`; Markdown wraps from the start
+- Unsaved changes come back after a crash
+- Replace in files with `⇧⌘H`, on Windows `Ctrl+Shift+H`: a preview in every line, one result, one file or everything at a time, and `Undo Replace in Files`
+- Search in files also finds what is not saved yet, and marks the right place in files that start with a byte order mark
+- Plugins from others, as WebAssembly files that run confined. Nib says what a plugin wants to do before you turn it on. `sdk/template` is one to start your own from
+- Plugins, those that come with Nib can be turned off with `Plugins: Turn On or Off`:
+  - `TODO`, `FIXME` and others are highlighted in comments and can be listed
+  - Bookmarks with `⌥⌘K`, `⌥⌘L` and `⌥⌘J`, on Windows `Ctrl+Alt` with the same letters; kept for each folder
+  - `.editorconfig` files decide about indentation, trailing spaces, the last line and line ends
 - `nib` command for terminals: `nib file.cpp:12`, `nib folder`, `nib --new`, and `nib --wait` as Git's editor. It works at once in Nib's terminal and opens things in the same window; `Install the nib Command for Terminals` in the command palette makes it known everywhere
 - Files and folders move by dragging them in the file tree, with `⌥` they are copied, and files from the Finder can be dropped there
 - Several files can be chosen in the file tree, with `⌘` or `⇧` and a click or `⇧` and the arrows, and then moved, copied or deleted together

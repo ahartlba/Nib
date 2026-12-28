@@ -1,6 +1,8 @@
 // Drawing and mouse handling. Everything is redrawn from state each frame.
 #include <algorithm>
+#include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include "app.h"
@@ -69,7 +71,7 @@ void App::closeIcon(Canvas& c, Box b, Color col) {
     c.line(cx + r, cy - r, cx - r, cy + r, col);
 }
 std::string keyLabel(const std::string& chord) {
-    if (sys::kWindows) {  // written out: Ctrl+Shift+P
+    if (!sys::kMac) {  // written out: Ctrl+Shift+P
         std::string out;
         for (auto& part : split(chord, ' ')) {
             if (!out.empty()) out += "  ";
@@ -174,6 +176,7 @@ void App::layout(Canvas& c) {
         for (auto& p : panes_) {
             // Zooming by hand keeps the line under the pointer where it is.
             float at = zoomAnchored_ && p.code.has(mouse_.x, mouse_.y) ? mouse_.y - p.code.y : 0, k = lineH_ / old;
+            if (at > 0) zoomHeld_ = at;
             for (auto& t : p.tabs) {
                 // But not when that would push the text out of view because the pointer is below its end.
                 double most = std::max(t->targetY * k, textHeight(*t) - p.code.h);
@@ -229,7 +232,10 @@ bool App::frame(Canvas& c, double now) {
     settleFocus();
     layout(c);
     updateFind(false);
+    seen_.clear();
     for (int i = 0; i < (int)panes_.size(); i++) drawPane(c, i);
+    for (auto& [d, lines] : seen_) eachHost([&, d = d, lines = lines](auto& h) { h.view(*d, lines.first, lines.second); });
+    tellFront();
     std::vector<Grid::Divider> lines;
     grid_.place({work_.x, work_.y, work_.w, work_.h}, &lines);
     for (int i = 0; i < (int)lines.size(); i++) {
@@ -246,19 +252,21 @@ bool App::frame(Canvas& c, double now) {
         if (rows) c.line(b.x + 14, b.y, b.x + b.w - 14, b.y, col, wide);
         else c.line(b.x, b.y + (b.y > 0 ? 14 : kTitle + 6), b.x, b.y + b.h - 14, col, wide);
     }
-    if (tree_.anim > 0) { if (scm_.on) drawScm(c); else drawTree(c); }
+    if (tree_.anim > 0) { if (side()) drawSide(c); else drawTree(c); }
     if (problems_.anim > 0) drawProblems(c);
     for (Dock d : {Dock::Left, Dock::Right, Dock::Bottom}) if (panel(d).anim > 0) drawTerminal(c, d);
-    if (sys::kWindows) {  // the menus, which macOS shows at the top of the screen
+    if (!sys::kMac) {  // the menus, which macOS shows at the top of the screen
         Box b{12, 6, 30, 28};
         bool over = hot(b, [this](const Mouse&) { run("workbench.action.showMenu"); });
         if (over) c.rect(b, theme().currentLine, 7);
         for (int i = -1; i <= 1; i++) c.line(b.x + 9, b.y + 14 + i * 4.5f, b.right() - 9, b.y + 14 + i * 4.5f, over ? theme().text : theme().muted);
     }
     drawPill(c);
-    if (find_.open && editor() && !editor()->pic.on) drawFind(c);
+    if (find_.open && editor() && !editor()->drawn()) drawFind(c);
+    followHint();
     if (sug_.open && !sug_.shown.empty() && focus_ == Focus::Editor) drawSuggest(c);
-    else if (hover_.open && editor()) drawHover(c);
+    if (hint_.open && editor()) drawHint(c);
+    else if (hover_.open && editor() && !(sug_.open && !sug_.shown.empty() && focus_ == Focus::Editor)) drawHover(c);
     if (search_.open) drawSearch(c);
     if (pal_.open) drawPalette(c);
     drawDrag(c);
@@ -278,14 +286,14 @@ Pos App::posAt(const Pane& p, float x, float y) const {
     if (!e) return {};
     double at = y - p.code.y + e->scrollY;
     if (at < 0 && !e->doc->notebook) return {0, 0};
-    int l = lineAtY(*e, at);
-    return {l, (int)byteFromVisual(e->doc->line(l), cellAt(p, x), e->opt.tabSize)};
+    auto [l, row] = rowAtY(*e, at);
+    return e->wrap.pos(*e->doc, l, row, cellAt(p, x), e->opt.tabSize);
 }
 void App::drawTabs(Canvas& c, int pi) {
     auto& p = panes_[pi];
     auto& t = theme();
     bool on = pi == activePane_;
-    float lead = p.box.y == 0 && p.box.x <= work_.x && tree_.anim < 1 && (!fullScreen_ || sys::kWindows) ? leftButtons_ * (1 - tree_.anim) * (1 - panel(Dock::Left).anim) : 0;
+    float lead = p.box.y == 0 && p.box.x <= work_.x && tree_.anim < 1 && (!fullScreen_ || !sys::kMac) ? leftButtons_ * (1 - tree_.anim) * (1 - panel(Dock::Left).anim) : 0;
     float trail = p.box.y == 0 && p.box.right() >= width_ - 1 && !fullScreen_ ? rightButtons_ : 0;
     Box strip{p.box.x + std::max(lead, 12.f), p.box.y, std::max(0.f, p.box.w - std::max(lead, 12.f) - std::max(trail, 12.f)), kTitle};
     std::vector<std::string> names;
@@ -355,9 +363,9 @@ void App::drawWelcome(Canvas& c, Box b) {
     c.text(fontTitle_, x, y, "Nib", t.text);
     c.rect({x + c.measure(fontTitle_, "Nib") + 5, y - 22, 3, 25}, t.accent);
     y += 44;
-    std::vector<std::pair<std::string, std::string>> rows = {{sys::kWindows ? "Open file" : "Open file or folder", "workbench.action.files.openFileFolder"}, {"Go to file", "workbench.action.quickOpen"}, {"All commands", "workbench.action.showCommands"}, {"New file", "workbench.action.files.newUntitledFile"}, {"Settings", "workbench.action.openSettings"}};
-    if (sys::kWindows) rows.insert(rows.begin() + 1, {"Open folder", "workbench.action.files.openFolder"});
-    if (!folders_.empty()) rows.insert(rows.begin() + 1 + sys::kWindows, {"Recent folders", "workbench.action.openRecent"});
+    std::vector<std::pair<std::string, std::string>> rows = {{!sys::kMac ? "Open file" : "Open file or folder", "workbench.action.files.openFileFolder"}, {"Go to file", "workbench.action.quickOpen"}, {"All commands", "workbench.action.showCommands"}, {"New file", "workbench.action.files.newUntitledFile"}, {"Settings", "workbench.action.openSettings"}};
+    if (!sys::kMac) rows.insert(rows.begin() + 1, {"Open folder", "workbench.action.files.openFolder"});
+    if (!folders_.empty()) rows.insert(rows.begin() + 1 + !sys::kMac, {"Recent folders", "workbench.action.openRecent"});
     for (auto& [label, id] : rows) {
         Box r{x - 12, y - 19, 324, 30};
         bool over = hot(r, [this, id = id](const Mouse&) { run(id); });
@@ -368,6 +376,7 @@ void App::drawWelcome(Canvas& c, Box b) {
         y += 32;
     }
 }
+static const std::string kCarets[] = {"", "line", "block", "underline"};
 void App::drawPane(Canvas& c, int pi) {
     auto& p = panes_[pi];
     auto& t = theme();
@@ -393,6 +402,7 @@ void App::drawPane(Canvas& c, int pi) {
     }
     if (!e) { drawWelcome(c, p.code); drawTabs(c, pi); return; }
     if (e->pic.on) { drawPicture(c, pi); drawTabs(c, pi); return; }
+    if (e->note.page) { drawPreview(c, pi); drawTabs(c, pi); return; }
     Document& d = *e->doc;
     int lines = d.lineCount(), tab = e->opt.tabSize;
 
@@ -400,9 +410,10 @@ void App::drawPane(Canvas& c, int pi) {
     int top = lines;
     if (d.view) for (auto& r : d.view->rows) top = std::max({top, r.oldNo, r.newNo});
     int digits = std::max(2, (int)std::to_string(top).size());
-    if (pi == activePane_ || authors_) wantBlame(d);
     bool note = d.notebook != nullptr;
-    float names = authors_ && d.blame ? 190 : 0;
+    bool column = false;
+    eachHost([&](auto& h) { column |= h.beside(d); });
+    float names = column ? 190 : 0;
     float small = cell_ * 0.92f;
     float gutter = (s.lineNumbers == "off" ? 0 : d.view ? (2 * digits + 1) * cell_ : digits * small) + 34 + names;
     if (note) gutter = 72;
@@ -425,6 +436,29 @@ void App::drawPane(Canvas& c, int pi) {
         right = p.cellEnd + 2;
     }
 
+    // Long lines go on in the next row, at the end of the text column or of the pane.
+    if (e->openFolds() && !e->reveal) e->reveal = 1;
+    int wide = 0;
+    if (e->wraps()) {
+        float edge = right - 14;
+        if (s.centered && !note && p.box.w >= work_.w - 1 && p.box.w > full) edge = std::min(edge, p.textX + s.centeredColumns * columnCell_);
+        int most = std::max(10, int((edge - p.textX) / cell_));
+        wide = !e->opt.wrapColumn ? most : e->opt.wrapEdge ? std::min(most, e->opt.wrapColumn) : e->opt.wrapColumn;
+        if (wide <= most) e->targetX = e->scrollX = 0;
+    }
+    if (wide || e->wrap.on()) {
+        // What is at the top stays there when the rows change, or under the pointer while zooming.
+        const float held = pi == activePane_ ? zoomHeld_ : 0;
+        struct { double* y; Pos at; double rest; } kept[] = {{&e->targetY, {}, 0}, {&e->scrollY, {}, 0}};
+        for (auto& k : kept) {
+            auto [l, row] = e->wrap.at((int)((*k.y + held) / lineH_), lines);
+            k.at = {l, e->wrap.rows(d, l)[row].start};
+            k.rest = *k.y - (e->wrap.top(l) + row) * (double)lineH_;
+        }
+        if (e->wrap.set(d, wide, tab) && !note) for (auto& k : kept) *k.y = std::max(0.0, e->rowAt(k.at) * (double)lineH_ + k.rest);
+    }
+    if (pi == activePane_) zoomHeld_ = 0;
+    if (int how = e->reveal; how && !note) { e->reveal = 0; revealCaret(*e, how == 2); }
     if (note) {
         if (Notebook::marker(d.line(e->main().head.line))) e->normalize();  // the text was replaced
         layoutCells(c, p, *e);
@@ -441,12 +475,27 @@ void App::drawPane(Canvas& c, int pi) {
     e->scrollX = std::max(0.0, glide(e->scrollX, e->targetX));
     double sy = std::round(e->scrollY * c.scale) / c.scale, sx = std::round(e->scrollX * c.scale) / c.scale;
 
-    int first = lineAtY(*e, sy), last = lineAtY(*e, sy + p.code.h);
-    auto shown = [&](int l) { return !note || lineShown(*e, l); };
+    auto [first, firstRow] = rowAtY(*e, sy);
+    auto [last, lastRow] = rowAtY(*e, sy + p.code.h);
+    auto shown = [&](int l) { return e->wrap.count(l) > 0 && (!note || lineShown(*e, l)); };
     auto m = c.metrics(fontCode_[0]);
     float rise = std::round((lineH_ + m.ascent - m.descent) / 2 * c.scale) / c.scale;
     auto lineY = [&](int l) { return p.code.y + (float)(lineTop(*e, l) - sy); };
-    auto colX = [&](int l, int col) { return p.textX + (float)(visualColumn(d.line(l), col, tab) * (double)cell_ - sx); };
+    auto tall = [&](int l) { return e->wrap.count(l) * lineH_; };
+    auto cellX = [&](int l, int row, int col) { return p.textX + (float)(e->wrap.cell(d, {l, col}, row, tab) * (double)cell_ - sx); };
+    auto spot = [&](int l, int col) { int row = e->wrap.rowOf(d, {l, col}); return std::pair(cellX(l, row, col), lineY(l) + row * lineH_); };
+    // The rows of a line that can be seen
+    auto rowsOf = [&, first = first, last = last, firstRow = firstRow, lastRow = lastRow](int l) { return std::pair(l == first ? firstRow : 0, l == last ? lastRow : e->wrap.count(l) - 1); };
+    // A part of a line, once for each row it is in: left, right and top
+    auto pieces = [&](int l, int from, int to, auto f) {
+        if (from >= to) { auto [x, y] = spot(l, from); return f(x, x, y); }
+        for (auto [row, end] = rowsOf(l); row <= end; row++) {
+            int a = std::max(from, e->wrap.rows(d, l)[row].start), z = std::min(to, e->wrap.end(d, l, row));
+            if (a < z) f(cellX(l, row, a), cellX(l, row, z), lineY(l) + row * lineH_);
+        }
+    };
+    auto folded = [&](int l) { return !e->folds().empty() && e->foldedTo(l) > l; };
+    auto lineEnd = [&](int l) { auto at = spot(l, (int)d.line(l).size()); if (folded(l)) at.first += 4 * cell_; return at; };
     bool focused = pi == activePane_ && focus_ == Focus::Editor && !e->note.command;
     Pos head = e->main().head;
 
@@ -457,21 +506,31 @@ void App::drawPane(Canvas& c, int pi) {
     // Current line
     if (s.currentLine && pi == activePane_ && !e->main().hasSelection() && head.line >= first && head.line <= last && shown(head.line) && !e->note.command) {
         float x = note ? p.textX - 12 : p.box.x + left + 4;
-        c.rect({x, lineY(head.line), right - x - (note ? 2 : 0), lineH_}, t.currentLine, 6);
+        c.rect({x, lineY(head.line), right - x - (note ? 2 : 0), tall(head.line)}, t.currentLine, 6);
     }
     if (d.view)
         for (int l = first; l <= last; l++) {
             auto& r = d.view->rows[l];
-            if (r.kind == 'F') c.rect({p.box.x + left - 6, lineY(l), right - p.box.x - left + 6, lineH_}, t.selection.alpha(0.45f), 5);
+            if (r.kind == 'F') c.rect({p.box.x + left - 6, lineY(l), right - p.box.x - left + 6, tall(l)}, t.selection.alpha(0.45f), 5);
             if (r.kind != '+' && r.kind != '-') continue;
             Color col = r.kind == '+' ? t.added : t.deleted;
-            c.rect({p.box.x + left - 6, lineY(l), right - p.box.x - left + 6, lineH_}, col.alpha(0.13f));
+            c.rect({p.box.x + left - 6, lineY(l), right - p.box.x - left + 6, tall(l)}, col.alpha(0.13f));
         }
     c.pushClip({textLeft, p.code.y, (note ? right : p.box.right()) - textLeft, p.code.h});
     if (d.view)
         for (int l = first; l <= last; l++)
-            if (auto& r = d.view->rows[l]; r.to > r.from) c.rect({colX(l, r.from), lineY(l) + 1, colX(l, r.to) - colX(l, r.from), lineH_ - 2}, (r.kind == '+' ? t.added : t.deleted).alpha(0.28f), 3);
+            if (auto& r = d.view->rows[l]; r.to > r.from) pieces(l, r.from, r.to, [&](float x0, float x1, float y) { c.rect({x0, y + 1, x1 - x0, lineH_ - 2}, (r.kind == '+' ? t.added : t.deleted).alpha(0.28f), 3); });
     for (int r : s.rulers) { float x = p.textX + r * cell_ - (float)sx; c.line(x, p.code.y, x, p.code.bottom(), t.border.alpha(0.7f), 0.6f); }
+    // Folded lines, with a sign at their end that opens them
+    if (!e->folds().empty()) for (int l = first; l <= last; l++) {
+        if (!shown(l) || !folded(l)) continue;
+        c.rect({textLeft, lineY(l), right - textLeft, tall(l)}, t.selection.alpha(0.35f), 4);
+        auto [x, y] = spot(l, (int)d.line(l).size());
+        Box b{x + cell_ * 0.6f, y + 3, 3 * cell_, lineH_ - 6};
+        bool over = hot(b, [this, pi, l](const Mouse&) { activePane_ = pi; if (auto* x = editor()) x->foldLine(l, false); touch(); });
+        c.rect(b, over ? t.accent.alpha(0.25f) : t.border, 4);
+        for (int i = -1; i <= 1; i++) c.rect({b.x + b.w / 2 + i * 5 - 1, b.y + b.h / 2 - 1, 2, 2}, over ? t.accent : t.muted, 1);
+    }
     // Occurrences of the word under the caret
     if (pi == activePane_ && e->cursors.size() == 1 && e->main().lo().line == e->main().hi().line) {
         Range w = e->main().hasSelection() ? e->main().range() : e->wordAt(head);
@@ -482,7 +541,7 @@ void App::drawPane(Canvas& c, int pi) {
                 if (d.line(l).size() > 5000 || !shown(l)) continue;
                 size_t a, z, at = 0;
                 while (f.next(d.line(l), at, a, z)) {
-                    if (!(l == w.start.line && (int)a == w.start.col)) c.rect({colX(l, (int)a) - 1, lineY(l) + 2, colX(l, (int)z) - colX(l, (int)a) + 2, lineH_ - 4}, t.selection.alpha(0.55f), 4);
+                    if (!(l == w.start.line && (int)a == w.start.col)) pieces(l, (int)a, (int)z, [&](float x0, float x1, float y) { c.rect({x0 - 1, y + 2, x1 - x0 + 2, lineH_ - 4}, t.selection.alpha(0.55f), 4); });
                     at = z;
                 }
             }
@@ -491,7 +550,7 @@ void App::drawPane(Canvas& c, int pi) {
     // Search matches
     if (find_.open && find_.doc == &d) {
         auto it = std::lower_bound(find_.hits.begin(), find_.hits.end(), first, [](const Range& r, int l) { return r.end.line < l; });
-        for (; it != find_.hits.end() && it->start.line <= last; ++it) if (shown(it->start.line)) c.rect({colX(it->start.line, it->start.col) - 1, lineY(it->start.line) + 2, colX(it->end.line, it->end.col) - colX(it->start.line, it->start.col) + 2, lineH_ - 4}, t.match, 4);
+        for (; it != find_.hits.end() && it->start.line <= last; ++it) if (shown(it->start.line)) pieces(it->start.line, it->start.col, it->end.col, [&](float x0, float x1, float y) { c.rect({x0 - 1, y + 2, x1 - x0 + 2, lineH_ - 4}, t.match, 4); });
     }
     // Selections
     auto cur = std::lower_bound(e->cursors.begin(), e->cursors.end(), first, [](const Cursor& k, int l) { return k.hi().line < l; });
@@ -499,8 +558,14 @@ void App::drawPane(Canvas& c, int pi) {
         if (!it->hasSelection()) continue;
         Pos a = it->lo(), z = it->hi();
         for (int l = std::max(a.line, first); l <= std::min(z.line, last); l++) {
-            float x0 = l == a.line ? colX(l, a.col) : p.textX - (float)sx, x1 = l == z.line ? colX(l, z.col) : colX(l, (int)d.line(l).size()) + cell_ * 0.6f;
-            if (x1 > x0 && shown(l)) c.rect({x0, lineY(l), x1 - x0, lineH_}, pi == activePane_ ? t.selection : t.selection.alpha(0.6f), a.line == z.line ? 4 : 2);
+            if (!shown(l)) continue;
+            int from = l == a.line ? a.col : 0, to = l == z.line ? z.col : (int)d.line(l).size();
+            float rest = l == z.line ? 0 : cell_ * 0.6f;  // the line break is selected too
+            float ends = lineEnd(l).second;
+            pieces(l, from, to, [&](float x0, float x1, float y) {
+                if (y == ends) x1 += rest;
+                if (x1 > x0) c.rect({x0, y, x1 - x0, lineH_}, pi == activePane_ ? t.selection : t.selection.alpha(0.6f), a.line == z.line ? 4 : 2);
+            });
         }
     }
     // Matching brackets
@@ -511,9 +576,27 @@ void App::drawPane(Canvas& c, int pi) {
             bracket_.b = e->matchBracket(head, &self);
             if (bracket_.b) bracket_.a = self; else bracket_.a.reset();
         }
-        for (auto& b : {bracket_.a, bracket_.b}) if (b && b->line >= first && b->line <= last) c.frame({colX(b->line, b->col) - 0.5f, lineY(b->line) + 2.5f, cell_ + 1, lineH_ - 5}, t.accent.alpha(0.65f), 3);
+        for (auto& b : {bracket_.a, bracket_.b}) if (b && b->line >= first && b->line <= last && shown(b->line)) { auto [x, y] = spot(b->line, b->col); c.frame({x - 0.5f, y + 2.5f, cell_ + 1, lineH_ - 5}, t.accent.alpha(0.65f), 3); }
+    }
+    // What plugins marked
+    if (auto [i, fresh] = seen_.insert({&d, {first, last + 1}}); !fresh) i->second = {std::min(i->second.first, first), std::max(i->second.second, last + 1)};
+    std::vector<PluginMark> plugged;
+    eachHost([&](auto& h) { auto m = h.marks(d, first, last + 1); plugged.insert(plugged.end(), m.begin(), m.end()); });
+    if (guests_) std::stable_sort(plugged.begin(), plugged.end(), [](auto& a, auto& b) { return a.line != b.line ? a.line < b.line : a.from < b.from; });
+    auto markColour = [&](int k) { return plugColour(k); };
+    for (auto& m : plugged) {
+        if (m.kind == NIB_MARK_COLOUR || m.kind == NIB_MARK_GUTTER || m.kind > NIB_MARK_LINE || !shown(m.line) || d.line(m.line).size() > 20000) continue;
+        Color col = markColour(m.colour);
+        if (m.kind == NIB_MARK_LINE) { c.rect({textLeft, lineY(m.line), right - textLeft, tall(m.line)}, col.alpha(0.12f)); continue; }
+        pieces(m.line, m.from, m.to, [&](float x, float x1, float y) {
+        float w = x1 - x;
+        if (m.kind == NIB_MARK_BACK) c.rect({x - 1.5f, y + 2, w + 3, lineH_ - 4}, col.alpha(0.18f), 4);
+        else if (m.kind == NIB_MARK_UNDERLINE) c.line(x, y + lineH_ - 3, x + w, y + lineH_ - 3, col);
+        else c.squiggle(x, y + rise + 4, w, col);
+        });
     }
     // Text
+    size_t nextMark = 0;
     int guide = 0;
     for (int l = first; l <= last; l++) {
         if (!shown(l)) { guide = 0; continue; }
@@ -521,12 +604,40 @@ void App::drawPane(Canvas& c, int pi) {
         float y = lineY(l), base = y + rise;
         size_t ws = str.find_first_not_of(" \t");
         if (ws != std::string::npos) guide = visualColumn(str, ws, tab);
-        if (s.indentGuides) for (int g = tab; g < guide; g += tab) { float x = std::round(p.textX + g * cell_ - (float)sx) + 0.5f; c.line(x, y, x, y + lineH_, t.border.alpha(0.6f), 0.5f); }
-        int vis0 = (int)(sx / cell_) - 2, vis1 = int((sx + p.box.right() - p.textX) / cell_) + 2, vcol = 0;
+        if (s.indentGuides) for (int g = tab; g < guide; g += tab) { float x = std::round(p.textX + g * cell_ - (float)sx) + 0.5f; c.line(x, y, x, y + tall(l), t.border.alpha(0.6f), 0.5f); }
+        // A broken line is drawn from the first row to be seen to the last one. An unbroken one is a single row, cut at the sides.
+        const auto [topRow, lowRow] = rowsOf(l);
+        const auto& rows = e->wrap.rows(d, l);
+        const bool broken = rows.size() > 1;
+        int row = topRow, rowEnd = e->wrap.end(d, l, row), vcol = rows[row].cell;
+        const size_t skip = rows[row].start, stop = e->wrap.end(d, l, lowRow);
+        float x0 = p.textX + (rows[row].shift - rows[row].cell) * cell_ - (float)sx;
+        base += row * lineH_;
+        int vis0 = broken ? -1 : (int)(sx / cell_) - 2, vis1 = broken ? INT_MAX : int((sx + p.box.right() - p.textX) / cell_) + 2;
+        while (nextMark < plugged.size() && plugged[nextMark].line < l) nextMark++;
+        const size_t marksHere = nextMark;
         auto draw = [&](size_t b, size_t e2, Tok k, const Color* paint = nullptr) {
             int f = codeFont(k);
             Color col = paint ? *paint : t.syntax[(size_t)k];
-            while (b < e2 && vcol < vis1) {
+            b = std::max(b, skip);
+            const size_t whole = std::min(e2, stop);
+            const Color usual = col;
+            while (b < whole && vcol < vis1) {
+                // Up to where a plugin's colour begins or ends
+                while ((int)b >= rowEnd && row < lowRow) {
+                    row++;
+                    rowEnd = e->wrap.end(d, l, row);
+                    x0 = p.textX + (rows[row].shift - rows[row].cell) * cell_ - (float)sx;
+                    base += lineH_;
+                }
+                e2 = std::min(whole, (size_t)rowEnd);
+                col = usual;
+                for (size_t i = marksHere; i < plugged.size() && plugged[i].line == l; i++) {
+                    auto& m = plugged[i];
+                    if (m.kind != NIB_MARK_COLOUR) continue;
+                    if ((size_t)m.from > b) { e2 = std::min(e2, (size_t)m.from); break; }
+                    if ((size_t)m.to > b) { col = markColour(m.colour); e2 = std::min(e2, (size_t)m.to); }
+                }
                 if (str[b] == '\t') { vcol += tab - vcol % tab; b++; continue; }
                 size_t n = b;
                 int cells = 0;
@@ -535,7 +646,7 @@ void App::drawPane(Canvas& c, int pi) {
                     else { size_t g = nextGrapheme(str, n); cells += graphemeCells(str, n, g); n = std::min(g, std::max(e2, n + 1)); }
                     if (cells > 400) break;
                 }
-                if (vcol + cells > vis0) c.grid(f, p.textX + vcol * cell_ - (float)sx, base, cell_, std::string_view(str).substr(b, n - b), col);
+                if (vcol + cells > vis0) c.grid(f, x0 + vcol * cell_, base, cell_, std::string_view(str).substr(b, n - b), col);
                 vcol += cells;
                 b = n;
             }
@@ -543,7 +654,7 @@ void App::drawPane(Canvas& c, int pi) {
         size_t at = 0;
         int depth = t.brackets.empty() ? 0 : d.bracketDepth(l);
         for (auto& k : d.tokens(l)) {
-            if (vcol >= vis1) break;
+            if (vcol >= vis1 || (size_t)k.start >= stop) break;
             size_t b = std::min<size_t>(k.start, str.size()), z = std::min<size_t>(k.start + k.len, str.size());
             if (b > at) draw(at, b, Tok::Text);
             const Color* paint = nullptr;
@@ -558,9 +669,10 @@ void App::drawPane(Canvas& c, int pi) {
         }
         if (at < str.size()) draw(at, str.size(), Tok::Text);
         // Whitespace dots
-        if (s.whitespace != "none" && str.size() < 3000 && !(d.view && strchr("TMFH", d.view->rows[l].kind))) {
-            int v = 0;
-            for (size_t i = 0; i < str.size();) {
+        if (s.whitespace != "none" && (broken || str.size() < 3000) && !(d.view && strchr("TMFH", d.view->rows[l].kind))) {
+            int v = rows[topRow].cell, at = topRow;
+            for (size_t i = skip; i < stop;) {
+                while (at < lowRow && (int)i >= rows[at + 1].start) at++;
                 bool blank = str[i] == ' ' || str[i] == '\t';
                 int w = str[i] == '\t' ? tab - v % tab : 1;
                 size_t n = i + 1;
@@ -568,7 +680,7 @@ void App::drawPane(Canvas& c, int pi) {
                 bool show = blank && s.whitespace == "all";
                 if (blank && !show) for (auto it = cur; it != e->cursors.end() && it->lo().line <= l; ++it) if (it->lo() <= Pos{l, (int)i} && Pos{l, (int)i} < it->hi()) { show = true; break; }
                 if (show) {
-                    float x = p.textX + v * cell_ - (float)sx, my = y + lineH_ / 2;
+                    float x = p.textX + (v - rows[at].cell + rows[at].shift) * cell_ - (float)sx, my = y + (at + 0.5f) * lineH_;
                     if (str[i] == ' ') c.rect({x + cell_ / 2 - 0.9f, my - 0.9f, 1.8f, 1.8f}, t.faint, 0.9f);
                     else c.line(x + 3, my, x + w * cell_ - 3, my, t.faint, 0.8f);
                 }
@@ -585,30 +697,50 @@ void App::drawPane(Canvas& c, int pi) {
         for (int l = std::max(first, g.range.start.line); l <= std::min(last, g.range.end.line); l++) {
             if (!shown(l)) continue;
             int a = l == g.range.start.line ? g.range.start.col : (int)std::min(d.line(l).find_first_not_of(" \t"), d.line(l).size()), z = l == g.range.end.line ? g.range.end.col : (int)d.line(l).size();
-            float x0 = colX(l, a), x1 = std::max(colX(l, std::max(a, z)), x0 + cell_);
-            c.squiggle(x0, lineY(l) + rise + 4, x1 - x0, colour(g.severity));
+            pieces(l, a, z, [&](float x0, float x1, float y) { c.squiggle(x0, y + rise + 4, std::max(x1 - x0, cell_), colour(g.severity)); });
         }
     }
     if (near && !e->note.command && pi == activePane_ && head.line >= first && head.line <= last) {
-        float x = std::max(colX(head.line, (int)d.line(head.line).size()) + 3 * cell_, textLeft);
+        auto [ex, ey] = lineEnd(head.line);
+        float x = std::max(ex + 3 * cell_, textLeft);
         std::string msg = near->message.substr(0, near->message.find('\n'));
-        if (right - x > 90) { auto sm = c.metrics(fontSmall_); c.text(fontSmall_, x, lineY(head.line) + (lineH_ + sm.ascent - sm.descent) / 2, fit(c, fontSmall_, msg, right - x - 12), colour(near->severity).alpha(0.9f)); }
+        if (right - x > 90) { auto sm = c.metrics(fontSmall_); c.text(fontSmall_, x, ey + (lineH_ + sm.ascent - sm.descent) / 2, fit(c, fontSmall_, msg, right - x - 12), colour(near->severity).alpha(0.9f)); }
     }
-    // Who changed the caret's line and the line under the pointer
-    if (s.gitBlameLine && d.blame) {
+    // Words of plugins after a line. Notes only show at the caret and under the pointer, unless there is a problem to tell.
+    if (!plugged.empty()) {
         auto sm = c.metrics(fontSmall_);
-        int under = overText_ && p.code.has(mouse_.x, mouse_.y) && mouse_.y - p.code.y + sy < textHeight(*e) ? posAt(p, mouse_.x, mouse_.y).line : -1;
-        for (int l : {pi == activePane_ ? head.line : -1, under == head.line && pi == activePane_ ? -1 : under}) {
-            if (l < first || l > last || (near && l == head.line)) continue;
-            std::string msg = blameNote(d, l);
-            float x = std::max(colX(l, (int)d.line(l).size()) + 4 * cell_, textLeft);
-            if (!msg.empty() && right - x > 90) c.text(fontSmall_, x, lineY(l) + (lineH_ + sm.ascent - sm.descent) / 2, fit(c, fontSmall_, msg, std::min(right - x - 12, 460.f)), t.muted.alpha(0.75f));
+        const int caretLine = pi == activePane_ ? head.line : -1, under = overText_ && p.code.has(mouse_.x, mouse_.y) && mouse_.y - p.code.y + sy < textHeight(*e) ? posAt(p, mouse_.x, mouse_.y).line : -1;
+        int line = -1;
+        float x = 0;
+        for (auto& m : plugged) {
+            const bool note = m.kind == NIB_MARK_NOTE;
+            if ((!note && m.kind != NIB_MARK_END && m.kind != NIB_MARK_BUTTONS) || !shown(m.line) || m.text.empty()) continue;
+            if (note && m.line != caretLine && m.line != under) continue;
+            if (near && m.line == head.line) continue;
+            auto [ex, ey] = lineEnd(m.line);
+            if (line != m.line) x = std::max(ex + 4 * cell_, textLeft);
+            line = m.line;
+            if (right - x < 90) continue;
+            const float by = ey + (lineH_ + sm.ascent - sm.descent) / 2;
+            if (m.kind != NIB_MARK_BUTTONS) { x += c.text(fontSmall_, x, by, fit(c, fontSmall_, m.text, std::min(right - x - 12, 460.f)), markColour(m.colour).alpha(note ? 0.75f : 0.9f)) + 2 * cell_; continue; }
+            int k = 0;
+            for (auto& label : ::split(m.text, '\t')) {
+                float w = c.measure(fontSmall_, label) + 14;
+                Box b{x, ey + 2, w, lineH_ - 4};
+                if (b.right() > right - 8) break;
+                bool over = hot(b, [this, doc = e->doc, m, k](const Mouse&) { eachHost([&](auto& h) { h.touched(*doc, m, k); }); });
+                c.rect(b, markColour(m.colour).alpha(over ? 0.3f : 0.15f), 5);
+                c.text(fontSmall_, x + 7, by, label, over ? t.text : markColour(m.colour));
+                x += w + 6;
+                k++;
+            }
         }
     }
     // Carets
+    const auto* reader = keyReader();
     for (auto it = cur; it != e->cursors.end() && it->head.line <= last + 1; ++it) {
         if (it->head.line < first || it->head.line > last || !shown(it->head.line) || e->note.command) continue;
-        float x = colX(it->head.line, it->head.col), y = lineY(it->head.line);
+        auto [x, y] = spot(it->head.line, it->head.col);
         bool main = &*it == &e->cursors[e->primary];
         if (main && focused) {
             if (!marked_.empty()) {
@@ -622,13 +754,21 @@ void App::drawPane(Canvas& c, int pi) {
         }
         if (!focused || !active_) { c.rect({x - 1, y + 2, 2, lineH_ - 4}, t.faint, 1); continue; }
         if (!blinkOn_) continue;
-        if (s.cursorStyle == "block") c.rect({x, y + 1, cell_, lineH_ - 2}, t.cursor.value_or(t.accent).alpha(0.55f), 2);
-        else if (s.cursorStyle == "underline") c.rect({x, y + lineH_ - 3, cell_, 2}, t.cursor.value_or(t.accent));
+        const std::string& style = pluginCaret_ && reader && reader->readsKeys(d) ? kCarets[pluginCaret_] : s.cursorStyle;
+        if (style == "block" && pluginCaret_ && it->anchor < it->head) {  // on the last letter that is chosen, not behind it
+            if (it->head.col) x = spot(it->head.line, (int)prevGrapheme(d.line(it->head.line), it->head.col)).first;
+        }
+        if (style == "block") c.rect({x, y + 1, cell_, lineH_ - 2}, t.cursor.value_or(t.accent).alpha(0.55f), 2);
+        else if (style == "underline") c.rect({x, y + lineH_ - 3, cell_, 2}, t.cursor.value_or(t.accent));
         else c.rect({x - 1, y + 2, 2, lineH_ - 4}, t.cursor.value_or(t.accent), 1);
     }
     c.popClip();
     // Gutter
     float gx = p.box.x + left;
+    bool stops = false;
+    eachHost([&](auto& h) { stops |= !h.gutter().empty(); });
+    const bool inGutter = mouseIn_ && mouse_.x > p.box.x && mouse_.x < textLeft + 5 && mouse_.y > p.code.y && mouse_.y < p.code.bottom();
+    const std::vector<int>* ends = !note && !d.view && s.folding && (s.foldingControls == "always" || (s.foldingControls == "mouseover" && inGutter)) ? &e->foldable() : nullptr;
     for (int l = first; l <= last; l++) {
         if (!shown(l)) continue;
         float y = lineY(l);
@@ -640,39 +780,51 @@ void App::drawPane(Canvas& c, int pi) {
             if (r.kind == '+' || r.kind == '-') c.grid(fontCode_[0], gx + gutter - 20, y + rise, cell_, r.kind == '+' ? "+" : "\u2212", r.kind == '+' ? t.added : t.deleted);
             continue;
         }
-        if (names > 0) {
-            // One label per run of lines from the same commit.
-            int orig = 0;
-            auto* k = commitAt(d, l, &orig);
-            if (k) {
-                bool over = hot({gx, y, names - 14, lineH_}, [this, dir = dirName(d.path), h = k->hash, f = k->path, orig](const Mouse&) { showCommit(dir, h, f, orig); });
-                auto sm = c.metrics(fontSmall_);
-                if (l == first || commitAt(d, l - 1) != k) {
-                    std::string when = timeAgo(k->time, time(nullptr));
-                    float w = c.measure(fontSmall_, when), base = y + (lineH_ + sm.ascent - sm.descent) / 2;
-                    c.text(fontSmall_, gx, base, fit(c, fontSmall_, k->author, names - 30 - w), over ? t.text : t.muted);
-                    c.text(fontSmall_, gx + names - 14 - w, base, when, t.faint);
-                    c.line(gx, y, gx + names - 14, y, t.border.alpha(0.6f), 0.5f);
-                }
-            }
+        if (names > 0) for (auto& k : plugged) if (k.line == l && k.kind == NIB_MARK_BESIDE) {
+            // One label per run of lines that say the same
+            bool over = hot({gx, y, names - 14, tall(l)}, [this, doc = e->doc, k](const Mouse&) { eachHost([&](auto& h) { h.touched(*doc, k, 0); }); });
+            if (l != first && std::any_of(plugged.begin(), plugged.end(), [&](auto& o) { return o.line == l - 1 && o.kind == k.kind && o.text == k.text; })) continue;
+            auto sm = c.metrics(fontSmall_);
+            auto words = ::split(k.text, '\t');
+            words.resize(std::max<size_t>(words.size(), 2));
+            float w = c.measure(fontSmall_, words[1]), base = y + (lineH_ + sm.ascent - sm.descent) / 2;
+            c.text(fontSmall_, gx, base, fit(c, fontSmall_, words[0], names - 30 - w), over ? t.text : t.muted);
+            c.text(fontSmall_, gx + names - 14 - w, base, words[1], t.faint);
+            c.line(gx, y, gx + names - 14, y, t.border.alpha(0.6f), 0.5f);
         }
         if (s.lineNumbers != "off" && !note) {
             std::string n = std::to_string(s.lineNumbers == "relative" && l != head.line ? std::abs(l - head.line) : l + 1);
             Color col = l == head.line && pi == activePane_ ? t.muted : t.faint;
             c.grid(fontCode_[0], gx + gutter - 24 - n.size() * cell_, y + rise, cell_, n, col);
         }
-        if (l < (int)d.gitMarks.size() && d.gitMarks[l]) {
+        if (const bool closed = folded(l); closed || (ends && (*ends)[l] > l)) {
+            const float x = gx + gutter - 6.5f, m = y + lineH_ / 2;
+            bool over = hot({x - 5, y, 11, lineH_}, [this, pi, l, closed](const Mouse&) { activePane_ = pi; if (auto* x = editor()) x->foldLine(l, !closed); touch(); });
+            Color col = over ? t.text : closed ? t.accent : t.muted;
+            if (closed) { c.line(x - 1.5f, m - 3.5f, x + 2, m, col); c.line(x + 2, m, x - 1.5f, m + 3.5f, col); }
+            else { c.line(x - 3.5f, m - 1.5f, x, m + 2, col); c.line(x, m + 2, x + 3.5f, m - 1.5f, col); }
+        }
+        if (stops && !note) {
+            const bool set = std::any_of(plugged.begin(), plugged.end(), [&](auto& m) { return m.line == l && m.kind == NIB_MARK_DOT; });
+            bool over = hot({gx - 5, y, 17, lineH_}, [this, pi, l](const Mouse&) { activePane_ = pi; if (auto* x = editor()) for (auto* h : {plugins_.get(), guests_.get()}) if (h && !h->gutter().empty()) { h->gutterClicked(*x->doc, l); break; } });
+            if (over && !set) c.rect({gx - 1, y + (lineH_ - 10) / 2, 10, 10}, t.error.alpha(0.4f), 5);
+        }
+        for (auto& m : plugged) if (m.line == l && m.kind == NIB_MARK_DOT) c.rect({gx - 1, y + (lineH_ - 10) / 2, 10, 10}, markColour(m.colour), 5);
+        for (auto& m : plugged) if (m.line == l && m.kind == NIB_MARK_GUTTER) {  // a little flag
+            float w = 7, h = 10, x = note ? p.textX - 26 : gx, top = y + (lineH_ - h) / 2;
+            c.rect({x, top, w, h}, markColour(m.colour), 2);
+        }
+        for (auto& m : plugged) if (m.line == l && (m.kind == NIB_MARK_BAR || m.kind == NIB_MARK_GONE)) {
             float x = note ? p.textX - 12 : gx + gutter - 15;
-            char k = d.gitMarks[l];
-            hot({x - 4, y, 11, lineH_}, [this, pi, l](const Mouse&) {
+            hot({x - 4, y, 11, tall(l)}, [this, pi, l](const Mouse&) {
                 activePane_ = pi;
                 if (!editor()) return;
                 resetHover();
                 hover_.at = {l, 0};
-                hoverGit(*editor()->doc, l);
+                eachHost([&](auto& h) { h.hover(*editor()->doc, {l, 0}, hover_.seq, true); });
             });
-            if (k == Document::DeletedAbove) c.rect({x - 1, y - 2, 7, 3}, t.deleted, 1.5f);
-            else c.rect({x, y, 3, lineH_}, k == Document::Added ? t.added : t.modified, 1);
+            if (m.kind == NIB_MARK_GONE) c.rect({x - 1, y - 2, 7, 3}, markColour(m.colour), 1.5f);
+            else c.rect({x, y, 3, tall(l)}, markColour(m.colour), 1);
         }
     }
     c.popClip();
@@ -681,9 +833,11 @@ void App::drawPane(Canvas& c, int pi) {
     float content = (float)textHeight(*e);
     if (content > p.code.h) {
         Box track{p.box.right() - 11, p.code.y + 4, 9, p.code.h - 8};
-        auto mark = [&](int l, Color col) { c.rect({track.x + 2, track.y + track.h * (note ? (float)(lineTop(*e, l) / content) : l / (float)lines), 5, 2}, col, 1); };
+        auto mark = [&](int l, Color col) { c.rect({track.x + 2, track.y + track.h * (float)(lineTop(*e, l) / content), 5, 2}, col, 1); };
         int lastMark = -10;
-        for (int l = 0; l < (int)d.gitMarks.size(); l++) if (d.gitMarks[l] && (l - lastMark) * track.h / lines >= 1.5f) { mark(l, (d.gitMarks[l] == Document::Added ? t.added : d.gitMarks[l] == Document::Modified ? t.modified : t.deleted).alpha(0.7f)); lastMark = l; }
+        auto bar = [&](int l, int k) { if (std::abs(l - lastMark) * track.h / lines >= 1.5f) { mark(l, markColour(k).alpha(0.7f)); lastMark = l; } };
+        eachHost([&](auto& h) { h.bars(d, bar); });
+        if (d.view) for (int l = 0; l < (int)d.view->rows.size(); l++) if (char k = d.view->rows[l].kind; k == '+' || k == '-') bar(l, k == '+' ? NIB_ADDED : NIB_REMOVED);
         for (auto* g : d.allDiagnostics()) if (g->severity <= Severity::Warning) mark(g->range.start.line, colour(g->severity));
         float th = std::max(28.f, track.h * p.code.h / (content + p.code.h)), ty = track.y + (track.h - th) * (float)(sy / std::max(1.0, maxY));
         bool over = hot(track, [this, pi, th](const Mouse&) {
@@ -696,8 +850,8 @@ void App::drawPane(Canvas& c, int pi) {
     if (mouseIn_ && !blocked && p.code.has(mouse_.x, mouse_.y) && mouse_.x > textLeft && mouse_.x < p.box.right() - 12) {
         overText_ = true;
         if (note) {
-            int l = lineAtY(*e, mouse_.y - p.code.y + sy);
-            float y = lineY(l);
+            auto [l, row] = rowAtY(*e, mouse_.y - p.code.y + sy);
+            float y = lineY(l) + row * lineH_;
             overText_ = shown(l) && mouse_.y >= y - 8 && mouse_.y < y + lineH_ + 8;
         }
     }
@@ -720,11 +874,8 @@ void App::drawTree(Canvas& c) {
     }
     tree_.scroll = std::clamp(tree_.scroll, 0.f, maxS);
     auto m = c.metrics(fontUi_);
-    c.text(fontUiBold_, b.x + 16, b.y + 24, fit(c, fontUiBold_, root_.substr(root_.rfind('/') + 1), w - 86), t.text);
-    Box git{b.right() - 60, b.y + 9, 22, 22};
-    bool go = hot(git, [this](const Mouse&) { run("workbench.view.scm"); });
-    if (go) c.rect(git, t.currentLine, 6);
-    branchIcon(c, git, go ? t.text : scm_.rows.empty() ? t.muted : t.modified);
+    const float icons = sideIcons(c, b.right() - 38, b.y + 9, false);
+    c.text(fontUiBold_, b.x + 16, b.y + 24, fit(c, fontUiBold_, root_.substr(root_.rfind('/') + 1), icons - 4 - b.x - 16), t.text);
     Box plus{b.right() - 34, b.y + 9, 22, 22};
     bool po = hot(plus, [this](const Mouse&) { focus_ = Focus::Tree; run("explorer.newFile"); });
     if (po) c.rect(plus, t.currentLine, 6);
@@ -777,13 +928,10 @@ void App::drawTree(Canvas& c) {
         bool dirty = false, err = false;
         const float faded = fileClip_.cut && std::any_of(fileClip_.paths.begin(), fileClip_.paths.end(), [&](auto& p) { return r.path == p || startsWith(r.path, p + "/"); }) ? 0.45f : 1;
         if (!r.dir) if (auto d = findDoc(r.path)) { dirty = d->dirty(); for (auto& s : d->diagnostics) for (auto& g : s.second) err |= g.severity == Severity::Error; }
-        auto mark = scm_.marks.find(r.path);
-        Color changed = mark == scm_.marks.end() ? t.muted : stateColor(mark->second);
-        if (mark != scm_.marks.end() && !r.dir) {
-            std::string l = mark->second == '?' ? "U" : mark->second == 'U' ? "!" : std::string(1, mark->second);
-            if (!dirty) c.text(fontSmall_, row.right() - 8 - c.measure(fontSmall_, l), y + (rowH + m.ascent - m.descent) / 2, l, changed);
-        }
-        c.text(fontUi_, x + 14, y + (rowH + m.ascent - m.descent) / 2, fit(c, fontUi_, r.name, row.right() - x - 30), (err ? t.error : mark != scm_.marks.end() ? changed : r.path == cur ? t.text : r.name[0] == '.' ? t.faint : r.dir ? t.text.alpha(0.9f) : t.muted).alpha(faded));
+        auto mark = fileMark_.find(r.path);
+        Color changed = mark == fileMark_.end() ? t.muted : plugColour(mark->second.first);
+        if (mark != fileMark_.end() && !r.dir && !dirty) if (auto& l = mark->second.second; !l.empty()) c.text(fontSmall_, row.right() - 8 - c.measure(fontSmall_, l), y + (rowH + m.ascent - m.descent) / 2, l, changed);
+        c.text(fontUi_, x + 14, y + (rowH + m.ascent - m.descent) / 2, fit(c, fontUi_, r.name, row.right() - x - 30), (err ? t.error : mark != fileMark_.end() ? changed : r.path == cur ? t.text : r.name[0] == '.' ? t.faint : r.dir ? t.text.alpha(0.9f) : t.muted).alpha(faded));
         if (dirty) c.rect({row.right() - 14, my - 3, 6, 6}, t.accent, 3);
     }
     c.popClip();
@@ -1094,7 +1242,10 @@ void App::drawPill(Canvas& c) {
     if (!pending_.empty()) parts.push_back({keyLabel(pending_) + " \u2026", t.accent, ""});
     if (errs) parts.push_back({std::to_string(errs) + (errs == 1 ? " error" : " errors"), t.error, "workbench.actions.view.problems"});
     if (warns) parts.push_back({std::to_string(warns) + (warns == 1 ? " warning" : " warnings"), t.warning, "workbench.actions.view.problems"});
-    if (!branch_.empty()) parts.push_back({fit(c, fontSmall_, branch_, 140) + (scm_.rows.empty() ? "" : "*"), t.muted, "workbench.view.scm"});
+    for (auto& [plugin, text] : statuses_) {
+        auto s = std::find_if(sides_.begin(), sides_.end(), [&, plugin = plugin](auto& x) { return x->plugin == plugin; });
+        parts.push_back({fit(c, fontSmall_, text, 150), t.muted, s == sides_.end() ? "" : (*s)->command});
+    }
     if (!e->doc->binary && isSvg(e->doc->path)) parts.push_back({e->pic.on ? "Edit as Text" : "Show Picture", t.accent, "picture.toggleSource"});
     if (e->pic.on) {
         if (std::string note = pictureNote(*e->doc); !note.empty()) parts.push_back({note, t.muted, ""});
@@ -1108,7 +1259,7 @@ void App::drawPill(Canvas& c) {
     int sel = 0;
     if (e->cursors.size() == 1 && e->main().hasSelection() && e->main().hi().line - e->main().lo().line < 5000) { std::string s = e->doc->slice(e->main().range()); for (size_t i = 0; i < s.size(); i = nextGrapheme(s, i)) sel++; }
     Pos h = e->main().head;
-    if (!e->pic.on) parts.push_back({e->cursors.size() > 1 ? std::to_string(e->cursors.size()) + " cursors" : e->doc->notebook ? "Cell " + std::to_string(cellIndex(*e) + 1) + " of " + std::to_string(e->doc->cells().size()) : std::to_string(h.line + 1) + ":" + std::to_string(visualColumn(e->doc->line(h.line), h.col, e->opt.tabSize) + 1) + (sel ? " (" + std::to_string(sel) + ")" : ""), t.text, "workbench.action.gotoLine"});
+    if (!e->drawn()) parts.push_back({e->cursors.size() > 1 ? std::to_string(e->cursors.size()) + " cursors" : e->doc->notebook ? "Cell " + std::to_string(cellIndex(*e) + 1) + " of " + std::to_string(e->doc->cells().size()) : std::to_string(h.line + 1) + ":" + std::to_string(visualColumn(e->doc->line(h.line), h.col, e->opt.tabSize) + 1) + (sel ? " (" + std::to_string(sel) + ")" : ""), t.text, "workbench.action.gotoLine"});
     float w = 16;
     for (auto& p : parts) w += c.measure(fontSmall_, p.text) + 16;
     float bh = 28;
@@ -1215,7 +1366,8 @@ void App::drawSearch(Canvas& c) {
     auto& t = theme();
     layer_ += 3;
     hots_.push_back({{0, 0, width_, height_}, layer_, [this](const Mouse&) { search_.open = false; focus_ = Focus::Editor; }, [](float, float) {}, false});
-    float w = std::min(820.f, width_ - 60), top = 56, headH = 48, rowH = 25;
+    float w = std::min(820.f, width_ - 60), top = 56, headH = search_.replace ? 88 : 48, rowH = 25;
+    const float fieldH = 32;
     Box b{(width_ - w) / 2, top, w, height_ - top - 48};
     // Rows: one header per file, then its hits.
     struct R { int hit; bool header; };
@@ -1234,12 +1386,23 @@ void App::drawSearch(Canvas& c) {
     float bx = b.right() - 12;
     auto btn = [&](const char* label, bool on, bool FindOptions::*f) { bx -= 28; toggle(c, {bx, b.y + 12, 26, 24}, label, on, [this, f] { search_.opt.*f = !(search_.opt.*f); startSearch(); }); };
     btn(".*", search_.opt.regex, &FindOptions::regex); btn("ab", search_.opt.wholeWord, &FindOptions::wholeWord); btn("Aa", search_.opt.matchCase, &FindOptions::matchCase);
-    drawField(c, *search_.query, {b.x + 20, b.y + 8, bx - b.x - 32, headH - 16}, "Search in " + root_.substr(root_.rfind('/') + 1), focus_ == Focus::Search, Focus::Search);
+    drawField(c, *search_.query, {b.x + 20, b.y + 8, bx - b.x - 32, fieldH}, "Search in " + root_.substr(root_.rfind('/') + 1), focus_ == Focus::Search, Focus::Search);
+    if (search_.replace) {
+        c.line(b.x + 1, b.y + 46, b.right() - 1, b.y + 46, t.border, 0.75f);
+        toggle(c, {b.right() - 12 - 78, b.y + 55, 78, 24}, "Replace All", false, [this] { run("search.action.replaceAll"); });
+        drawField(c, *search_.with, {b.x + 20, b.y + 51, w - 130, fieldH}, "Replace with", focus_ == Focus::SearchReplace, Focus::SearchReplace);
+    }
     if (typed) {
         c.line(b.x + 1, b.y + headH, b.right() - 1, b.y + headH, t.border, 0.75f);
         int n = (int)search_.hits.size();
         std::string sum = !search_.title.empty() ? search_.title : n ? std::to_string(n) + (n >= 5000 ? "+" : "") + (n == 1 ? " result in " : " results in ") + std::to_string(filesN) + (filesN == 1 ? " file" : " files") : search_.running ? "Searching\u2026" : "No results";
-        c.text(fontSmall_, b.x + 20, b.y + headH + 24, sum, search_.title.empty() ? t.muted : t.error);
+        if (search_.busy) sum = "Replacing\u2026";
+        else if (!search_.note.empty()) sum = search_.note + (n ? ".  " + sum : "");
+        float right = b.right() - 12;
+        toggle(c, {right - 60, b.y + headH + 7, 60, 24}, "Replace", search_.replace, [this] { search_.replace = !search_.replace; focus_ = search_.replace ? Focus::SearchReplace : Focus::Search; });
+        right -= 66;
+        if (!search_.note.empty() && !replaced_.empty()) { toggle(c, {right - 46, b.y + headH + 7, 46, 24}, "Undo", false, [this] { undoReplaced(); }); right -= 52; }
+        c.text(fontSmall_, b.x + 20, b.y + headH + 24, fit(c, fontSmall_, sum, right - b.x - 30), search_.title.empty() ? t.muted : t.error);
     }
     if (!rows.empty()) {
         static int lastSel = -1;
@@ -1254,6 +1417,26 @@ void App::drawSearch(Canvas& c) {
         search_.scroll = std::clamp(search_.scroll, 0.f, maxS);
         Box area{b.x + 1, b.y + headH + 34, w - 2, viewH};
         c.pushClip(area);
+        // Only a row under the mouse, or the chosen one, has buttons
+        auto actions = [&](float y, const char* label, std::function<bool(const SearchHit&)> which) {
+            float bw = c.measure(fontSmall_, label) + 14, x = b.right() - 14 - 24;
+            Box drop{x, y + 2, 22, rowH - 4}, swap{x - bw - 2, y + 2, bw, rowH - 4};
+            if (y < area.y || y + rowH > area.bottom()) return b.right() - 14;
+            if (hot(drop, [this, which](const Mouse&) {
+                for (auto& h : search_.hits) if (which(h)) search_.dropped.push_back(h);
+                std::erase_if(search_.hits, which);
+                touch();
+            })) c.rect(drop, t.border, 5);
+            closeIcon(c, drop, t.muted);
+            toggle(c, swap, label, false, [this, which] {
+                std::vector<SearchHit> v;
+                for (auto& h : search_.hits) if (which(h)) v.push_back(h);
+                replaceFound(v, false);
+            });
+            return swap.x - 6;
+        };
+        const Finder found(search_.query->doc->text(), search_.opt);
+        const std::string with = search_.with->doc->text();
         auto m = c.metrics(fontUi_), cm = c.metrics(fontCode_[0]);
         for (size_t i = std::max(0, int(search_.scroll / rowH)); i < rows.size(); i++) {
             float y = area.y + i * rowH - search_.scroll;
@@ -1262,6 +1445,7 @@ void App::drawSearch(Canvas& c) {
             if (rows[i].header) {
                 size_t sl = h.path.rfind('/');
                 float x = b.x + 20 + c.text(fontUiBold_, b.x + 20, y + (rowH + m.ascent - m.descent) / 2, sl == std::string::npos ? h.path : h.path.substr(sl + 1), t.text);
+                if (search_.replace && mouseIn_ && Box{b.x, y, w, rowH}.has(mouse_.x, mouse_.y)) actions(y, "Replace in File", [path = h.path](const SearchHit& x) { return x.path == path; });
                 if (sl != std::string::npos) c.text(fontSmall_, x + 10, y + (rowH + m.ascent - m.descent) / 2, h.path.substr(0, sl), t.muted);
                 continue;
             }
@@ -1270,21 +1454,44 @@ void App::drawSearch(Canvas& c) {
             Box vis{row.x, std::max(row.y, area.y), row.w, std::min(row.bottom(), area.bottom()) - std::max(row.y, area.y)};
             bool over = hot(vis, [this, idx](const Mouse&) { search_.sel = idx; focus_ = Focus::Search; listKey("enter"); });
             if (idx == search_.sel) c.rect(row, t.selection, 7); else if (over) c.rect(row, t.currentLine, 7);
+            float end = row.right();
+            if (search_.replace && (over || idx == search_.sel || (mouseIn_ && vis.has(mouse_.x, mouse_.y)))) end = actions(y, "Replace", [h](const SearchHit& x) { return x.path == h.path && x.line == h.line && x.start == h.start; });
             float base = y + (rowH + cm.ascent - cm.descent) / 2;
             std::string ln = std::to_string(h.line + 1);
             c.grid(fontCode_[0], b.x + 60 - ln.size() * cell_, base, cell_, ln, idx == search_.sel ? t.muted : t.faint);
-            // The stored text may start inside the line; find the match again to place its mark.
-            size_t from = h.start > 60 ? 1 : 0;
             std::string text = h.text;
             size_t lead = std::min(text.find_first_not_of(" \t"), text.size());
             int len = h.end - h.start;
-            size_t at = 0;
-            if (!from) at = h.start;
-            else { Finder f(search_.query->doc->text(), search_.opt); size_t a, z; if (f.next(text, std::min<size_t>(36, text.size()), a, z)) at = a; }
+            size_t at = std::min<size_t>(h.start - h.offset, text.size());
             lead = std::min(lead, at);
             std::string show = text.substr(lead);
             std::replace(show.begin(), show.end(), '\t', ' ');
-            int maxCols = std::max(8, int((row.right() - b.x - 80) / cell_));
+            int maxCols = std::max(8, int((end - b.x - 80) / cell_));
+            if (search_.replace) {  // what goes and what comes
+                size_t a, z;
+                std::vector<std::pair<int, int>> groups;
+                std::string next = with;
+                if (search_.opt.regex && found.next(text, at, a, z, &groups) && a == at) next = found.expand(with, text, groups);
+                for (size_t k = 0; (k = next.find('\n', k)) != next.npos; k += 3) next.replace(k, 1, "\u23ce");
+                std::replace(next.begin(), next.end(), '\t', ' ');
+                at -= lead;
+                size_t stop = std::min(at + len, show.size());
+                int col = 0;
+                auto part = [&](const std::string& s, const Color* back, bool gone) {
+                    std::string v = s.substr(0, byteFromVisual(s, maxCols - col, 4));
+                    if (v.empty()) return;
+                    float x = b.x + 76 + col * cell_, wide = visualColumn(v, v.size(), 4) * cell_;
+                    if (back) c.rect({x, y + 3, wide, rowH - 6}, back->alpha(0.28f), 3);
+                    c.grid(fontCode_[0], x, base, cell_, v, gone ? t.muted : t.text);
+                    if (gone) c.line(x, y + rowH / 2, x + wide, y + rowH / 2, t.muted);
+                    col += visualColumn(v, v.size(), 4);
+                };
+                part(show.substr(0, at), nullptr, false);
+                part(show.substr(at, stop - at), &t.deleted, true);
+                part(next, &t.added, false);
+                part(show.substr(stop), nullptr, false);
+                continue;
+            }
             size_t cut = byteFromVisual(show, maxCols, 4);
             show.resize(cut);
             at -= lead;
@@ -1308,7 +1515,7 @@ void App::drawSuggest(Canvas& c) {
     }
     w = std::min(w, 520.f);
     float h = rows * rowH + 10;
-    float x = p.textX + (float)(visualColumn(e->doc->line(sug_.start.line), sug_.start.col, e->opt.tabSize) * cell_ - e->scrollX) - 40;
+    float x = p.textX + spotOf(*e, e->doc->clamp(sug_.start)).first - (float)e->scrollX - 40;
     x = std::clamp(x, 8.f, std::max(8.f, width_ - w - 10));
     float y = caret_.y + lineH_ + 5;
     if (y + h > height_ - 8 && caret_.y - h - 5 > 0) y = caret_.y - h - 5;
@@ -1363,7 +1570,8 @@ void App::drawHover(Canvas& c) {
     auto& p = pane();
     auto* e = editor();
     Pos at = e->doc->clamp(hover_.at);
-    float ax = p.textX + (float)(visualColumn(e->doc->line(at.line), at.col, e->opt.tabSize) * cell_ - e->scrollX), ay = p.code.y + (float)(lineTop(*e, at.line) - e->scrollY);
+    auto [spotX, spotY] = spotOf(*e, at);
+    float ax = p.textX + spotX - (float)e->scrollX, ay = p.code.y + (float)(spotY - e->scrollY);
     if (ay < p.code.y - lineH_ || ay > p.code.bottom()) return;
     struct L { std::string s; Color col; bool code; };
     std::vector<L> lines, below;
@@ -1396,29 +1604,16 @@ void App::drawHover(Canvas& c) {
     if (pv && !pv->busy && !pv->error.empty()) wrap(pv->error, t.error, false);
     for (auto& g : hover_.diags) wrap(g.message + (g.source.empty() ? "" : "  (" + g.source + (g.code.empty() ? "" : " " + g.code) + ")"), g.severity == Severity::Error ? t.error : g.severity == Severity::Warning ? t.warning : t.info, false);
     if (!hover_.text.empty()) { if (!lines.empty()) lines.push_back({"", t.text, false}); wrap(hover_.text, t.text, true); }
-    auto& g = hover_.git;
     struct Act { std::string label; std::function<void()> f; };
     std::vector<Act> acts;
-    if (g.on) {
+    if (!hover_.diags.empty() && provider(*e->doc, "codeActionProvider")) acts.push_back({"Quick fix  " + keyLabel(keyFor("editor.action.quickFix")), [this] { if (auto* x = editor()) { x->setCursor(hover_.at); quickFix(); } }});
+    if (!hover_.cards.empty()) {
         // Built like the text above, then set apart with a line.
         std::swap(lines, below);
-        std::string path = e->doc->path;
-        if (g.local) {
-            wrap(g.old.empty() ? "Added, not committed yet" : "Not committed yet. Before:", t.muted, false);
-            for (size_t i = 0; i < g.old.size() && i < 12; i++) lines.push_back({g.old[i].substr(0, 200), t.deleted, true});
-            if (g.old.size() > 12) lines.push_back({"\u2026 " + std::to_string(g.old.size() - 12) + " more lines", t.muted, false});
-            acts.push_back({"Revert", [this] { if (auto* x = editor()) { x->setCursor({hover_.at.line, 0}); revertChange(); } }});
-            acts.push_back({"Show changes", [this, path] { showChanges(path); }});
-        } else {
-            auto k = g.commit;
-            wrap(k.author + ", " + timeAgo(k.time, time(nullptr)) + "  (" + timeText(k.time) + ")", t.accent, false);
-            std::string message = k.body.empty() ? k.subject : k.body;
-            size_t cut = 0;
-            for (int n = 0; n < 9 && cut != std::string::npos; n++) cut = message.find('\n', cut + 1);
-            wrap(cut == std::string::npos ? message : message.substr(0, cut) + "\n\u2026", t.text, false);
-            acts.push_back({"Commit " + k.hash.substr(0, 8), [this, path, k, n = g.orig] { showCommit(dirName(path), k.hash, k.path, n); }});
-            acts.push_back({"File history", [this, path] { history(path); }});
-            acts.push_back({"Copy hash", [this, h = k.hash] { platform_.setClipboard(h); toast("Commit hash copied"); }});
+        for (auto& [plugin, all] : hover_.cards) for (auto& k : all) {
+            if (k.kind == NIB_PART_BUTTON) acts.push_back({k.text, [this, plugin = plugin, id = k.id, doc = e->doc] { eachHost([&](auto& h) { h.tell(plugin, NIB_CARD, id, 0, "", doc.get(), hover_.at); }); }});
+            else if (k.flags & NIB_PART_CODE) lines.push_back({k.text, plugColour(k.colour), true});
+            else wrap(k.text, plugColour(k.colour), false);
         }
         std::swap(lines, below);
     }
@@ -1427,7 +1622,7 @@ void App::drawHover(Canvas& c) {
     for (auto& k : acts) actW += c.measure(fontSmall_, k.label) + 22;
     w = std::min(std::max(w, actW - 8), maxW - 28);
     for (auto& l : lines) w = std::max(w, c.measure(l.code ? fontCode_[0] : fontUi_, l.s));
-    float lh = 20, low = g.on ? below.size() * lh + 28 : 0, h = lines.size() * lh + 20, iw = 0, ih = 0, pad = 0;
+    float lh = 20, low = acts.empty() ? 0 : below.size() * lh + 28, h = lines.size() * lh + 20, iw = 0, ih = 0, pad = 0;
     if (pv && pv->image) {
         float fit = std::min({1.f, (std::min(720.f, width_ - 40) - 40) / pv->w, std::max(120.f, height_ * 0.55f) / pv->h});
         iw = pv->w * fit; ih = pv->h * fit;
@@ -1436,7 +1631,7 @@ void App::drawHover(Canvas& c) {
         h += ih + 2 * pad + (lines.empty() ? 0 : 8);
     }
     float split = lines.empty() && iw == 0 ? 0 : 13;
-    if (g.on) h += low + split;
+    if (low > 0) h += low + split;
     w += 28;
     float y = ay - h - 4;
     if (y < 8) y = ay + lineH_ + 4;
@@ -1455,7 +1650,7 @@ void App::drawHover(Canvas& c) {
         top += ih + 2 * pad + 8;
     }
     for (size_t i = 0; i < lines.size(); i++) c.text(lines[i].code ? fontCode_[0] : fontUi_, x + 14, top + i * lh + (lh + m.ascent - m.descent) / 2, lines[i].s, lines[i].col);
-    if (g.on) {
+    if (low > 0) {
         float b = y + h - 10 - low;
         if (split > 0) c.line(x + 14, b - 7, x + w - 14, b - 7, t.border, 0.75f);
         c.pushClip({x + 8, b, w - 16, low + 4});
@@ -1541,7 +1736,7 @@ void App::mouseDown(const Mouse& m) {
         dragCell_ = cellAt(p, m.x);
         if (m.cmd && !m.alt) { e->setCursor(at); definition(at); return; }
         if (m.clicks == 2 && e->doc->view) { openFromView(at.line); return; }
-        if (m.shift && m.alt) { drag_ = Drag::Column; dragAnchor_ = e->main().anchor; dragCell_ = visualColumn(e->doc->line(dragAnchor_.line), dragAnchor_.col, e->opt.tabSize); mouseDrag(m); return; }
+        if (m.shift && m.alt) { drag_ = Drag::Column; dragAnchor_ = e->main().anchor; dragCell_ = spotOf(*e, dragAnchor_).first / cell_; mouseDrag(m); return; }
         if (m.x < p.textX - 6 || m.clicks >= 3) {  // gutter or triple click selects lines
             drag_ = Drag::Line;
             if (m.shift) at = std::min(at, e->main().anchor);
@@ -1612,14 +1807,14 @@ void App::mouseDrag(const Mouse& m) {
         e->cursors = {at.line < dragAnchor_.line ? Cursor{hi, lo, -1} : Cursor{lo, hi, -1}};
         e->primary = 0;
     } else if (drag_ == Drag::Column) {
-        e->columnSelect(dragAnchor_, dragCell_, {lineAtY(*e, m.y - p.code.y + e->scrollY), 0}, std::round(cellAt(p, m.x)));
+        e->columnSelect(dragAnchor_, dragCell_, at, std::round(cellAt(p, m.x)));
     }
     // Keep scrolling while the pointer is outside the text.
     if (m.y < p.code.y) e->targetY -= lineH_; else if (m.y > p.code.bottom()) e->targetY += lineH_;
     float wide = e->doc->notebook ? p.cellEnd : p.box.right() - 16;
     if (m.x > wide) e->targetX += cell_ * 2; else if (m.x < p.textX) e->targetX = std::max(0.0, e->targetX - cell_ * 2);
 }
-static bool copies(const Mouse& m) { return m.alt || (sys::kWindows && m.cmd); }
+static bool copies(const Mouse& m) { return m.alt || (!sys::kMac && m.cmd); }
 void App::mouseUp(const Mouse& m) {
     mouse_ = m;
     bool item = drag_ == Drag::Item;
@@ -1749,7 +1944,7 @@ void App::mouseMove(const Mouse& m) {
         auto* e = editor();
         Pos at = e ? posAt(pane(), m.x, m.y) : Pos{};
         bool same = hover_.shot.kind != TexShot::None && hover_.shot.range.start <= at && at <= hover_.shot.range.end;
-        if (e && hover_.git.on && hover_.text.empty() && hover_.diags.empty() && hover_.preview.empty() && at.line == hover_.at.line) same = true;
+        if (e && !hover_.cards.empty() && hover_.text.empty() && hover_.diags.empty() && hover_.preview.empty() && at.line == hover_.at.line) same = true;
         if (!same && (at.line != hover_.at.line || std::abs(at.col - hover_.at.col) > 12)) { hover_.open = false; hover_.seq++; }
     }
     touch();
@@ -1767,14 +1962,15 @@ void App::mouseMove(const Mouse& m) {
         Pos at = posAt(p, mouse_.x, mouse_.y);
         // Only when really on a character, not in the empty space around the text.
         double cell = cellAt(p, mouse_.x), y = mouse_.y - p.code.y + e->scrollY;
-        auto& s = e->doc->line(at.line);
-        if (y > textHeight(*e) || cell > visualColumn(s, s.size(), e->opt.tabSize) || trim(e->doc->slice(e->wordAt(at))).empty()) {
-            // Beside the text there is only git to ask.
-            if (y > textHeight(*e) || !config_.settings.gitBlameHover) return;
+        auto [line, row] = rowAtY(*e, y);
+        double ends = e->wrap.cell(*e->doc, {line, e->wrap.end(*e->doc, line, row)}, row, e->opt.tabSize);
+        if (y > textHeight(*e) || cell > ends || trim(e->doc->slice(e->wordAt(at))).empty()) {
+            // Beside the text there are only plugins to ask.
+            if (y > textHeight(*e)) return;
             resetHover();
             hover_.at = at;
             hover_.x = mouse_.x;
-            hoverGit(*e->doc, at.line);
+            eachHost([&](auto& h) { h.hover(*e->doc, at, hover_.seq, false); });
             return;
         }
         requestHover(at, true);

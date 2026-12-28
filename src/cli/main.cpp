@@ -6,6 +6,9 @@
 #include <thread>
 #ifdef _WIN32
 #include "../win/win.h"
+#elif !defined(__APPLE__)
+#include "../linux/desktop.h"
+#include "../linux/paths.h"
 #else
 #include <mach-o/dyld.h>
 #include <spawn.h>
@@ -51,6 +54,19 @@ static bool start(const std::vector<std::string>& args, std::string& error) {
     CloseHandle(p.hThread);
     CloseHandle(p.hProcess);
     return true;
+}
+#elif !defined(__APPLE__)
+using paths::variable;
+static std::string stateFolder() { return paths::state(); }
+static void allowFront(const std::string&) {}
+static bool start(const std::vector<std::string>& args, std::string& error) {
+    unsetenv("NIB_WINDOW");
+    const std::string image = paths::image();
+    std::vector<std::string> argv = {image.empty() ? dirName(dirName(paths::self())) + "/Nib" : image};
+    argv.insert(argv.end(), args.begin(), args.end());
+    if (desktop::start(argv)) return true;
+    error = "cannot start " + argv[0];
+    return false;
 }
 #else
 static std::string variable(const char* name) { const char* v = getenv(name); return v ? v : ""; }

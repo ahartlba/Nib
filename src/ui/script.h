@@ -9,6 +9,7 @@
 //   ["until", "text that must appear in the state", 5000]  ["click", x, y, "shift+alt", clicks]
 //   ["idle", 8000] until no program runs in the terminals
 //   ["drag", x0, y0, x1, y1, "shift+alt"]  ["move", x, y, "cmd"]  ["wheel", n, "ctrl", precise]  ["pinch", 0.1]  ["scroll", dx, dy]  ["state", "file.json"]
+//   ["clock", "name"] prints the time, ["time", "name", step, n] how long a step and the frame after it take: half of them, and 99 of 100
 //   ["expect", "key", "value"]  ["dark", 1]  ["size", w, h]  ["answer", 0]
 struct ScriptHost {
     float w, h;
@@ -25,11 +26,12 @@ public:
     int step(double now);  // to be called about 120 times per second; the exit code once it is done, else -1
 
 private:
+    int perform(std::vector<Json> step, const std::function<void(Canvas&)>& draw);
     App& app_;
     ScriptHost host_;
     Json steps_;
     size_t at_ = 0;
-    double waitUntil_ = 0, nextTick_ = 0, nextLook_ = 0;
+    double now_ = 0, waitUntil_ = 0, nextTick_ = 0, nextLook_ = 0;
     std::map<std::string, std::string> seen_;
     std::string waitFor_;
     bool idle_ = false;

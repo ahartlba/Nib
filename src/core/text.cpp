@@ -97,10 +97,9 @@ size_t byteFromUtf16(std::string_view s, int u) {
     return i;
 }
 
-int visualColumn(std::string_view s, size_t byte, int tab) {
-    int col = 0;
+int visualColumn(std::string_view s, size_t byte, int tab, size_t from, int col) {
     byte = std::min(byte, s.size());
-    for (size_t i = 0; i < byte;) {
+    for (size_t i = from; i < byte;) {
         if (s[i] == '\t') { col += tab - col % tab; i++; continue; }
         size_t n = nextGrapheme(s, i);
         col += n == i + 1 ? 1 : graphemeCells(s, i, n);
@@ -108,9 +107,8 @@ int visualColumn(std::string_view s, size_t byte, int tab) {
     }
     return col;
 }
-size_t byteFromVisual(std::string_view s, double cell, int tab) {
-    int col = 0;
-    for (size_t i = 0; i < s.size();) {
+size_t byteFromVisual(std::string_view s, double cell, int tab, size_t from, int col) {
+    for (size_t i = from; i < s.size();) {
         size_t n = s[i] == '\t' ? i + 1 : nextGrapheme(s, i);
         int w = s[i] == '\t' ? tab - col % tab : n == i + 1 ? 1 : graphemeCells(s, i, n);
         if (cell < col + w * 0.5) return i;

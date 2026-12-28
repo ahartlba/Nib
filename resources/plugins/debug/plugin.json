@@ -1,0 +1,38 @@
+{
+  "name": "debug",
+  "title": "Debugger",
+  "description": "Stops C, C++ and Python programs at breakpoints, steps through them and shows their variables",
+  "version": "1.0.0",
+  "api": 1,
+  "start": ["always"],
+  "gutter": "Set or Remove a Breakpoint",
+  "panel": { "title": "Debugger", "icon": "debug", "command": "workbench.view.debug" },
+  "commands": [
+    { "id": "workbench.action.debug.start", "title": "Debug: Start or Continue" },
+    { "id": "workbench.action.debug.selectandstart", "title": "Debug: Choose What to Start…" },
+    { "id": "workbench.action.debug.stop", "title": "Debug: Stop" },
+    { "id": "workbench.action.debug.restart", "title": "Debug: Start Again" },
+    { "id": "workbench.action.debug.pause", "title": "Debug: Pause" },
+    { "id": "workbench.action.debug.stepOver", "title": "Debug: Step Over" },
+    { "id": "workbench.action.debug.stepInto", "title": "Debug: Step Into" },
+    { "id": "workbench.action.debug.stepOut", "title": "Debug: Step Out" },
+    { "id": "editor.debug.action.toggleBreakpoint", "title": "Debug: Set or Remove a Breakpoint" },
+    { "id": "editor.debug.action.conditionalBreakpoint", "title": "Debug: Breakpoint With a Condition…" },
+    { "id": "workbench.debug.viewlet.action.removeAllBreakpoints", "title": "Debug: Remove All Breakpoints" },
+    { "id": "workbench.debug.viewlet.action.addWatchExpression", "title": "Debug: Watch an Expression…" },
+    { "id": "workbench.debug.action.toggleRepl", "title": "Debug: Show Output" },
+    { "id": "editor.debug.action.runToCursor", "title": "Debug: Run to the Caret" }
+  ],
+  "keybindings": [
+    { "key": "f5", "windows": "f5", "command": "workbench.action.debug.start" },
+    { "key": "shift+f5", "windows": "shift+f5", "command": "workbench.action.debug.stop", "when": "debug.running" },
+    { "key": "shift+cmd+f5", "windows": "ctrl+shift+f5", "command": "workbench.action.debug.restart", "when": "debug.running" },
+    { "key": "f6", "windows": "f6", "command": "workbench.action.debug.pause", "when": "debug.running" },
+    { "key": "f9", "windows": "f9", "command": "editor.debug.action.toggleBreakpoint", "when": "editorTextFocus" },
+    { "key": "shift+f9", "windows": "shift+f9", "command": "editor.debug.action.conditionalBreakpoint", "when": "editorTextFocus" },
+    { "key": "f10", "windows": "f10", "command": "workbench.action.debug.stepOver", "when": "debug.running" },
+    { "key": "f11", "windows": "f11", "command": "workbench.action.debug.stepInto", "when": "debug.running" },
+    { "key": "shift+f11", "windows": "shift+f11", "command": "workbench.action.debug.stepOut", "when": "debug.running" }
+  ],
+  "settings": { "debug.lldbDap": [], "debug.pythonAdapter": [], "debug.buildFirst": true, "debug.justMyCode": true, "debug.allowBreakpointsEverywhere": false }
+}

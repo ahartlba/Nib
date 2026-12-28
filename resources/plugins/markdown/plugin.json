@@ -1,0 +1,17 @@
+{
+  "name": "markdown",
+  "title": "Markdown Preview",
+  "description": "Shows a Markdown file formatted, with pictures and formulas, while you write it",
+  "version": "1.0.0",
+  "api": 1,
+  "start": ["language:markdown"],
+  "commands": [
+    { "id": "markdown.showPreview", "title": "Markdown: Show Preview" },
+    { "id": "markdown.showPreviewToSide", "title": "Markdown: Show Preview Beside the Text" }
+  ],
+  "keybindings": [
+    { "key": "cmd+shift+v", "windows": "ctrl+shift+v", "command": "markdown.showPreview", "when": "editorLangId=markdown || markdownPageFocus" },
+    { "key": "cmd+k v", "windows": "ctrl+k v", "command": "markdown.showPreviewToSide", "when": "editorLangId=markdown" }
+  ],
+  "settings": { "markdown.preview.scrollWithEditor": true }
+}

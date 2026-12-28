@@ -1,0 +1,29 @@
+{
+  "name": "tests",
+  "title": "Tests",
+  "description": "Finds and runs tests with pytest, unittest and CTest",
+  "version": "1.0.0",
+  "api": 1,
+  "start": ["always"],
+  "panel": { "title": "Tests", "icon": "tests", "command": "workbench.view.testing.focus" },
+  "commands": [
+    { "id": "testing.runAll", "title": "Tests: Run All" },
+    { "id": "testing.runCurrentFile", "title": "Tests: Run Those in This File" },
+    { "id": "testing.runAtCursor", "title": "Tests: Run the One at the Caret" },
+    { "id": "testing.reRunFailTests", "title": "Tests: Run Failed Ones Again" },
+    { "id": "testing.reRunLastRun", "title": "Tests: Repeat Last Run" },
+    { "id": "testing.cancelRun", "title": "Tests: Stop" },
+    { "id": "testing.showMostRecentOutput", "title": "Tests: Show Output" },
+    { "id": "testing.refreshTests", "title": "Tests: Look for Tests Again" }
+  ],
+  "keybindings": [
+    { "key": "cmd+; a", "windows": "ctrl+; a", "command": "testing.runAll" },
+    { "key": "cmd+; f", "windows": "ctrl+; f", "command": "testing.runCurrentFile" },
+    { "key": "cmd+; c", "windows": "ctrl+; c", "command": "testing.runAtCursor" },
+    { "key": "cmd+; e", "windows": "ctrl+; e", "command": "testing.reRunFailTests" },
+    { "key": "cmd+; l", "windows": "ctrl+; l", "command": "testing.reRunLastRun" },
+    { "key": "cmd+; cmd+x", "windows": "ctrl+; ctrl+x", "command": "testing.cancelRun" },
+    { "key": "cmd+; cmd+o", "windows": "ctrl+; ctrl+o", "command": "testing.showMostRecentOutput" }
+  ],
+  "settings": { "testing.python": "auto", "testing.saveBeforeTest": true, "testing.buildFirst": true, "testing.exclude": ["node_modules", "third_party", "vendor", "_deps"] }
+}

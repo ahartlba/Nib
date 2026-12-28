@@ -1,5 +1,6 @@
 #include "texlint.h"
 #include <algorithm>
+#include <cstdlib>
 #include <map>
 #include "programs.h"
 #include "system.h"

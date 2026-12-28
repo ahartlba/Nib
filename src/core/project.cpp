@@ -69,10 +69,85 @@ void indexFiles(const std::string& root, std::vector<std::string> ex, std::funct
     });
 }
 
+static const char kBom[] = "\xEF\xBB\xBF";
+void keepLine(SearchHit& h, const std::string& line) {
+    h.offset = h.start > 60 ? (int)prevGrapheme(line, h.start - 40) : 0;
+    h.text = line.substr(h.offset, 240);
+}
+void searchText(const std::string& path, const std::string& t, const Finder& f, size_t limit, std::vector<SearchHit>& out) {
+    limit += out.size();
+    int ln = 0;
+    for (size_t b = startsWith(t, kBom) ? 3 : 0; b <= t.size() && out.size() < limit; ln++) {
+        size_t e = std::min(t.find('\n', b), t.size());
+        std::string line = t.substr(b, e - b);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        size_t s, z, at = 0;
+        while (out.size() < limit && f.next(line, at, s, z)) {
+            out.push_back({path, ln, (int)s, (int)z, ""});
+            keepLine(out.back(), line);
+            at = z;
+        }
+        b = e + 1;
+    }
+}
+std::vector<HitEdit> replaceHits(const std::string& line, const SearchHit* h, const SearchHit* last, const Finder& f, const std::string& with, bool regex) {
+    std::vector<HitEdit> out;
+    std::vector<std::pair<int, int>> groups;
+    size_t s, z, at = 0;
+    // From the start of the line on, as the search went
+    while (h != last && f.next(line, at, s, z, &groups)) {
+        while (h != last && h->start < (int)s) h++;
+        if (h != last && h->start == (int)s) {
+            if (h->end == (int)z && (int)line.size() >= h->offset && !line.compare(h->offset, 240, h->text)) out.push_back({(int)s, (int)z, regex ? f.expand(with, line, groups) : with});
+            h++;
+        }
+        at = z;
+    }
+    return out;
+}
+void replaceInFiles(const std::string& root, std::map<std::string, std::vector<SearchHit>> all, std::string query, FindOptions opt, std::string with, std::function<void(std::vector<FileReplaced>)> done) {
+    std::thread([=, all = std::move(all)] {
+        Finder f(query, opt);
+        std::vector<FileReplaced> result;
+        for (auto& [path, hits] : all) {
+            FileReplaced r;
+            r.path = path;
+            if (sys::readFile(root + "/" + path, r.before, r.error)) {
+                const std::string& t = r.before;
+                size_t copied = 0, b = startsWith(t, kBom) ? 3 : 0;
+                int ln = 0;
+                for (size_t i = 0; i < hits.size() && b <= t.size(); ln++) {
+                    size_t e = std::min(t.find('\n', b), t.size()), k = i;
+                    while (k < hits.size() && hits[k].line == ln) k++;
+                    if (k > i) {
+                        std::string line = t.substr(b, e - b);
+                        if (!line.empty() && line.back() == '\r') line.pop_back();
+                        for (auto& x : replaceHits(line, &hits[i], hits.data() + k, f, with, opt.regex)) {
+                            r.after.append(t, copied, b + x.start - copied);
+                            r.after += x.text;
+                            copied = b + x.end;
+                            r.count++;
+                            r.edits.push_back({{{ln, x.start}, {ln, x.end}}, std::move(x.text)});
+                        }
+                        i = k;
+                    }
+                    b = e + 1;
+                }
+                r.after.append(t, copied);
+                r.skipped = (int)hits.size() - r.count;
+                if (r.count && r.after != r.before && !sys::saveFile(root + "/" + path, r.after, r.error)) r.count = 0;
+            }
+            if (!r.count) { r.before.clear(); r.after.clear(); r.edits.clear(); }
+            result.push_back(std::move(r));
+        }
+        postMain([done, result = std::move(result)]() mutable { done(std::move(result)); });
+    }).detach();
+}
+
 std::shared_ptr<SearchJob> searchFiles(const std::string& root, std::vector<std::string> files, std::string q, FindOptions opt,
-                                       std::function<void(std::vector<SearchHit>, bool)> batch, int limit) {
+                                       std::function<void(std::vector<SearchHit>, bool)> batch, int limit, std::map<std::string, std::string> open) {
     auto job = std::make_shared<SearchJob>();
-    std::thread([=, files = std::move(files)] {
+    std::thread([=, files = std::move(files), open = std::move(open)] {
         std::atomic<size_t> next{0};
         std::atomic<int> total{0};
         auto work = [&] {
@@ -85,6 +160,12 @@ std::shared_ptr<SearchJob> searchFiles(const std::string& root, std::vector<std:
             };
             for (size_t i; (i = next++) < files.size() && !job->cancel && total < limit;) {
                 std::string p = root + "/" + files[i];
+                if (auto known = open.find(files[i]); known != open.end()) {
+                    size_t before = hits.size();
+                    searchText(files[i], known->second, f, limit - total, hits);
+                    total += int(hits.size() - before);
+                    continue;
+                }
                 if (auto info = sys::fileInfo(p); !info || !info->regular || info->size > (isNotebook(p) ? 64 : 4) << 20) continue;
                 std::string t = readTextFile(p);
                 if (t.find('\0') != std::string::npos) continue;
@@ -93,22 +174,9 @@ std::shared_ptr<SearchJob> searchFiles(const std::string& root, std::vector<std:
                     for (auto& l : notebookLines(std::move(t))) { cells += Notebook::marker(l) ? "" : l; cells += '\n'; }
                     t = std::move(cells);
                 }
-                int ln = 0;
                 size_t before = hits.size();
-                for (size_t b = 0; b <= t.size() && total < limit; ln++) {
-                    size_t e = std::min(t.find('\n', b), t.size());
-                    std::string line = t.substr(b, e - b);
-                    if (!line.empty() && line.back() == '\r') line.pop_back();
-                    size_t s, z, at = 0;
-                    while (f.next(line, at, s, z)) {
-                        // Keep long lines short around the match.
-                        size_t from = s > 60 ? prevGrapheme(line, s - 40) : 0;
-                        hits.push_back({files[i], ln, (int)s, (int)z, line.substr(from, 240)});
-                        at = z;
-                        if (++total >= limit) break;
-                    }
-                    b = e + 1;
-                }
+                searchText(files[i], t, f, limit - total, hits);
+                total += int(hits.size() - before);
                 if (hits.size() > before && hits.size() > 50) flush();
             }
             flush();
@@ -121,24 +189,24 @@ std::shared_ptr<SearchJob> searchFiles(const std::string& root, std::vector<std:
     return job;
 }
 
-std::vector<char> diffMarks(const std::vector<std::string>& a, const Document& doc, std::vector<int>* from) {
-    int n = (int)a.size(), m = doc.lineCount();
-    std::vector<char> marks(m, Document::None);
+std::vector<char> diffMarks(const std::vector<std::string>& a, const std::vector<std::string>& doc, std::vector<int>* from) {
+    int n = (int)a.size(), m = (int)doc.size();
+    std::vector<char> marks(m, LineMark::None);
     int s = 0;
-    while (s < n && s < m && a[s] == doc.line(s)) s++;
-    while (n > s && m > s && a[n - 1] == doc.line(m - 1)) n--, m--;
+    while (s < n && s < m && a[s] == doc[s]) s++;
+    while (n > s && m > s && a[n - 1] == doc[m - 1]) n--, m--;
     int N = n - s, M = m - s;
     if (from) {
-        from->assign(doc.lineCount(), -1);
+        from->assign((int)doc.size(), -1);
         for (int i = 0; i < s; i++) (*from)[i] = i;
-        for (int i = m; i < doc.lineCount(); i++) (*from)[i] = n + i - m;
+        for (int i = m; i < (int)doc.size(); i++) (*from)[i] = n + i - m;
     }
     std::vector<char> del(N, 1), add(M, 1);
     // Myers diff on hashed lines, with a cap so huge rewrites stay fast.
     std::hash<std::string> h;
     std::vector<size_t> x(N), y(M);
     for (int i = 0; i < N; i++) x[i] = h(a[s + i]);
-    for (int i = 0; i < M; i++) y[i] = h(doc.line(s + i));
+    for (int i = 0; i < M; i++) y[i] = h(doc[s + i]);
     int cap = std::min(N + M, 1500), off = cap + 1;
     std::vector<int> v(2 * cap + 3, 0);
     std::vector<std::vector<int>> trace;
@@ -173,9 +241,14 @@ std::vector<char> diffMarks(const std::vector<std::string>& a, const Document& d
         while (i < N && del[i]) i++;
         while (j < M && add[j]) j++;
         int dn = i - di, an = j - dj;
-        for (int k = 0; k < an; k++) marks[s + dj + k] = dn ? Document::Modified : Document::Added;
-        if (dn && !an && !marks.empty()) { char& c = marks[std::min(s + j, (int)marks.size() - 1)]; if (c == Document::None) c = Document::DeletedAbove; }
+        for (int k = 0; k < an; k++) marks[s + dj + k] = dn ? LineMark::Modified : LineMark::Added;
+        if (dn && !an && !marks.empty()) { char& c = marks[std::min(s + j, (int)marks.size() - 1)]; if (c == LineMark::None) c = LineMark::DeletedAbove; }
         if (!dn && !an) { if (from && j < M) (*from)[s + j] = s + i; i++, j++; }
     }
     return marks;
+}
+bool isPicture(const std::string& path) {
+    static const std::set<std::string> known = {"png", "apng", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif", "ico", "icns", "tga", "psd", "jp2", "exr", "hdr"};
+    size_t dot = path.rfind('.'), slash = path.rfind('/');
+    return dot != std::string::npos && (slash == std::string::npos || dot > slash) && known.count(lower(path.substr(dot + 1))) > 0;
 }

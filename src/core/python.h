@@ -12,4 +12,5 @@ struct PythonEnv {
 };
 std::string pythonRoot(const std::string& file, const std::string& workspace);  // nearest folder that looks like a Python project
 PythonEnv pythonEnv(const std::string& root);
+std::string projectPython(const std::string& file, const std::string& workspace);  // the program that runs it, or ""
 std::string pythonVersionIn(const std::string& text);  // first "3.x" in a text

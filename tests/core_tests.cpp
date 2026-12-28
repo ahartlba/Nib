@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <set>
 #include <cmath>
 #include <chrono>
@@ -13,14 +14,17 @@
 #include "editor.h"
 #include "lisplint.h"
 #include "lsp.h"
+#include "snippet.h"
 #include "formula.h"
 #include "git.h"
 #include "grid.h"
+#include "plugins.h"
 #include "project.h"
 #include "programs.h"
 #include "python.h"
 #include "system.h"
 #include "terminal.h"
+#include "unsaved.h"
 #include "texlint.h"
 #include "texpreview.h"
 #include "text.h"
@@ -152,6 +156,66 @@ static void testEditing() {
         e->undo(); EQ(e->doc->text(), "ab"); e->undo(); EQ(e->doc->text(), ""); CHECK(!e->doc->dirty());
     }
 }
+static void testSnippets() {
+    auto show = [](const std::string& body, SnippetVars v = {}) {
+        auto s = parseSnippet(body, v);
+        std::string r = s.text + " |";
+        for (auto& p : s.stops) r += " " + std::to_string(p.number) + ":" + s.text.substr(p.from, p.to - p.from) + "@" + std::to_string(p.from);
+        return r;
+    };
+    EQ(show("for (${1:i} = 0; $1 < ${2:n}; $1++) $0"), "for (i = 0; i < n; i++)  | 1:i@5 1:i@12 2:n@16 1:i@19 0:@24");
+    EQ(show("$1 ${1:late}"), "late late | 1:late@0 1:late@5 0:@9");
+    EQ(show("a\\$1 \\} \\\\ $ $$ ${"), "a$1 } \\ $ $$ ${ | 0:@15");
+    EQ(show("${1:f(${2:x}, ${3})}"), "f(x, ) | 1:f(x, )@0 2:x@2 3:@5 0:@6");
+    EQ(show("${1|one,two\\,b|}!"), "one! | 1:one@0 0:@4");
+    CHECK(parseSnippet("${1|one,two\\,b|}").choices[0].second == std::vector<std::string>({"one", "two,b"}));
+    EQ(show("${1:$1}"), " | 1:@0 1:@0 0:@0");  // refers to itself
+    EQ(show("${NAME} ${EMPTY:other ${1:x}} $NOPE", [](const std::string& n) -> std::optional<std::string> { if (n == "NAME") return "Nib"; if (n == "EMPTY") return ""; return {}; }), "Nib other x NOPE | 1:x@10 0:@16");
+    EQ(show("${TM_FILENAME/(.*)/${1:/upcase}/}!", [](const std::string&) -> std::optional<std::string> { return "a.c"; }), "a.c! | 0:@4");
+    EQ(show("${1:unclosed"), "${1:unclosed | 0:@12");
+
+    auto d = Document::fromText("a.c", "  x\n  x");
+    Editor e(d);
+    e.opt.tabSize = 2;
+    e.setCursor({0, 3});
+    e.addCursor(Cursor::at({1, 3}));
+    e.insertSnippet(1, "if ($1) {\n\t$2\n}$1");  // at both cursors at once
+    EQ(d->text(), "  if () {\n    \n  }\n  if () {\n    \n  }");
+    CHECK(e.cursors.size() == 4 && e.inSnippet());
+    e.type("ab");
+    e.nextStop(1);
+    e.type("c;");
+    EQ(d->text(), "  if (ab) {\n    c;\n  }ab\n  if (ab) {\n    c;\n  }ab");
+    e.nextStop(-1);
+    CHECK(e.main().hasSelection() && d->slice(e.main().range()) == "ab");
+    e.type("z");
+    e.nextStop(1); e.nextStop(1);
+    EQ(d->text(), "  if (z) {\n    c;\n  }z\n  if (z) {\n    c;\n  }z");
+    CHECK(!e.inSnippet() && e.cursors.size() == 2 && e.main().head == Pos({2, 4}));
+    // Places that touch, and undo
+    d = Document::fromText("a.txt", "");
+    Editor f(d);
+    f.insertSnippet(0, "$1$2$3.");
+    for (auto* s : {"one", "two", "three"}) { f.insertRaw(s); f.nextStop(1); }
+    EQ(d->text(), "onetwothree.");
+    d = Document::fromText("a.txt", "keep ");
+    Editor g(d);
+    g.setCursor({0, 5});
+    g.insertSnippet(0, "${1:a} ${2:b}");
+    g.undo();
+    CHECK(d->text() == "keep " && !g.inSnippet());
+
+    std::string err;
+    auto list = readSnippets(Json::parse(R"({"A": {"prefix": ["a", "aa"], "body": ["x", "y"], "description": "d"}, "B": {"prefix": "b", "body": "z", "scope": "c, python"}, "bad": 1})", &err), "cpp");
+    CHECK(list.size() == 2 && list[1].prefix == "aa" && list[1].body == "x\ny" && list[0].detail == "d");
+    CHECK(readSnippets(Json::parse(R"({"B": {"prefix": "b", "body": "z", "scope": "c, python"}})"), "python").size() == 1);
+    // Those that come with Nib
+    for (auto* l : {"c", "cpp", "python", "commonlisp", "latex"}) {
+        Json j = Json::parse(readTextFile(std::string(RES "/snippets/") + l + ".json"), &err);
+        CHECK(err.empty() && readSnippets(j, l).size() >= 4);
+        for (auto& s : readSnippets(j, l)) CHECK(!s.prefix.empty() && parseSnippet(s.body).text.find("${") == std::string::npos);
+    }
+}
 static void testTabOut() {
     auto tab = [](const char* from, const char* lang = "cpp") { Ed e(from, lang); e->tab(); return e.show(); };
     EQ(tab("f(\"ab|\");"), "f(\"ab\"|);"); EQ(tab("f(\"ab\"|);"), "f(\"ab\")|;"); EQ(tab("f()|;"), "f();|"); EQ(tab("v[1|] = 2;"), "v[1]| = 2;");
@@ -260,6 +324,83 @@ static std::string lexed(Document& d) {
     std::string out;
     for (int l = 0; l < d.lineCount(); l++) { for (auto& t : d.tokens(l)) out += std::to_string(t.start) + ":" + std::to_string(t.len) + ":" + std::to_string((int)t.kind) + " "; out += "/"; }
     return out;
+}
+static void testWrap() {
+    auto starts = [](const std::string& s, int columns, int tab = 4) { std::vector<int> r; for (auto& x : Wrap::split(s, columns, tab)) r.push_back(x.start); return r; };
+    using V = std::vector<int>;
+    CHECK(starts("", 10) == V({0}));
+    CHECK(starts("0123456789", 10) == V({0}));
+    CHECK(starts("01234567890", 10) == V({0, 10}));
+    CHECK(starts("one two three four", 10) == V({0, 8}));       // "three four" just fits
+    CHECK(starts("aaaa bbbbb cccc", 10) == V({0, 11}));          // one blank hangs over the edge
+    CHECK(starts("aaaa bbbbb  cc", 10) == V({0, 11}));
+    CHECK(starts("call(first, second)", 12) == V({0, 12}));
+    CHECK(starts("alpha->beta", 7) == V({0, 7}));                // not between - and >
+    CHECK(starts("value 3.14159", 9) == V({0, 6}));              // nor inside a number
+    CHECK(starts("\u6f22\u5b57\u6f22\u5b57\u6f22\u5b57", 5) == V({0, 6, 12}));
+    CHECK(starts("\tab\tcdefgh", 10) == V({0, 4}));
+    auto r = Wrap::split("    one two three four", 12, 4);
+    CHECK(r.size() == 3 && r[1].shift == 4 && r[1].start == 12 && r[1].cell == 12);
+    CHECK(Wrap::split(std::string(30, ' ') + "x y z", 32, 4)[1].shift == 0);  // too far in to keep
+
+    Editor e(Document::fromText("a.txt", "short\n    one two three four five six\nend"));
+    e.opt.tabSize = 4;
+    CHECK(e.wrap.set(*e.doc, 12, 4) && !e.wrap.set(*e.doc, 12, 4));
+    CHECK(e.wrap.top(3) == 6 && e.wrap.at(3, 3) == std::pair(1, 2) && e.wrap.at(99, 3) == std::pair(2, 0) && e.wrap.at(-1, 3) == std::pair(0, 0));
+    e.setCursor({0, 5});
+    e.move(Editor::Line, 1, false);
+    CHECK(e.main().head == Pos(1, 5));
+    e.move(Editor::Line, 1, false);
+    CHECK(e.main().head == Pos(1, 13));
+    e.move(Editor::LineEdge, 1, true);
+    CHECK(e.main().head == Pos(1, 17));
+    e.move(Editor::LineEdge, 1, false);
+    CHECK(e.main().head == Pos(1, 31));
+    e.move(Editor::Line, -1, false);                             // keeps to the ends, as at the end of a line
+    CHECK(e.main().head == Pos(1, 22));
+    e.move(Editor::LineEdge, -1, false);
+    CHECK(e.main().head == Pos(1, 18));
+    e.move(Editor::LineEdge, -1, false);
+    CHECK(e.main().head == Pos(1, 4));
+    e.addCursorVertical(1);
+    CHECK(e.cursors.size() == 2 && e.cursors[1].head == Pos(1, 12));
+    e.columnSelect({1, 4}, 4, {1, 25}, 7);
+    CHECK(e.cursors.size() == 4 && e.cursors[2].lo() == Pos(1, 18) && e.cursors[2].hi() == Pos(1, 21));
+
+    // Edits keep the rows as if they had been counted anew
+    std::mt19937 rnd(11);
+    const char* bits[] = {"word ", "x", "\n", "\t", "\u6f22", "(a, b)", "\n\n    ", "long-ish.name ", "e\u0301", "\U0001F44D\U0001F3FD"};
+    for (int round = 0; round < 30; round++) {
+        std::string text;
+        for (int i = 0; i < 200; i++) text += bits[rnd() % 10];
+        Editor a(Document::fromText("a.txt", text));
+        int width = 10 + rnd() % 40;
+        a.wrap.set(*a.doc, width, 4);
+        for (int step = 0; step < 40; step++) {
+            auto any = [&] { int l = rnd() % a.doc->lineCount(); auto& s = a.doc->line(l); size_t c = s.empty() ? 0 : rnd() % (s.size() + 1); while (c > 0 && c < s.size() && ((unsigned char)s[c] & 0xC0) == 0x80) c--; return Pos{l, (int)c}; };
+            Pos x = any(), y = any();
+            if (y < x) std::swap(x, y);
+            if (y.line > x.line + 3) y = x;
+            std::string t;
+            for (int i = rnd() % 5; i-- > 0;) t += bits[rnd() % 10];
+            if (rnd() % 6) a.applyEdits({{{x, y}, t}}); else a.undo();
+            Wrap fresh;
+            fresh.set(*a.doc, width, 4);
+            int n = a.doc->lineCount();
+            bool same = fresh.top(n) == a.wrap.top(n), whole = true;
+            for (int l = 0; l < n; l++) {
+                same &= fresh.top(l) == a.wrap.top(l);
+                auto& rows = a.wrap.rows(*a.doc, l);
+                for (int k = 0; k < (int)rows.size(); k++) {
+                    int end = a.wrap.end(*a.doc, l, k);
+                    whole &= a.wrap.cell(*a.doc, {l, end}, k, 4) <= width + 4 && (end > rows[k].start || rows.size() == 1);
+                    // Every place in a row is found again from where it is drawn
+                    for (int c = rows[k].start; c < end; c = (int)nextGrapheme(a.doc->line(l), c)) whole &= a.wrap.rowOf(*a.doc, {l, c}) == k && a.wrap.pos(*a.doc, l, k, a.wrap.cell(*a.doc, {l, c}, k, 4), 4) == Pos(l, c);
+                }
+            }
+            CHECK(same); CHECK(whole);
+        }
+    }
 }
 static void testRandomEdits() {
     // Random edits must agree with a plain string model, undo must restore everything,
@@ -429,7 +570,7 @@ static void testNotebook(const std::string& dir) {
     CHECK(sys::saveFile(path, other, err) && d->reload(err)); EQ(d->notebook->dump(*d), other);
     e.undo(); CHECK(texts() == start && d->dirty()); e.redo();
     // Comparing with a commit works on the cells
-    { auto m = diffMarks(notebookLines(file), *d); CHECK(std::count_if(m.begin(), m.end(), [](char c) { return c != 0; }) == 1); }
+    { auto m = diffMarks(notebookLines(file), split(d->text(), '\n')); CHECK(std::count_if(m.begin(), m.end(), [](char c) { return c != 0; }) == 1); }
     // Other shapes
     for (std::string bad : {"{", "[]", "{\"cells\": 3}", "{\"worksheets\": [], \"nbformat\": 3}", "{\"cells\": [1], \"nbformat\": 4}"}) { auto x = Document::fromText("/x.ipynb", bad); CHECK(!x->notebook && !x->notice.empty() && x->text() == bad); }
     { auto x = Document::fromText("/x.ipynb", ""); CHECK(x->notebook && x->cells().size() == 1); auto y = Document::fromText("/x.ipynb", x->notebook->dump(*x)); CHECK(y->notebook && y->cells().size() == 1); }
@@ -469,7 +610,7 @@ static void testNotebook(const std::string& dir) {
     }
 }
 static void testDiff() {
-    auto run = [](std::vector<std::string> base, const std::string& now) { Document d; d.setText(now); auto m = diffMarks(base, d); std::string s; for (char c : m) s += "-AMD"[(int)c]; return s; };
+    auto run = [](std::vector<std::string> base, const std::string& now) { auto m = diffMarks(base, split(now, '\n')); std::string s; for (char c : m) s += "-AMD"[(int)c]; return s; };
     EQ(run({"a", "b", "c"}, "a\nb\nc"), "---");
     EQ(run({"a", "c"}, "a\nb\nc"), "-A-");
     EQ(run({"a", "b", "c"}, "a\nx\nc"), "-M-");
@@ -522,6 +663,9 @@ static void testFiles(const std::string& dir) {
 static void testConfig(const std::string& dir) {
     Config c(dir + "/cfg/nib");
     c.createDefaults();
+    // The settings that the git plugin brings are in the file as well.
+    Json git = Json::parse(readTextFile(RES "/plugins/git/plugin.json"));
+    for (auto& [k, v] : git["settings"].o) c.pluginDefaults[k] = v;
     c.load("");
     for (auto& p : c.problems) printf("problem: %s\n", p.c_str());
     CHECK(c.problems.empty());
@@ -640,10 +784,10 @@ static void testConfig(const std::string& dir) {
     }
     // A project folder must not be able to choose programs to run.
     makeDir((dir + "/evil")); makeDir((dir + "/evil/.nib"));
-    writeTextFile(dir + "/evil/.nib/settings.json", "{\"editor.tabSize\": 3, \"terminal.shell\": \"/tmp/x\", \"lint.sbclPath\": \"/tmp/x\", \"notebook.python\": \"/tmp/x\", \"commands\": {\"run\": \"/tmp/x\"}, \"languages\": {\"python\": {\"servers\": [[\"/tmp/x\"]]}}}");
+    writeTextFile(dir + "/evil/.nib/settings.json", "{\"editor.tabSize\": 3, \"terminal.shell\": \"/tmp/x\", \"lint.sbclPath\": \"/tmp/x\", \"notebook.python\": \"/tmp/x\", \"plugins.disabled\": [\"todo\"], \"commands\": {\"run\": \"/tmp/x\"}, \"languages\": {\"python\": {\"servers\": [[\"/tmp/x\"]]}}}");
     c.load(dir + "/evil");
-    CHECK(c.problems.size() == 5 && slashLine(c.settings.commands["run"], "/a/x.py", "x.py", "python")->line == "${python} ${file}" && c.settings.notebookPython.empty() && c.settings.tabSize == 3 && c.settings.shell.empty() && c.settings.sbcl == "sbcl" && c.settings.languages["python"].servers[0][0] == "pyright-langserver");
-    writeTextFile(c.keysPath(), "[{\"key\":\"cmd+shift+x\",\"command\":\"a.b\",\"when\":\"x\"},{\"key\":\"" + std::string(sys::kWindows ? "ctrl+d" : "cmd+d") + "\",\"command\":\"-editor.action.addSelectionToNextFindMatch\"}]");
+    CHECK(c.problems.size() == 6 && c.settings.pluginsOff.empty() && slashLine(c.settings.commands["run"], "/a/x.py", "x.py", "python")->line == "${python} ${file}" && c.settings.notebookPython.empty() && c.settings.tabSize == 3 && c.settings.shell.empty() && c.settings.sbcl == "sbcl" && c.settings.languages["python"].servers[0][0] == "pyright-langserver");
+    writeTextFile(c.keysPath(), "[{\"key\":\"cmd+shift+x\",\"command\":\"a.b\",\"when\":\"x\"},{\"key\":\"" + std::string(sys::kMac ? "cmd+d" : "ctrl+d") + "\",\"command\":\"-editor.action.addSelectionToNextFindMatch\"}]");
     c.load("");
     CHECK(c.bindings.back().command == "a.b" && c.bindings.back().chords[0] == "shift+cmd+x");
     for (auto& b : c.bindings) CHECK(b.command != "editor.action.addSelectionToNextFindMatch");
@@ -942,6 +1086,25 @@ static void benchmark() {
     size_t n = e.findAll(Finder("compute", {}), 2000000).size();
     printf("1M lines (%zu MB): load %.0f ms, highlight all %.0f ms, keystroke %.3f ms, newline %.2f ms, find %zu hits %.0f ms\n", big.size() >> 20, load, lex, type, nl, n, msSince(t));
 }
+// Every system brings its own matcher; the same patterns have to work with all of them
+static void testPatterns() {
+    auto found = [](const char* pattern, const char* text) {
+        std::string error;
+        sys::Regex re(pattern, true, error);
+        std::vector<std::pair<int, int>> groups;
+        if (!error.empty()) return "! " + error;
+        return re.find(text, 0, groups) ? std::string(text).substr(groups[0].first, groups[0].second - groups[0].first) : std::string("-");
+    };
+    static const char* const cases[][3] = {
+        {"\\d+", "ab 42", "42"}, {"[\\d.]+", "v 1.25", "1.25"}, {"\\D+", "12ab", "ab"}, {"\\w+", "+a_1-", "a_1"}, {"[\\w-]+", "+a-b+", "a-b"}, {"[^\\s]+", " \tx y", "x"}, {"\\bfor\\b", "before for", "for"},
+        {"a\\tb", "a\tb", "a\tb"}, {"[^\\]]+", "]ab]", "ab"}, {"[\\]x]+", "a]x", "]x"}, {"[a\\-z]+", "b-a", "-a"}, {"\\[(\\w+)\\]", "x[ab]", "[ab]"}, {"(a|b)+c", "xabac", "abac"}, {"[[:digit:]]{2}", "a123", "12"}, {"[x^]+", "a^x", "^x"}, {"[a-c]+", "xabd", "ab"}, {"\\[[^\\[\\]]*\\]", "a[b][c]", "[b]"},
+    };
+    for (auto& c : cases) {
+        CHECK(found(c[0], c[1]) == c[2]);
+        if (found(c[0], c[1]) != c[2]) printf("%s in \"%s\": %s\n", c[0], c[1], found(c[0], c[1]).c_str());
+    }
+    CHECK(found("[a", "a")[0] == '!');
+}
 // Programs behind launcher scripts, as npm installs them. Nothing from the current folder may start instead.
 static void testPrograms(const std::string& dir) {
     if (!sys::kWindows) return;
@@ -998,6 +1161,490 @@ static void testInbox(const std::string& dir) {
     CHECK(!sys::addCommand(app + "/nib", said, {bin}) && readTextFile(bin + "/nib") == "other");
     CHECK(!sys::addCommand("/Volumes/Nib/Nib.app/Contents/Helpers/nib", said, {bin}));
 }
+// ---- plugins
+extern "C" { NIB_PLUGIN(editorconfig); NIB_PLUGIN(bookmarks); NIB_PLUGIN(todo); }
+static std::mutex seenLock;
+static std::string seenText, seenTokens, seenLog;
+static bool seenSame = true;
+static std::vector<std::string> own;  // built from the changes alone
+static std::string readLines(NibDoc d, int line, int count) {
+    std::string s(nib_text(d, line, count, nullptr, 0), 0);
+    if (nib_text(d, line, count, s.data(), (uint32_t)s.size()) != s.size()) seenSame = false;
+    return s;
+}
+static int32_t testPlugin(const NibEvent* e, const char*) {
+    std::lock_guard l(seenLock);
+    if (e->kind == NIB_DOC_OPEN) own = split(readLines(e->doc, 0, nib_lines(e->doc)), '\n');
+    if (e->kind == NIB_DOC_CHANGE) {
+        int a = e->range.start.line, z = e->range.end.line;
+        own.erase(own.begin() + a, own.begin() + a + e->a);
+        auto fresh = split(readLines(e->doc, a, z - a), '\n');
+        own.insert(own.begin() + a, fresh.begin(), fresh.end());
+        if (e->revision != nib_revision(e->doc)) seenSame = false;
+    }
+    if (e->kind == NIB_DOC_OPEN || e->kind == NIB_DOC_CHANGE || e->kind == NIB_DOC_SAVED) {
+        seenText = readLines(e->doc, 0, nib_lines(e->doc));
+        std::string joined;
+        for (size_t i = 0; i < own.size(); i++) joined += (i ? "\n" : "") + own[i];
+        if (joined != seenText) seenSame = false;
+    }
+    if (e->kind == NIB_DOC_SAVED) {
+        std::vector<NibToken> t(nib_tokens(e->doc, 0, 1 << 30, nullptr, 0));
+        nib_tokens(e->doc, 0, 1 << 30, t.data(), (uint32_t)t.size());
+        seenTokens.clear();
+        for (auto& x : t) seenTokens += std::to_string(x.line) + ":" + std::to_string(x.byte) + "+" + std::to_string(x.size) + "=" + std::to_string(x.kind) + " ";
+    }
+    if (e->kind == NIB_COMMAND && e->id == 0) {  // an edit, and marks for a version that is old when they arrive
+        NibEdit x[2] = {{{{0, 0}, {0, 0}}, {0, 3}}, {{{1, 0}, {1, 1}}, {3, 0}}};
+        nib_edit(e->doc, e->revision, x, 2, "new", 3);
+        nib_edit(e->doc, e->revision, x, 2, "new", 3);  // refused: the first one changed the file
+        NibEdit wrong = {{{90, 0}, {90, 5}}, {0, 1}};
+        nib_edit(e->doc, e->revision + 1, &wrong, 1, "x", 1);
+    }
+    if (e->kind == NIB_COMMAND && e->id == 1) {
+        NibMark m[] = {{{{2, 1}, {2, 3}}, NIB_MARK_BACK, NIB_ERROR, {0, 0}}, {{{3, 0}, {3, 0}}, NIB_MARK_GUTTER, NIB_ACCENT, {0, 0}}, {{{2, 0}, {900, 9}}, 77, 0, {0, 0}}, {{{1, 0}, {3, 1}}, NIB_MARK_UNDERLINE, 99, {0, 0}}, {{{4, 2}, {5, 1}}, NIB_MARK_UNDERLINE, NIB_TEXT, {0, 0}}};
+        nib_marks(e->doc, e->revision, 0, 0, 100, m, 5, "", 0);
+        char b[64];
+        auto say = [&](const char* what, int n) { seenLog += std::string(what) + "=" + (n < 0 ? "no" : std::string(b, std::min<size_t>(n, sizeof b))) + ";"; };
+        say("setting", nib_setting("test.size", 9, b, 64));
+        say("foreign", nib_setting("editor.x", 8, b, 64));
+        std::string in(64, 0);
+        in.resize(nib_info(0, NIB_INFO_FOLDER, in.data(), 0));
+        nib_info(0, NIB_INFO_FOLDER, in.data(), (uint32_t)in.size());
+        for (std::string p : {in + "/in.txt", in + "/../out.txt", dirName(in) + "/out.txt", in + "/link.txt", dirName(in) + "/named"}) say("read", nib_read(p.data(), (uint32_t)p.size(), b, 64));
+        nib_store("k", 1, "v\n\"", 3);
+        say("stored", nib_stored("k", 1, b, 64));
+        nib_timer(20);
+    }
+    if (e->kind == NIB_TIMER) seenLog += "timer;";
+    if (e->kind == NIB_STOP) seenLog += "stop;";
+    return 0;
+}
+static void testFolding() {
+    auto ends = [](const char* name, const std::string& text) {
+        auto d = Document::fromText(name, text);
+        std::string s;
+        auto v = foldEnds(*d);
+        for (int i = 0; i < (int)v.size(); i++) if (v[i] > i) s += std::to_string(i) + "-" + std::to_string(v[i]) + " ";
+        return s;
+    };
+    EQ(ends("/a.cpp", "int f() {\n  if (a) {\n    b;\n  } else {\n    c;\n  }\n}\nint g()\n{\n  x;\n}\n"), "0-5 1-2 3-4 8-9 ");
+    EQ(ends("/a.cpp", "f(a,\n  b,\n  c);\nif (a &&\n    b) {\n  c;\n}\nauto s = \"{\";\nx;\n// {\n"), "0-2 3-5 4-5 ");
+    EQ(ends("/a.cpp", "// one\n// two\n// three\nint a;\n// x\n// y\nint b;\n#pragma region R\nint c;\nint d;\n#pragma endregion\n"), "0-2 7-10 ");
+    EQ(ends("/a.py", "class A:\n    def f(self,\n          b):\n        x\n\n        y\n\n    z = {\n        1: 2,\n    }\n\nq\n# region a\nr\n# endregion\n"), "0-9 1-5 7-8 12-14 ");
+    EQ(ends("/a.lisp", "(defun f (x)\n  (let ((y x))\n    (+ y 1)))\n\n(g)\n"), "0-2 1-2 ");
+    EQ(ends("/a.md", "# A\ntext\n\n## B\n```sh\n# no\nx\n```\n\n# C\nend\n"), "0-7 3-7 4-6 9-10 ");
+    EQ(ends("/a.tex", "\\begin{document}\n\\section{A}\ntext\n\\begin{itemize}\n\\item x\n\\end{itemize}\n\\section{B}\nmore\n\\end{document}\n"), "0-7 1-5 3-4 6-7 ");
+    EQ(ends("/a.json", "{\n  \"a\": [\n    1\n  ],\n  \"b\": {}\n}"), "0-4 1-2 ");
+    EQ(ends("/a.cpp", ""), ""); EQ(ends("/a.cpp", "}\n)\n{"), "");
+
+    auto d = Document::fromText("/a.cpp", "int f() {\n  if (a) {\n    b;\n  }\n  c;\n}\nint g() {\n  x;\n}\nend");
+    Editor e(d);
+    auto closed = [&] { std::string s; for (auto& f : e.folds()) s += std::to_string(f.from) + "-" + std::to_string(f.to) + " "; return s; };
+    auto rows = [&] { return e.wrap.top(d->lineCount()); };
+    e.setCursor({2, 4}); e.fold(Editor::FoldHere); EQ(closed(), "1-2 "); CHECK(e.main().head == (Pos{1, 10})); CHECK(rows() == 9);
+    e.fold(Editor::FoldHere); EQ(closed(), "0-4 1-2 "); CHECK(rows() == 6); CHECK(e.main().head.line == 0);
+    e.move(Editor::Line, 1, false); CHECK(e.main().head.line == 5); e.move(Editor::Char, -1, false); CHECK(e.main().head == (Pos{5, 0}) || e.main().head.line == 0);
+    e.setCursor({0, 9}); e.move(Editor::Char, 1, false); CHECK(e.main().head == (Pos{5, 0})); e.move(Editor::Char, -1, false); CHECK(e.main().head == (Pos{0, 9}));
+    e.fold(Editor::UnfoldHere); EQ(closed(), "1-2 "); e.fold(Editor::FoldAll); EQ(closed(), "0-4 1-2 6-7 "); CHECK(rows() == 5);
+    // As one line: down over another part, copied and deleted
+    e.setCursor({6, 0}); e.moveLines(-1); EQ(d->line(5), "int g() {"); EQ(closed(), "0-4 1-2 5-6 "); e.undo();
+    e.fold(Editor::UnfoldAll); CHECK(rows() == 10); e.foldLine(6, true); e.setCursor({6, 3}); bool whole = false; EQ(e.copyText(whole), "int g() {\n  x;\n"); CHECK(whole);
+    e.deleteLines(); EQ(d->text(), "int f() {\n  if (a) {\n    b;\n  }\n  c;\n}\n}\nend"); EQ(closed(), ""); e.undo();
+    // Edits above move it, on its edge they open it
+    e.fold(Editor::UnfoldAll); e.foldLine(6, true); e.setCursor({0, 0}); e.type("// a"); e.newline(); EQ(closed(), "7-8 "); e.setCursor({7, 0}); e.newline(); EQ(closed(), "8-9 "); e.setCursor({8, 2}); e.type("z"); EQ(closed(), "8-9 "); e.setCursor({8, (int)d->line(8).size()}); e.newline(); EQ(closed(), "");
+    e.foldLine(1, true); e.setCursor({3, 0}); CHECK(e.openFolds() && e.folds().empty() && !e.openFolds());
+    e.fold(Editor::UnfoldAll); e.setCursor({d->lineCount() - 1, 0}); e.foldLevel(2); CHECK(e.folds().size() == 1); e.foldLevel(1); CHECK(e.folds().size() >= 2);
+    // Whatever is edited, the rows fit the lines and hide just what is folded, broken lines too
+    std::mt19937 rng(11);
+    for (int round = 0; round < 60; round++) {
+        std::string text;
+        for (int i = rng() % 40; i >= 0; i--) text += std::string(rng() % 4 * 2, ' ') + (const char*[]){"a {", "}", "bb(", ") c", "word word word word word word", "", "// x"}[rng() % 7] + "\n";
+        auto x = Document::fromText("/a.cpp", text);
+        Editor f(x);
+        const int columns = round % 2 ? 16 : 0;
+        f.wrap.set(*x, columns, 4);
+        for (int k = 0; k < 60; k++) {
+            int l = rng() % x->lineCount();
+            switch (rng() % 9) {
+                case 0: f.foldLine(l, true, rng() % 2); break;
+                case 1: f.foldLine(l, false, rng() % 2); break;
+                case 2: f.setCursor({l, 0}); f.openFolds(); f.moveLines(rng() % 2 ? 1 : -1); break;
+                case 3: { int z = std::min(l + (int)(rng() % 3), x->lineCount() - 1); x->apply({{{{l, 0}, {z, (int)x->line(z).size()}}, rng() % 2 ? "q" : "q {\n r\n}"}}); break; }
+                case 4: f.undo(); break;
+                case 5: f.fold((Editor::Folding)(rng() % 9)); break;
+                case 6: f.setCursor({l, 0}); f.openFolds(); f.newline(); break;
+                case 7: f.move((Editor::Unit)(rng() % 7), rng() % 2 ? 1 : -1, rng() % 2); break;
+                default: f.wrap.set(*x, columns, 4);
+            }
+            std::vector<char> gone(x->lineCount());
+            bool good = true;
+            for (auto& r : f.folds()) { good &= r.from >= 0 && r.to > r.from && r.to < x->lineCount(); if (good) for (int i = r.from + 1; i <= r.to; i++) gone[i] = 1; }
+            CHECK(good);
+            int at = 0;
+            for (int i = 0; i < x->lineCount(); i++) {
+                int want = gone[i] ? 0 : columns ? (int)Wrap::split(x->line(i), columns, 4).size() : 1;
+                if (f.wrap.count(i) != want || f.wrap.top(i) != at) { CHECK(false); break; }
+                for (int r = 0; r < want; r++) CHECK(f.wrap.at(at + r, x->lineCount()) == std::pair(i, r));
+                at += want;
+            }
+        }
+    }
+}
+static void testReplaceInFiles(const std::string& dir) {
+    sys::makeFolders(dir);
+    auto run = [&](std::map<std::string, std::string> files, const std::string& q, FindOptions o, const std::string& with, std::function<void(std::vector<SearchHit>&)> between = {}) {
+        std::vector<std::string> names;
+        for (auto& [n, t] : files) { writeTextFile(dir + "/" + n, t); names.push_back(n); }
+        std::vector<SearchHit> hits;
+        std::vector<FileReplaced> out;
+        bool done = false;
+        searchFiles(dir, names, q, o, [&](auto h, bool fin) { hits.insert(hits.end(), h.begin(), h.end()); done = fin; });
+        pump([&] { return done; }, 9000);
+        std::sort(hits.begin(), hits.end(), [](auto& a, auto& b) { return std::tie(a.path, a.line, a.start) < std::tie(b.path, b.line, b.start); });
+        if (between) between(hits);
+        std::map<std::string, std::vector<SearchHit>> by;
+        for (auto& h : hits) by[h.path].push_back(h);
+        done = false;
+        replaceInFiles(dir, by, q, o, with, [&](auto r) { out = r; done = true; });
+        pump([&] { return done; }, 9000);
+        return out;
+    };
+    // Every other byte stays: the mark at the start, mixed line ends, bytes that are no text, a missing last line end
+    std::string text = "\xEF\xBB\xBF" "cat\r\nCat cat\n\xff\xfe cat\r\n\r\nconcat";
+    auto r = run({{"a.txt", text}, {"b.txt", "nothing"}}, "cat", {true, true, false}, "$1 dog");
+    CHECK(r.size() == 1 && r[0].count == 3 && r[0].skipped == 0 && r[0].before == text);
+    CHECK(readTextFile(dir + "/a.txt") == "\xEF\xBB\xBF" "$1 dog\r\nCat $1 dog\n\xff\xfe $1 dog\r\n\r\nconcat" && r[0].after == readTextFile(dir + "/a.txt"));
+    r = run({{"a.txt", "k1=v1, k2=v2\nk3=v3"}}, "(\\w+)=(\\w+)", {false, false, true}, "$2\\n$1");
+    CHECK(readTextFile(dir + "/a.txt") == "v1\nk1, v2\nk2\nv3\nk3");
+    r = run({{"a.txt", "aaaa a"}}, "aa", {}, "a");
+    CHECK(r[0].count == 2 && readTextFile(dir + "/a.txt") == "aa a");
+    // Only the chosen ones, and none that changed since
+    r = run({{"a.txt", "x x x\nx"}}, "x", {}, "y", [](auto& h) { h.erase(h.begin() + 1); });
+    CHECK(r[0].count == 3 && readTextFile(dir + "/a.txt") == "y x y\ny");
+    r = run({{"a.txt", "x one\nx two\nx"}}, "x", {}, "y", [&](auto&) { writeTextFile(dir + "/a.txt", "x one\nx 2\nx"); });
+    CHECK(r[0].count == 2 && r[0].skipped == 1 && readTextFile(dir + "/a.txt") == "y one\nx 2\ny");
+    r = run({{"a.txt", "x"}}, "x", {}, "y", [&](auto&) { sys::removeFile(dir + "/a.txt"); });
+    CHECK(r[0].count == 0 && !r[0].error.empty() && !fileExists(dir + "/a.txt"));
+    // Far into a long line, where only a part of it is kept with the hit
+    r = run({{"a.txt", std::string(500, '-') + "x" + std::string(500, '+') + "x"}}, "x", {}, "yy");
+    CHECK(r[0].count == 2 && readTextFile(dir + "/a.txt") == std::string(500, '-') + "yy" + std::string(500, '+') + "yy");
+    // Text that is not saved takes the place of the file
+    std::vector<SearchHit> hits;
+    bool done = false;
+    writeTextFile(dir + "/a.txt", "x");
+    searchFiles(dir, {"a.txt"}, "x", {}, [&](auto h, bool fin) { hits.insert(hits.end(), h.begin(), h.end()); done = fin; }, 5000, {{"a.txt", "a\nx x"}});
+    pump([&] { return done; }, 9000);
+    CHECK(hits.size() == 2 && hits[0].line == 1);
+}
+static void testUnsaved(const std::string& tmp) {
+    const std::string state = tmp + "/crash", all = state + "/unsaved";
+    auto folders = [&] { int n = 0; for (auto& e : sys::entries(all)) n += e.kind == sys::Entry::Folder; return n; };
+    Unsaved::Item a, b;
+    a.path = "/x/a.txt"; a.text = "one\r\n\xff two"; a.modified = 1234567890123456789LL; a.size = 7; a.at = {1, 2};
+    b.untitled = "untitled-4"; b.lang = "python"; b.text = "first"; b.front = true;
+    {
+        Unsaved u(state);
+        CHECK(u.take().items.empty());
+        u.put(1, a);
+        u.put(2, b);
+        b.text = "second";
+        u.put(2, b);
+        u.put(3, a);
+        u.drop(3);
+        u.session("{\"root\": \"/x\"}");
+        u.flush();
+        // A window that is still there keeps its own
+        Unsaved other(state);
+        auto l = other.take();
+        CHECK(l.items.empty() && !l.session.isObject());
+        other.finish();
+        CHECK(folders() == 1);
+    }  // gone without finish()
+    {
+        Unsaved u(state);
+        auto l = u.take();
+        CHECK(l.items.size() == 2 && l.session["root"].str() == "/x");
+        if (l.items.size() == 2) {
+            auto &x = l.items[0], &y = l.items[1];
+            CHECK(x.path == a.path && x.text == a.text && x.modified == a.modified && x.size == 7 && x.at == Pos(1, 2) && !x.front);
+            CHECK(y.untitled == "untitled-4" && y.text == "second" && y.lang == "python" && y.front);
+        }
+        u.put(1, a);
+        u.flush();
+    }  // again, before it was safe here: nothing is lost, and nothing is there twice
+    {
+        Unsaved u(state);
+        CHECK(u.take().items.size() == 2);
+        u.taken();
+        CHECK(folders() == 1);
+        u.finish();
+        CHECK(folders() == 0);
+    }
+    { Unsaved u(state); u.put(1, a); }
+    std::string bad;
+    for (int i = 0; i < 3; i++) { Unsaved u(state); auto l = u.take(); CHECK(l.items.size() == 1 && l.given_up.empty()); }
+    { Unsaved u(state); auto l = u.take(); CHECK(l.items.empty()); bad = l.given_up; CHECK(fileExists(bad + "/1.text")); u.finish(); }
+    { Unsaved u(state); auto l = u.take(); CHECK(l.items.empty() && l.given_up.empty()); u.finish(); }
+    CHECK(fileExists(bad + "/1.text"));
+
+    // Restoring is an edit that can be undone
+    std::string file = tmp + "/restore.txt", err;
+    writeTextFile(file, "a\r\nb\r\nc\r\n");
+    auto d = Document::open(file, err);
+    auto [when, size] = d->stamped();
+    CHECK(d->restore("a\r\nB\r\nc\r\nd", when, size, err) && d->dirty() && !d->changedOnDisk() && d->text() == "a\nB\nc\nd" && d->bytes() == "a\r\nB\r\nc\r\nd");
+    std::vector<Cursor> none;
+    d->undo(none);
+    CHECK(!d->dirty() && d->text() == "a\nb\nc\n");
+    CHECK(d->restore(d->bytes(), when, size, err) && !d->dirty());
+    writeTextFile(file, "other");
+    d = Document::open(file, err);
+    CHECK(d->restore("mine", when, size, err) && d->dirty() && d->changedOnDisk());
+}
+static void testPlugins(const std::string& tmp) {
+    const std::string dir = tmp + "/plug", state = tmp + "/plugstate";
+    sys::makeFolders(dir + "/root/sub/deep");
+    sys::makeFolders(state);
+    std::string error;
+    PluginInfo info;
+    CHECK(!PluginInfo::parse(Json::parse(R"({"name": "a/b", "api": 1})"), info, error) && !PluginInfo::parse(Json::parse(R"({"name": "a", "api": 99})"), info, error));
+    CHECK(!PluginInfo::parse(Json::parse(R"({"name": "a", "api": 1, "commands": [{"id": "workbench.action.quit"}]})"), info, error) && !PluginInfo::parse(Json::parse(R"({"name": "a", "api": 1, "settings": {"terminal.shell": "x"}})"), info, error));
+    CHECK(PluginInfo::parse(Json::parse(R"({"name": "test", "api": 1, "start": ["file"], "commands": [{"id": "test.edit", "title": "E"}, {"id": "test.look", "title": "L"}], "settings": {"test.size": 5}, "permissions": {"edit": true, "files": "read", "names": ["named"]}})"), info, error) && error.empty());
+    PluginHost::Window w;
+    w.edit = [](Document& d, const std::vector<Edit>& e) { d.apply(e); };
+    auto host = std::make_unique<PluginHost>(w, state);
+    info.code = "/none";  // as one from others, with all of the limits
+    host->add(info, testPlugin);
+    writeTextFile(dir + "/root/in.txt", "inside");
+    writeTextFile(dir + "/out.txt", "outside");
+    writeTextFile(dir + "/named", "by name");
+    std::error_code ignored;
+    std::filesystem::create_symlink(sys::native(dir + "/out.txt"), sys::native(dir + "/root/link.txt"), ignored);
+    host->folder(dir + "/root");
+    host->configure({}, {{"test.size", Json(7)}});
+    auto idle = [&] { CHECK(pump([&] { return host->idle(); }, 5000)); pump([] { return false; }, 5); };
+
+    // The copy of the text, the changes told and the colours must agree with the document after any edits
+    std::mt19937 rng(11);
+    const char* bits[] = {"/*", "*/", "\"", "\n", "a", "b(", ")", "\n\n", "R\"x(", ")x\"", "\xc3\xa9", "// ", "'''", "\"\"\"", "x\ny\nz", ""};
+    for (const char* lang : {"cpp", "python"}) for (int round = 0; round < 40; round++) {
+        auto d = std::make_shared<Document>();
+        d->setText("int main() {\n  /* x */ return 0;\n}\n// TODO\nlast");
+        d->lang = langById(lang);
+        d->listeners.push_back([&](const Change& c) { host->changed(*d, c); });
+        host->opened(d);
+        for (int k = 0; k < 60; k++) {
+            auto rnd = [&] { int l = rng() % d->lineCount(); auto& s = d->line(l); size_t c = s.empty() ? 0 : rng() % (s.size() + 1); while (c && c < s.size() && ((unsigned char)s[c] & 0xC0) == 0x80) c--; return Pos{l, (int)c}; };
+            Pos a = rnd(), b = rng() % 3 ? a : rnd();
+            if (b < a) std::swap(a, b);
+            d->apply({{{a, b}, bits[rng() % 16]}});
+            if (k % 20 == 0) std::this_thread::yield();
+        }
+        std::vector<Cursor> cs;
+        for (int k = rng() % 30; k > 0; k--) d->undo(cs);
+        host->saved(*d);
+        idle();
+        std::string expect;
+        for (int i = 0; i < d->lineCount(); i++) for (auto& t : d->tokens(i)) if (t.kind != Tok::Text) expect += std::to_string(i) + ":" + std::to_string(t.start) + "+" + std::to_string(t.len) + "=" + std::to_string((int)t.kind) + " ";
+        {
+            std::lock_guard l(seenLock);
+            CHECK(seenSame);
+            CHECK(seenText == d->text());
+            CHECK(seenTokens == expect);
+        }
+        host->closed(*d);
+    }
+
+    // Edits, permissions, storage, and marks that arrive late
+    auto d = std::make_shared<Document>();
+    d->setText("one\ntwo\nthree\nfour\nfive\nsix");
+    d->path = dir + "/root/one.txt";
+    d->listeners.push_back([&](const Change& c) { host->changed(*d, c); });
+    host->opened(d);
+    host->view(*d, 0, 6);
+    host->front(d.get(), {{0, 0}, {0, 0}});
+    host->command("test.edit");
+    idle();
+    CHECK(d->text() == "newone\nwo\nthree\nfour\nfive\nsix");
+    host->command("test.look");
+    d->apply({{{{0, 0}, {0, 0}}, "a\nb\n"}});  // before its marks are there
+    CHECK(pump([&] { std::lock_guard l(seenLock); return seenLog.find("timer;") != std::string::npos; }, 5000));
+    idle();
+    auto show = [&] { std::string s; for (auto& m : host->marks(*d, 0, 100)) s += std::to_string(m.line) + ":" + std::to_string(m.from) + "-" + std::to_string(m.to) + "/" + std::to_string(m.kind) + " "; return s; };
+    CHECK(show() == "4:1-3/1 5:0-0/4 6:2-4/2 7:0-1/2 ");
+    d->apply({Edit{{{4, 0}, {4, 0}}, "xy"}, Edit{{{5, 0}, {5, 0}}, "\n"}});
+    CHECK(show() == "4:3-5/1 6:0-0/4 7:2-4/2 8:0-1/2 ");
+    {
+        std::lock_guard l(seenLock);
+        std::string want = "setting=7;foreign=;read=inside;read=no;read=no;read=no;read=by name;stored=v\n\";timer;";
+        CHECK(sys::kWindows || seenLog == want);
+        if (!sys::kWindows && seenLog != want) printf("%s\n", seenLog.c_str());
+    }
+    host->configure({"test"}, {});
+    idle();
+    CHECK(host->marks(*d, 0, 100).empty() && !host->list()[0].running);
+    host.reset();
+    { std::lock_guard l(seenLock); CHECK(endsWith(seenLog, "stop;")); }
+    CHECK(Json::parse(readTextFile(state + "/plugins/test.json"))[dir + "/root"]["k"].str() == "v\n\"");
+
+    // .editorconfig: size, spaces, trimming, last line and line ends for a path
+    CHECK(PluginInfo::parse(Json::parse(readTextFile(RES "/plugins/editorconfig/plugin.json")), info, error));
+    host = std::make_unique<PluginHost>(w, state);
+    host->add(info, nib_plugin_editorconfig);
+    host->configure({}, {});
+    writeTextFile(dir + "/.editorconfig", "[*]\nindent_size = 1\n");  // above the topmost one, so never read
+    writeTextFile(dir + "/root/.editorconfig", "\xEF\xBB\xBF; note\nROOT = True\r\n[*]\nindent_style=space\nindent_size = 4 ; four\ntrim_trailing_whitespace = true\ninsert_final_newline = TRUE\n[*.{js,ts}]\nindent_size=2\n[Makefile]\nindent_style = tab\nindent_size = tab\ntab_width = 8\n[sub/**.x]\nindent_size = 3\n[sub/*.y]\nindent_size = 3\n[a{1..12}.z]\nindent_size = 5\n[[!ab]c.q]\nindent_size = 6\n[{one}.w]\nindent_size = 7\n[?.v]\nend_of_line = crlf\n");
+    writeTextFile(dir + "/root/sub/.editorconfig", "[*.md]\ntrim_trailing_whitespace = false\nindent_size = unset\n[deep/*]\nindent_size = 9\n");
+    std::vector<std::shared_ptr<Document>> open;
+    auto look = [&](const std::string& file) {
+        auto f = std::make_shared<Document>();
+        f->path = dir + "/root/" + file;
+        open.push_back(f);
+        host->opened(f);
+        idle();
+        std::string s;
+        for (int i = 0; i < NIB_OPT_COUNT; i++) s += std::to_string(host->option(*f, i)) + " ";
+        return trim(s);
+    };
+    for (auto& [file, want] : std::vector<std::pair<std::string, std::string>>{{"a.c", "4 1 1 1 -1"}, {"a.ts", "2 1 1 1 -1"}, {"Makefile", "8 0 1 1 -1"}, {"sub/a.x", "3 1 1 1 -1"}, {"sub/deep/a.x", "9 1 1 1 -1"}, {"sub/a.y", "3 1 1 1 -1"}, {"a.y", "4 1 1 1 -1"},
+            {"a12.z", "5 1 1 1 -1"}, {"a13.z", "4 1 1 1 -1"}, {"cc.q", "6 1 1 1 -1"}, {"ac.q", "4 1 1 1 -1"}, {"{one}.w", "7 1 1 1 -1"}, {"one.w", "4 1 1 1 -1"}, {"e.v", "4 1 1 1 1"}, {"sub/readme.md", "-1 1 0 1 -1"}}) {
+        std::string got = look(file);
+        CHECK(got == want);
+        if (got != want) printf("%s: %s, not %s\n", file.c_str(), got.c_str(), want.c_str());
+    }
+}
+// Plugins from others: what they can do, and that breaking a rule ends only them
+static void testGuests(const std::string& tmp) {
+    if (!*WASMTIME) return;
+    const std::string dir = tmp + "/guest", state = tmp + "/gueststate", settings = tmp + "/guestsettings";
+    for (auto& f : {dir + "/root", state, settings}) sys::makeFolders(f);
+    writeTextFile(dir + "/root/in.txt", "inside");
+    writeTextFile(dir + "/out.txt", "outside");
+    std::string manifest = R"({"name": "guest", "title": "Guest", "api": 1, "code": "guest.wasm", "start": ["command"], "settings": {"guest.size": 5}, "permissions": {"files": "read", "edit": true, "commands": ["nib.allowed"]}, "commands": [)";
+    const char* ids[] = {"read", "change", "hang", "outside", "crooked", "flood", "memory", "trap", "deep", "wild", "timers", "keep"};
+    for (int i = 0; i < 12; i++) manifest += std::string(i ? ", " : "") + "{\"id\": \"guest." + ids[i] + "\", \"title\": \"x\"}";
+    PluginInfo info;
+    std::string error;
+    CHECK(PluginInfo::parse(Json::parse(manifest + "]}"), info, error));
+    CHECK(info.permissions() == (std::vector<std::string>{"files:read", "edit", "command:nib.allowed"}));
+    CHECK(!PluginInfo::parse(Json::parse(R"({"name": "a", "api": 1, "code": "../a.wasm"})"), info, error) && !PluginInfo::parse(Json::parse(R"({"name": "a", "api": 1, "keybindings": [{"key": "cmd+s", "command": "workbench.action.quit"}]})"), info, error));
+    PluginInfo::parse(Json::parse(R"({"name": "a", "title": "x\ny\u202ez", "api": 1})"), info, error);
+    CHECK(info.title == "xyz");
+    PluginInfo::parse(Json::parse(manifest + "]}"), info, error);
+    info.code = GUESTS "/guest.wasm";
+
+    std::vector<std::string> said, ran, opened, picks;
+    std::function<void(int)> chosen;
+    PluginHost::Window w;
+    w.toast = [&](const std::string& t, bool) { said.push_back(t); };
+    w.command = [&](const std::string& id) { ran.push_back(id); };
+    w.open = [&](const std::string& p) { opened.push_back(p); };
+    w.edit = [](Document& d, const std::vector<Edit>& e) { d.apply(e); };
+    w.pick = [&](const std::string& t, const std::vector<PluginItem>& items, std::function<void(int)> f) { picks.push_back(t); for (auto& i : items) picks.push_back(i.label + "/" + i.detail); chosen = f; };
+    Range selected;
+    w.select = [&](Document&, Range r) { selected = r; };
+    PluginHost::Confined c{WASMTIME, settings, 400};
+    std::unique_ptr<PluginHost> host;
+    auto heard = [&](const std::string& what) { return pump([&] { return std::any_of(said.begin(), said.end(), [&](auto& s) { return s.find(what) != std::string::npos; }); }, 6000); };
+    auto fresh = [&](const PluginInfo& i, const std::string& path) {
+        host = std::make_unique<PluginHost>(w, state, c);
+        host->add(i, nullptr);
+        host->folder(dir + "/root");
+        host->configure({}, {{"guest.size", Json(7)}});
+        said.clear();
+        auto d = std::make_shared<Document>();
+        d->setText("int a;\n// two\nthree");
+        d->lang = langById("cpp");
+        d->path = path;
+        d->listeners.push_back([&](const Change& x) { host->changed(*d, x); });
+        host->opened(d);
+        host->front(d.get(), {});
+        return d;
+    };
+    auto idle = [&] { CHECK(pump([&] { return host->idle(); }, 5000)); pump([] { return false; }, 10); };
+
+    auto d = fresh(info, dir + "/root/a.cpp");
+    CHECK(!host->list()[0].running);
+    host->command("guest.read");
+    CHECK(heard("Guest: lines=3 front=1 revision=1 tokens=2 kind=12 needs=19 stored=4 in=6 out=-1 setting=7"));
+    CHECK(heard("Guest: timer") && said[0] == "Guest: start");
+    idle();
+    CHECK(picks == (std::vector<std::string>{"Guest: Which", "one/1", "two/"}));
+    if (chosen) chosen(1);
+    CHECK(heard("pick=7 item=1"));
+    CHECK(host->marks(*d, 0, 3).size() == 4);
+    int before = d->revision;
+    host->command("guest.change");
+    CHECK(heard("change=0 new=1 was=1 revision=" + std::to_string(before + 1)));
+    idle();
+    CHECK(d->text() == "N\xef\xbf\xbd" "e!nt a;\n// two\nthree");
+    CHECK(ran == (std::vector<std::string>{"nib.allowed", "guest.read"}) && opened.empty());
+    CHECK(host->option(*d, NIB_OPT_TAB_SIZE) == 7 && selected == (Range{{1, 0}, {1, 2}}));
+    said.clear();
+    host->command("guest.memory");
+    CHECK(heard("MB=2"));
+    CHECK(said[0] == "Guest: MB=240 " || said[0] == "Guest: MB=224 ");
+    host->configure({"guest"}, {});
+    idle();
+    CHECK(host->marks(*d, 0, 3).empty() && host->option(*d, NIB_OPT_TAB_SIZE) == -1);
+
+    for (auto& [id, why] : std::vector<std::pair<std::string, std::string>>{{"hang", "did not answer"}, {"outside", "nib_text with a place outside"}, {"crooked", "nib_marks with a place outside"}, {"flood", "asks for more"}, {"trap", "gave up"},
+            {"deep", "without end"}, {"wild", "out of bounds"}, {"timers", "too many timers"}, {"keep", "more than 8 MB"}}) {
+        d = fresh(info, dir + "/root/a.cpp");
+        host->command("guest." + id);
+        bool right = heard("Guest was stopped: ") && heard(why);
+        CHECK(right);
+        if (!right) for (size_t i = 0; i < std::min<size_t>(said.size(), 4); i++) printf("%s: %s\n", id.c_str(), said[i].c_str());
+        idle();
+        CHECK(!host->list()[0].running && !host->list()[0].stopped.empty() && std::find(said.begin(), said.end(), "Guest: still here") == said.end());
+        host->configure({"guest"}, {});
+        host->configure({}, {});
+        said.clear();
+        host->command("guest.read");
+        CHECK(heard("Guest: lines=3"));  // turned off and on, it is back
+    }
+    // Nib's own settings stay as they are, and without the permission so does everything
+    d = fresh(info, settings + "/settings.json");
+    writeTextFile(d->path, "x");
+    host->command("guest.change");
+    idle();
+    CHECK(d->text() == "int a;\n// two\nthree" && host->option(*d, NIB_OPT_TAB_SIZE) == -1);
+    auto less = info;
+    less.edit = less.readFolder = false;
+    less.runs.clear();
+    ran.clear();
+    d = fresh(less, dir + "/root/a.cpp");
+    host->command("guest.change");
+    host->command("guest.read");
+    CHECK(heard("in=-1 out=-1"));
+    idle();
+    CHECK(d->text() == "int a;\n// two\nthree" && ran == std::vector<std::string>{"guest.read"});
+    // Closing does not wait for one that hangs
+    c.limitMs = 60000;
+    d = fresh(info, dir + "/root/a.cpp");
+    host->command("guest.hang");
+    pump([] { return false; }, 300);
+    auto t = std::chrono::steady_clock::now();
+    host.reset();
+    CHECK(msSince(t) < 3000);
+    // Files that are no plugin
+    auto bad = [&](const std::string& code, const std::string& why) {
+        auto i = info;
+        i.code = dir + "/bad.wasm";
+        writeTextFile(i.code, code);
+        d = fresh(i, dir + "/root/a.cpp");
+        host->command("guest.read");
+        bool right = heard(why);
+        CHECK(right);
+        if (!right) for (auto& s : said) printf("%s\n", s.c_str());
+    };
+    bad("hello", "Guest was stopped: ");
+    bad(std::string("\0asm\1\0\0\0", 8), "no memory");
+    bad(std::string("\0asm\1\0\0\0\1\4\1\x60\0\0\2\x0b\1\3env\3run\0\0", 27), "env::run");  // wants something Nib does not have
+    c.library = dir + "/none";
+    bad("hello", "Wasmtime could not be loaded: it is not there");
+}
 static void testProject(const std::string& dir) {
     writeTextFile(dir + "/a.py", "import os\n"); writeTextFile(dir + "/b.py", "x = 1\nimport sys\n"); makeDir((dir + "/skip")); writeTextFile(dir + "/skip/c.py", "import re\n");
     std::vector<std::string> files; bool done = false; std::vector<SearchHit> hits;
@@ -1020,21 +1667,23 @@ static void testGit(const std::string& tmp) {
     for (int round = 0; round < 3000; round++) {
         auto text = [](int n) { std::string s; for (int i = 0; i < n; i++) s += std::string(i ? "\n" : "") + (char)('a' + rand() % 5); return s; };
         std::string was = text(rand() % 9 + 1), is = text(rand() % 9 + 1);
-        Document d; d.setText(is); d.base = split(was, '\n'); d.hasBase = true;
+        Compared c{split(was, '\n'), split(is, '\n'), {}};
+        Document d; d.setText(is);
         DiffView v;
-        addChanges(v, "x", d.base, d);
+        addChanges(v, "x", c.base, c.now);
         for (auto& r : v.rows) {
-            if (r.oldNo) EQ(r.text, d.base[r.oldNo - 1]);
+            if (r.oldNo) EQ(r.text, c.base[r.oldNo - 1]);
             if (r.newNo) EQ(r.text, d.line(r.newNo - 1));
         }
         for (int k = 0; k < 40; k++) {
-            auto marks = diffMarks(d.base, d, &d.baseLine);
+            auto marks = diffMarks(c.base, c.now, &c.from);
             int at = -1;
             for (int i = 0; i < d.lineCount(); i++) if (marks[i]) at = i;
             if (at < 0) break;
-            auto b = changeAt(d, at);
+            auto b = changeAt(c, at);
             CHECK(b.any());
-            d.apply({revertEdit(d, b)});
+            d.apply({revertEdit(c, b)});
+            c.now = split(d.text(), '\n');
         }
         EQ(d.text(), was);
     }
@@ -1064,13 +1713,15 @@ static void testGit(const std::string& tmp) {
     if (log.size() == 2) { EQ(log[0].subject, "Second"); EQ(log[1].path, "sub/a b.txt"); }
     DiffView v;
     addCommit(v, runGit(repo, {"show", "--no-ext-diff", "--no-textconv", "-M", "--src-prefix=a/", "--dst-prefix=b/", kGitShowFormat, "HEAD"}), now);
-    std::string text = finishView(v);
+    Page page;
+    for (auto& r : v.rows) page.rows.push_back(r);
+    std::string text = finishPage(page);
     EQ(v.rows[0].text, "Second");
     CHECK(text.find("gone.txt  deleted  +0 \u22121\nbye") != std::string::npos);
     CHECK(text.find("sub/a b.txt \u2192 " + name + "  +2 \u22121") != std::string::npos);
     CHECK(text.find("-- tail") != std::string::npos);
     int at = v.rowFor(name, 20);
-    EQ(v.rows[at].text, "line XX"); CHECK(v.rows[at].kind == '+' && v.rows[at].from == 5 && v.rows[at].to == 7 && v.rows[at].newNo == 20);
+    EQ(v.rows[at].text, "line XX"); CHECK(v.rows[at].kind == '+' && page.rows[at].from == 5 && page.rows[at].to == 7 && v.rows[at].newNo == 20);
     EQ(v.rows[v.rowFor(name, 41)].text, "-- tail");
     for (auto& r : v.rows) if (r.path == name && r.newNo) EQ(r.text, split(body, '\n')[r.newNo - 1]);
 
@@ -1124,6 +1775,97 @@ static void testGit(const std::string& tmp) {
     runGit(repo, {"status"}, true);
     CHECK(fileExists(trap));
 }
+extern "C" { NIB_PLUGIN(vim); }
+// Every row: a text with | for the caret, keys, and what is there afterwards. The window is played by an editor.
+static Pos advanced(const std::string& s) { size_t n = s.rfind('\n'); return {(int)std::count(s.begin(), s.end(), '\n'), int(n == std::string::npos ? s.size() : s.size() - n - 1)}; }
+static void testVim(const std::string& tmp) {
+    const std::string dir = tmp + "/vim", state = tmp + "/vimstate";
+    sys::makeFolders(dir);
+    sys::makeFolders(state);
+    PluginInfo info;
+    std::string error;
+    CHECK(PluginInfo::parse(Json::parse(readTextFile(RES "/plugins/vim/plugin.json")), info, error, true));
+    info.code.clear();
+    auto d = std::make_shared<Document>();
+    std::unique_ptr<Editor> e;
+    std::unique_ptr<PluginHost> host;
+    std::string said, copied, ran, before;
+    int asked = 0;
+    std::function<void(std::string)> answer;
+    PluginHost::Window w;
+    w.edit = [&](Document&, const std::vector<Edit>& v) { e->applyEdits(v); };
+    w.select = [&](Document& d, Range r) { d.breakUndo(); e->select(r); };
+    w.keyAgain = [&] { host->key("", false, *d, e->main().anchor, e->main().head); };
+    w.status = [&](const std::string&, const std::string& s) { said = s; };
+    w.copy = [&](const std::string& s) { copied = s; };
+    w.prompt = [&](const std::string&, const std::string& t, std::function<void(std::string)> f) { asked++; before = t; answer = f; };
+    w.command = [&](const std::string& c) {
+        if (c == "undo") e->undo(); else if (c == "redo") e->redo(); else if (c == "cursorDown") e->move(Editor::Line, 1, false); else if (c == "cursorUp") e->move(Editor::Line, -1, false);
+        else if (c == "editor.action.insertLineAfter") e->insertLine(false); else if (c == "editor.action.insertLineBefore") e->insertLine(true);
+        else if (c == "editor.action.indentLines") e->indentLines(1); else if (c == "editor.action.outdentLines") e->indentLines(-1); else if (c == "editor.action.commentLine") e->toggleComment();
+        else ran += c + ";";
+    };
+    host = std::make_unique<PluginHost>(w, state);
+    host->add(info, nib_plugin_vim);
+    host->configure({}, {{"vim.enabled", Json(true)}, {"vim.ctrlKeys", Json(true)}, {"vim.yankToClipboard", Json(true)}, {"vim.highlightSearch", Json(true)}});
+    host->folder(dir);
+    auto settle = [&] { bool ok = pump([&] { return !host->keyBusy() && host->idle(); }, 5000); CHECK(ok); return ok; };
+    // <name> is a key, everything else is typed. After : / and ? the rest up to <enter> is the answer.
+    auto press = [&](const std::string& keys) {
+        for (size_t i = 0; i < keys.size();) {
+            if (!settle()) return;
+            std::string k = keys.substr(i, 1);
+            bool named = k == "<" && keys.find('>', i) != std::string::npos && i + 1 < keys.size() && islower((unsigned char)keys[i + 1]);
+            if (named) { size_t z = keys.find('>', i); k = keys.substr(i + 1, z - i - 1); i = z + 1; } else i++;
+            const int was = asked;
+            if (named ? host->wantsKey(k) : host->wantsText()) host->key(k, !named, *d, e->main().anchor, e->main().head);
+            else if (!named) e->type(k);
+            else if (k == "enter") e->newline(); else if (k == "left") e->move(Editor::Char, -1, false);
+            if (!settle()) return;
+            if (asked != was) { size_t z = keys.find("<enter>", i); answer(before + keys.substr(i, z - i)); i = z + 7; }
+        }
+        settle();
+    };
+    auto check = [&](const std::string& from, const std::string& keys, const std::string& to) {
+        e.reset();
+        if (d->revision) host->closed(*d);
+        d = std::make_shared<Document>();
+        size_t at = from.find('|');
+        std::string t = from;
+        t.erase(at, 1);
+        d->setText(t);
+        d->lang = langById("cpp");
+        d->path = dir + "/a.cpp";
+        d->listeners.push_back([&](const Change& c) { host->changed(*d, c); });
+        e = std::make_unique<Editor>(d);
+        e->select({advanced(from.substr(0, at)), advanced(from.substr(0, at))});
+        host->opened(d);
+        host->view(*d, 0, d->lineCount());
+        host->front(d.get(), {});
+        settle();
+        pump([] { return false; }, 3);
+        press(keys);
+        std::string now = d->text();
+        size_t o = 0;
+        for (int l = 0; l < e->main().head.line; l++) o = now.find('\n', o) + 1;
+        now.insert(o + e->main().head.col, "|");
+        checks++;
+        if (now != to) { fails++; printf("vim: %s\n  in   %s\n  want %s\n  got  %s\n", keys.c_str(), Json(from).dump().c_str(), Json(to).dump().c_str(), Json(now).dump().c_str()); }
+    };
+    const std::vector<std::array<const char*, 3>> all = {
+#include "vim_cases.h"
+    };
+    for (auto& [from, keys, to] : all) check(from, keys, to);
+    check("a|b", "", "a|b"); CHECK(said == "NORMAL");
+    check("a|b", "v", "ab|"); CHECK(said == "VISUAL");
+    check("a|b", "i", "a|b"); CHECK(said == "INSERT");
+    check("a|b", "2d", "a|b"); CHECK(said == "NORMAL  2d");
+    check("|one two", "yw", "|one two"); CHECK(copied == "one ");
+    ran.clear();
+    check("|a", "gdzz:w<enter>zR", "|a"); CHECK(ran.find("editor.action.revealDefinition;nib.caretToCentre;workbench.action.files.save;editor.unfoldAll;") != std::string::npos);
+    host->configure({}, {{"vim.enabled", Json(false)}});
+    CHECK(settle() && pump([&] { return !host->hasKeys(); }, 1000) && !host->wantsText() && !host->hasKeys());
+}
 // Usage: nib_tests [group...]. Groups are independent, so ctest -j runs them side by side.
 int main(int argc, char** argv) {
 #ifdef SIGPIPE
@@ -1135,7 +1877,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> groups(argv + 1, argv + argc);
     if (groups.empty()) groups = {"unit", "git", "shell", "lisp", "tex", "clangd", "pyright-langserver", "ruff", "bench"};
     for (auto& g : groups) {
-        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testFStrings(); testRandomEdits(); testDiff(); testNotebook(dir); testTabOut(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); testInbox(dir); }
+        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testFStrings(); testRandomEdits(); testWrap(); testDiff(); testNotebook(dir); testTabOut(); testFolding(); testSnippets(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); testPatterns(); testInbox(dir); testUnsaved(dir); testReplaceInFiles(dir + "/replace"); testPlugins(dir); testVim(dir); testGuests(dir); }
         else if (g == "git") testGit(dir);
         else if (g == "shell") testShell(dir);
         else if (g == "lisp") testLisp();

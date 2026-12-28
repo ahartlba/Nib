@@ -266,6 +266,13 @@ public:
             build(w, h, s, draw);
             id<CAMetalDrawable> d = [layer nextDrawable];
             if (!d) return;
+            static bool told = !getenv("NIB_TIMES");  // for tools/bench.py: when the first frame was on the screen
+            if (!told) [d addPresentedHandler:^(id<MTLDrawable> x) {
+                if (told || !x.presentedTime) return;  // 0: another frame took its place
+                told = true;
+                printf("clock shown %.1f\n", ([NSDate date].timeIntervalSince1970 + x.presentedTime - CACurrentMediaTime()) * 1000);
+                fflush(stdout);
+            }];
             id<MTLCommandBuffer> cb = [queue_ commandBuffer];
             encode(cb, d.texture, clear);
             if (sync) { [cb commit]; [cb waitUntilScheduled]; [d present]; }

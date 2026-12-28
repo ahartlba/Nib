@@ -1,0 +1,53 @@
+{
+  "Figure": {
+    "prefix": "figure",
+    "body": [
+      "\\\\begin{figure}[${1:htbp}]",
+      "\t\\\\centering",
+      "\t\\\\includegraphics[width=${2:0.8}\\\\textwidth]{${3:file}}",
+      "\t\\\\caption{${4:Caption}}",
+      "\t\\\\label{fig:${5:label}}",
+      "\\\\end{figure}",
+      "$0"
+    ]
+  },
+  "Table": {
+    "prefix": "table",
+    "body": [
+      "\\\\begin{table}[${1:htbp}]",
+      "\t\\\\centering",
+      "\t\\\\begin{tabular}{${2:ll}}",
+      "\t\t$3",
+      "\t\\\\end{tabular}",
+      "\t\\\\caption{${4:Caption}}",
+      "\t\\\\label{tab:${5:label}}",
+      "\\\\end{table}",
+      "$0"
+    ]
+  },
+  "Equation": {
+    "prefix": "equation",
+    "body": [
+      "\\\\begin{equation}",
+      "\t$1",
+      "\t\\\\label{eq:${2:label}}",
+      "\\\\end{equation}",
+      "$0"
+    ]
+  },
+  "New document": {
+    "prefix": "document",
+    "body": [
+      "\\\\documentclass{${1:article}}",
+      "\\\\usepackage{amsmath, graphicx}",
+      "\\\\title{${2:Title}}",
+      "\\\\author{${3:Author}}",
+      "",
+      "\\\\begin{document}",
+      "\\\\maketitle",
+      "",
+      "$0",
+      "\\\\end{document}"
+    ]
+  }
+}

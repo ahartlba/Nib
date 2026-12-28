@@ -173,9 +173,9 @@ struct Process::State {
     std::deque<std::string> queue;
     bool closing = false, dead = false;
 };
-std::shared_ptr<Process> Process::start(const std::vector<std::string>& argv, const std::string& cwd, Output out, std::function<void(int)> exited, std::string& error) {
+std::shared_ptr<Process> Process::start(const std::vector<std::string>& argv, const std::string& cwd, Output out, std::function<void(int)> exited, std::string& error, bool withErrors) {
     auto s = std::make_shared<State>();
-    if (!spawn(argv, cwd, s->child, error)) return nullptr;
+    if (!spawn(argv, cwd, s->child, error, withErrors)) return nullptr;
     std::thread([s, out, exited] {
         std::vector<char> buf(65536);
         DWORD k = 0;

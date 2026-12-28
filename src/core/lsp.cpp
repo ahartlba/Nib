@@ -1,6 +1,7 @@
 #include "lsp.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include "system.h"
 #include "text.h"
@@ -78,9 +79,11 @@ bool LspClient::start(std::string& error) {
     alive = true;
     Json text = Json::object({
         {"synchronization", Json::object({{"didSave", true}})},
-        {"completion", Json::object({{"completionItem", Json::object({{"snippetSupport", false}, {"documentationFormat", Json::array({"plaintext"})}, {"insertReplaceSupport", false}})}, {"contextSupport", true}})},
+        {"completion", Json::object({{"completionItem", Json::object({{"snippetSupport", true}, {"documentationFormat", Json::array({"plaintext"})}, {"insertReplaceSupport", false}})}, {"contextSupport", true}})},
         {"hover", Json::object({{"contentFormat", Json::array({"plaintext"})}})},
         {"definition", Json::object({{"linkSupport", false}})}, {"references", Json::object()}, {"formatting", Json::object()},
+        {"signatureHelp", Json::object({{"signatureInformation", Json::object({{"documentationFormat", Json::array({"plaintext"})}, {"parameterInformation", Json::object({{"labelOffsetSupport", true}})}, {"activeParameterSupport", true}})}})},
+        {"codeAction", Json::object({{"codeActionLiteralSupport", Json::object({{"codeActionKind", Json::object({{"valueSet", Json::array({"", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"})}})}})}, {"isPreferredSupport", true}, {"dataSupport", true}, {"resolveSupport", Json::object({{"properties", Json::array({"edit"})}})}})},
         {"rename", Json::object({{"prepareSupport", false}})},
         {"documentSymbol", Json::object({{"hierarchicalDocumentSymbolSupport", true}})},
         {"publishDiagnostics", Json::object({{"versionSupport", true}})},
@@ -90,7 +93,7 @@ bool LspClient::start(std::string& error) {
         {"processId", sys::processId()}, {"clientInfo", Json::object({{"name", "Nib"}})},
         {"rootUri", pathToUri(root_)}, {"rootPath", root_},
         {"workspaceFolders", Json::array({Json::object({{"uri", pathToUri(root_)}, {"name", root_.substr(root_.rfind('/') + 1)}})})},
-        {"capabilities", Json::object({{"textDocument", text}, {"general", Json::object({{"positionEncodings", Json::array({"utf-16"})}})}, {"workspace", Json::object({{"configuration", true}, {"workspaceFolders", true}, {"applyEdit", false}, {"workspaceEdit", Json::object({{"documentChanges", true}})}})}})},
+        {"capabilities", Json::object({{"textDocument", text}, {"general", Json::object({{"positionEncodings", Json::array({"utf-16"})}})}, {"workspace", Json::object({{"configuration", true}, {"workspaceFolders", true}, {"applyEdit", true}, {"symbol", Json::object()}, {"executeCommand", Json::object()}, {"workspaceEdit", Json::object({{"documentChanges", true}})}})}})},
     });
     if (name == "ruff" && !python.version.empty()) {
         // Only a fallback: requires-python or target-version in the project goes first.
@@ -166,7 +169,7 @@ void LspClient::receive(const Json& m) {
                 result.a.push_back(sec == "python" ? pythonSettings(python) : sec == "python.analysis" ? pythonSettings(python)["analysis"] : Json());
             }
         } else if (method == "workspace/workspaceFolders") result = Json::array({Json::object({{"uri", pathToUri(root_)}, {"name", root_.substr(root_.rfind('/') + 1)}})});
-        else if (method == "workspace/applyEdit") result = Json::object({{"applied", false}});
+        else if (method == "workspace/applyEdit") result = Json::object({{"applied", onEdit && onEdit(p["edit"])}});
         else if (method == "workspace/diagnostic/refresh") { for (auto& d : docs_) pullDiagnostics(d.first); }
         send(Json::object({{"jsonrpc", "2.0"}, {"id", id}, {"result", result}}));
         return;
@@ -243,6 +246,7 @@ std::vector<Diagnostic> parseDiagnostics(const Document& d, const std::vector<Js
         g.range = fromLspRange(d, x["range"]);
         g.severity = (Severity)std::clamp(x["severity"].integer(1), 1, 4);
         g.message = x["message"].str();
+        g.raw = x.dump();
         g.source = x["source"].str(fallback);
         const Json& c = x["code"];
         g.code = c.isNumber() ? c.dump() : c.str();

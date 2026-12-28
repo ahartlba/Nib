@@ -1,0 +1,13 @@
+{
+  "name": "repeats",
+  "title": "Repeated Words",
+  "description": "Underlines a word that is there twice in a row, and counts words",
+  "version": "1.0.0",
+  "api": 1,
+  "code": "plugin.wasm",
+  "start": ["file"],
+  "commands": [{ "id": "repeats.count", "title": "Count Words" }],
+  "keybindings": [],
+  "settings": { "repeats.colour": "warning" },
+  "permissions": {}
+}

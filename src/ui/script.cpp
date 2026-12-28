@@ -1,5 +1,8 @@
 #include "script.h"
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include "config.h"
 #include "text.h"
 
@@ -10,6 +13,7 @@ bool Script::load(const std::string& file) {
     return err.empty();
 }
 int Script::step(double now) {
+    now_ = now;
     if (now > nextTick_) { app_.tick(now); nextTick_ = now + 0.25; }
     auto draw = [this, now](Canvas& c) { app_.frame(c, now); };
     host_.rehearse(host_.w, host_.h, draw);
@@ -28,6 +32,32 @@ int Script::step(double now) {
     if (at_ >= steps_.a.size()) { printf("%s\n", fails_ ? "SCRIPT FAILED" : "script ok"); fflush(stdout); return fails_ ? 1 : 0; }
     auto s = steps_.a[at_++].a;
     s.resize(8);
+    if (s[0].str() == "clock") {
+        printf("clock %s %.1f\n", s[1].str().c_str(), std::chrono::duration<double, std::milli>(std::chrono::system_clock::now().time_since_epoch()).count());
+        return -1;
+    }
+    if (s[0].str() == "time") {  // the step, and the frame after it
+        std::vector<double> did, drew;
+        auto clock = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+        for (int i = 0; i < s[3].integer(1); i++) {
+            const double a = clock();
+            if (int r = perform(s[2].a, draw); r >= 0) return r;
+            const double b = clock();
+            host_.rehearse(host_.w, host_.h, draw);
+            did.push_back(b - a);
+            drew.push_back(clock() - b);
+        }
+        std::sort(did.begin(), did.end());
+        std::sort(drew.begin(), drew.end());
+        auto at = [](std::vector<double>& v, double p) { return v.empty() ? 0 : v[std::min(v.size() - 1, (size_t)(p * v.size()))]; };
+        printf("time %s %.3f %.3f %.3f %.3f\n", s[1].str().c_str(), at(did, 0.5), at(did, 0.99), at(drew, 0.5), at(drew, 0.99));
+        return -1;
+    }
+    return perform(s, draw);
+}
+int Script::perform(std::vector<Json> s, const std::function<void(Canvas&)>& draw) {
+    s.resize(8);
+    const double now = now_;
     std::string op = s[0].str(), v = s[1].str();
     auto mods = [](Mouse m, const std::string& t) { m.shift = t.find("shift") != t.npos; m.alt = t.find("alt") != t.npos; m.cmd = t.find("cmd") != t.npos; m.right = t.find("right") != t.npos; return m; };
     if (op == "key") {
@@ -47,6 +77,7 @@ int Script::step(double now) {
     else if (op == "choose") host_.choice = v;
     else if (op == "clip") host_.clip = v;
     else if (op == "leave") app_.prepareQuit();  // saves the session, for the "again" run of a scenario
+    else if (op == "crash") { printf("script ok\n"); fflush(stdout); std::_Exit(fails_ ? 1 : 0); }  // without any goodbye
     else if (op == "state") { if (v.empty()) printf("%s\n", app_.debugState().c_str()); else writeTextFile(v, app_.debugState()); }
     else if (op == "same") {  // as the first time it was asked
         std::string got = Json::parse(app_.debugState())[v].dump(), want = seen_.emplace(v + s[2].str(), got).first->second;

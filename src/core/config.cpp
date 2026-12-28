@@ -1,6 +1,7 @@
 #include "config.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include "system.h"
@@ -182,7 +183,7 @@ bool evalWhen(const std::string& expr, const std::set<std::string>& ctx) {
         rest = rest.substr(p + 2);
     }
 }
-static Binding keyBinding(const std::string& keys, const std::string& cmd, const std::string& when = "") {
+Binding keyBinding(const std::string& keys, const std::string& cmd, const std::string& when) {
     Binding b{{}, cmd, when};
     for (auto& k : split(trim(keys), ' ')) if (!k.empty()) b.chords.push_back(normalizeChord(k));
     return b;
@@ -217,7 +218,7 @@ static std::vector<Binding> macBindings() {
         keyBinding("ctrl+1", "workbench.action.openEditorAtIndex1"), keyBinding("ctrl+2", "workbench.action.openEditorAtIndex2"), keyBinding("ctrl+3", "workbench.action.openEditorAtIndex3"), keyBinding("ctrl+4", "workbench.action.openEditorAtIndex4"), keyBinding("ctrl+5", "workbench.action.openEditorAtIndex5"), keyBinding("ctrl+6", "workbench.action.openEditorAtIndex6"), keyBinding("ctrl+7", "workbench.action.openEditorAtIndex7"), keyBinding("ctrl+8", "workbench.action.openEditorAtIndex8"), keyBinding("ctrl+9", "workbench.action.openEditorAtIndex9"),
         // Panels
         keyBinding("cmd+b", "workbench.action.toggleSidebarVisibility"), keyBinding("cmd+shift+e", "workbench.view.explorer"),
-        keyBinding("cmd+shift+f", "workbench.action.findInFiles"), keyBinding("cmd+shift+m", "workbench.actions.view.problems"),
+        keyBinding("cmd+shift+f", "workbench.action.findInFiles"), keyBinding("cmd+shift+h", "workbench.action.replaceInFiles"), keyBinding("cmd+enter", "search.action.replaceAll", "searchViewletFocus && replaceActive"), keyBinding("alt+cmd+enter", "search.action.replaceAll", "searchViewletFocus && replaceActive"), keyBinding("cmd+shift+1", "search.action.replace", "searchViewletFocus && replaceActive"), keyBinding("cmd+shift+enter", "search.action.replaceAllInFile", "searchViewletFocus && replaceActive"), keyBinding("cmd+shift+m", "workbench.actions.view.problems"),
         keyBinding("ctrl+`", "workbench.action.terminal.toggleTerminal"), keyBinding("cmd+j", "workbench.action.terminal.toggleTerminal"), keyBinding("ctrl+shift+`", "workbench.action.terminal.new"),
         keyBinding("cmd+k", "workbench.action.terminal.clear", T), keyBinding("cmd+c", "workbench.action.terminal.copySelection", T), keyBinding("cmd+v", "workbench.action.terminal.paste", T),
         keyBinding("cmd+w", "workbench.action.terminal.kill", T), keyBinding("shift+cmd+]", "workbench.action.terminal.focusNext", T), keyBinding("shift+cmd+[", "workbench.action.terminal.focusPrevious", T),
@@ -244,7 +245,8 @@ static std::vector<Binding> macBindings() {
         keyBinding("alt+up", "editor.action.moveLinesUpAction", E), keyBinding("alt+down", "editor.action.moveLinesDownAction", E), keyBinding("shift+alt+up", "editor.action.copyLinesUpAction", E), keyBinding("shift+alt+down", "editor.action.copyLinesDownAction", E),
         keyBinding("cmd+]", "editor.action.indentLines", E), keyBinding("cmd+[", "editor.action.outdentLines", E),
         keyBinding("cmd+/", "editor.action.commentLine", E), keyBinding("shift+alt+a", "editor.action.blockComment", E), keyBinding("cmd+k cmd+c", "editor.action.addCommentLine", E), keyBinding("cmd+k cmd+u", "editor.action.removeCommentLine", E),
-        keyBinding("cmd+k cmd+x", "editor.action.trimTrailingWhitespace", E),
+        keyBinding("alt+cmd+[", "editor.fold", E), keyBinding("alt+cmd+]", "editor.unfold", E), keyBinding("cmd+k cmd+l", "editor.toggleFold", E), keyBinding("cmd+k cmd+[", "editor.foldRecursively", E), keyBinding("cmd+k cmd+]", "editor.unfoldRecursively", E), keyBinding("cmd+k cmd+0", "editor.foldAll", E), keyBinding("cmd+k cmd+j", "editor.unfoldAll", E), keyBinding("cmd+k cmd+/", "editor.foldAllBlockComments", E), keyBinding("cmd+k cmd+,", "editor.createFoldingRangeFromSelection", E), keyBinding("cmd+k cmd+1", "editor.foldLevel1", E), keyBinding("cmd+k cmd+2", "editor.foldLevel2", E), keyBinding("cmd+k cmd+3", "editor.foldLevel3", E), keyBinding("cmd+k cmd+4", "editor.foldLevel4", E), keyBinding("cmd+k cmd+5", "editor.foldLevel5", E), keyBinding("cmd+k cmd+6", "editor.foldLevel6", E), keyBinding("cmd+k cmd+7", "editor.foldLevel7", E),
+        keyBinding("cmd+k cmd+x", "editor.action.trimTrailingWhitespace", E), keyBinding("alt+z", "editor.action.toggleWordWrap"),
         // Selections and multiple cursors
         keyBinding("cmd+d", "editor.action.addSelectionToNextFindMatch", E), keyBinding("shift+cmd+l", "editor.action.selectHighlights", E), keyBinding("cmd+f2", "editor.action.changeAll", E), keyBinding("cmd+l", "expandLineSelection", E), keyBinding("cmd+u", "cursorUndo", E),
         keyBinding("alt+cmd+up", "editor.action.insertCursorAbove", E), keyBinding("alt+cmd+down", "editor.action.insertCursorBelow", E), keyBinding("shift+alt+i", "editor.action.insertCursorAtEndOfEachLineSelected", E),
@@ -258,10 +260,11 @@ static std::vector<Binding> macBindings() {
         // Language features
         keyBinding("ctrl+space", "editor.action.triggerSuggest", E), keyBinding("alt+escape", "editor.action.triggerSuggest", E), keyBinding("cmd+i", "editor.action.triggerSuggest", E),
         keyBinding("f12", "editor.action.revealDefinition", E), keyBinding("shift+f12", "editor.action.goToReferences", E), keyBinding("cmd+k cmd+i", "editor.action.showHover", E), keyBinding("f2", "editor.action.rename", E),
+        keyBinding("shift+cmd+space", "editor.action.triggerParameterHints", E), keyBinding("cmd+.", "editor.action.quickFix", E), keyBinding("shift+alt+o", "editor.action.organizeImports", E), keyBinding("cmd+t", "workbench.action.showAllSymbols"),
         keyBinding("shift+alt+f", "editor.action.formatDocument", E), keyBinding("f8", "editor.action.marker.nextInFiles"), keyBinding("shift+f8", "editor.action.marker.prevInFiles"),
         keyBinding("ctrl+-", "workbench.action.navigateBack"), keyBinding("ctrl+shift+-", "workbench.action.navigateForward"),
-        keyBinding("alt+f5", "workbench.action.editor.nextChange", E), keyBinding("shift+alt+f5", "workbench.action.editor.previousChange", E),
-        keyBinding("ctrl+shift+g", "workbench.view.scm"), keyBinding("cmd+k cmd+r", "git.revertSelectedRanges", E), keyBinding("cmd+k cmd+d", "git.openChange", E), keyBinding("cmd+k cmd+h", "gitlens.showQuickFileHistory", E), keyBinding("cmd+k cmd+g", "gitlens.showQuickCommitDetails", E), keyBinding("cmd+k cmd+b", "gitlens.toggleFileBlame", E),
+       
+       
         // Notebooks: with the caret in a cell, and with whole cells selected
         keyBinding("shift+enter", "notebook.cell.executeAndSelectBelow", N), keyBinding("ctrl+enter", "notebook.cell.execute", N), keyBinding("alt+enter", "notebook.cell.executeAndInsertBelow", N),
         keyBinding("escape", "notebook.cell.quitEdit", "notebookEditorFocused && editorTextFocus && !editorHasSelection && !editorHasMultipleSelections"),
@@ -283,7 +286,9 @@ static std::vector<Binding> macBindings() {
         keyBinding("shift+up", "list.expandSelectionUp", X), keyBinding("shift+down", "list.expandSelectionDown", X), keyBinding("cmd+a", "list.selectAll", X),
         // Popups
         keyBinding("escape", "closeOverlay", "overlayVisible"),
-        keyBinding("tab", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("enter", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"),
+        keyBinding("tab", "jumpToNextSnippetPlaceholder", "editorTextFocus && inSnippetMode"), keyBinding("shift+tab", "jumpToPrevSnippetPlaceholder", "editorTextFocus && inSnippetMode"), keyBinding("escape", "leaveSnippet", "editorTextFocus && inSnippetMode"),
+        keyBinding("escape", "closeParameterHints", "editorTextFocus && parameterHintsVisible"), keyBinding("down", "showNextParameterHint", "editorTextFocus && parameterHintsVisible && parameterHintsMultipleSignatures"), keyBinding("up", "showPrevParameterHint", "editorTextFocus && parameterHintsVisible && parameterHintsMultipleSignatures"),
+        keyBinding("tab", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus && !inSnippetMode"), keyBinding("tab", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus && suggestWidgetHasFocusedSuggestion"), keyBinding("enter", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"),
         keyBinding("down", "selectNextSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("up", "selectPrevSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("ctrl+n", "selectNextSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("ctrl+p", "selectPrevSuggestion", "suggestWidgetVisible && editorTextFocus"),
         keyBinding("pagedown", "selectNextPageSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("pageup", "selectPrevPageSuggestion", "suggestWidgetVisible && editorTextFocus"),
         keyBinding("escape", "hideSuggestWidget", "suggestWidgetVisible && editorTextFocus"),
@@ -316,8 +321,8 @@ static std::vector<Binding> windowsBindings() {
         keyBinding("ctrl+k ctrl+up", "workbench.action.focusAboveGroup"), keyBinding("ctrl+k ctrl+down", "workbench.action.focusBelowGroup"),
         keyBinding("ctrl+k ctrl+left", "workbench.action.focusLeftGroup"), keyBinding("ctrl+k ctrl+right", "workbench.action.focusRightGroup"),
         // Panels
-        keyBinding("ctrl+b", "workbench.action.toggleSidebarVisibility"), keyBinding("ctrl+shift+e", "workbench.view.explorer"), keyBinding("ctrl+shift+g", "workbench.view.scm"),
-        keyBinding("ctrl+shift+f", "workbench.action.findInFiles"), keyBinding("ctrl+shift+m", "workbench.actions.view.problems"),
+        keyBinding("ctrl+b", "workbench.action.toggleSidebarVisibility"), keyBinding("ctrl+shift+e", "workbench.view.explorer"),
+        keyBinding("ctrl+shift+f", "workbench.action.findInFiles"), keyBinding("ctrl+shift+h", "workbench.action.replaceInFiles"), keyBinding("ctrl+enter", "search.action.replaceAll", "searchViewletFocus && replaceActive"), keyBinding("ctrl+alt+enter", "search.action.replaceAll", "searchViewletFocus && replaceActive"), keyBinding("ctrl+shift+1", "search.action.replace", "searchViewletFocus && replaceActive"), keyBinding("ctrl+shift+enter", "search.action.replaceAllInFile", "searchViewletFocus && replaceActive"), keyBinding("ctrl+shift+m", "workbench.actions.view.problems"),
         keyBinding("ctrl+`", "workbench.action.terminal.toggleTerminal"), keyBinding("ctrl+j", "workbench.action.terminal.toggleTerminal"), keyBinding("ctrl+shift+`", "workbench.action.terminal.new"),
         // Without a selection Ctrl+C goes to the shell and interrupts.
         keyBinding("ctrl+c", "workbench.action.terminal.copySelection", "terminalFocus && terminalTextSelected"), keyBinding("ctrl+shift+c", "workbench.action.terminal.copySelection", T), keyBinding("ctrl+insert", "workbench.action.terminal.copySelection", T),
@@ -349,14 +354,16 @@ static std::vector<Binding> windowsBindings() {
         // Find
         keyBinding("ctrl+f", "actions.find"), keyBinding("ctrl+h", "editor.action.startFindReplaceAction"), keyBinding("f3", "editor.action.nextMatchFindAction"), keyBinding("shift+f3", "editor.action.previousMatchFindAction"), keyBinding("ctrl+f3", "editor.action.findWithSelection", E),
         keyBinding("enter", "editor.action.nextMatchFindAction", "findInputFocus"), keyBinding("shift+enter", "editor.action.previousMatchFindAction", "findInputFocus"), keyBinding("enter", "editor.action.replaceOne", "replaceInputFocus"), keyBinding("ctrl+alt+enter", "editor.action.replaceAll", "replaceInputFocus || findInputFocus"), keyBinding("ctrl+enter", "editor.action.replaceAll", "replaceInputFocus"),
-        keyBinding("alt+enter", "editor.action.selectAllMatches", "findInputFocus"), keyBinding("alt+c", "toggleFindCaseSensitive", I), keyBinding("alt+w", "toggleFindWholeWord", I), keyBinding("alt+r", "toggleFindRegex", I),
+        keyBinding("alt+enter", "editor.action.selectAllMatches", "findInputFocus"), keyBinding("shift+ctrl+[", "editor.fold", E), keyBinding("shift+ctrl+]", "editor.unfold", E), keyBinding("ctrl+k ctrl+l", "editor.toggleFold", E), keyBinding("ctrl+k ctrl+[", "editor.foldRecursively", E), keyBinding("ctrl+k ctrl+]", "editor.unfoldRecursively", E), keyBinding("ctrl+k ctrl+0", "editor.foldAll", E), keyBinding("ctrl+k ctrl+j", "editor.unfoldAll", E), keyBinding("ctrl+k ctrl+/", "editor.foldAllBlockComments", E), keyBinding("ctrl+k ctrl+,", "editor.createFoldingRangeFromSelection", E), keyBinding("ctrl+k ctrl+1", "editor.foldLevel1", E), keyBinding("ctrl+k ctrl+2", "editor.foldLevel2", E), keyBinding("ctrl+k ctrl+3", "editor.foldLevel3", E), keyBinding("ctrl+k ctrl+4", "editor.foldLevel4", E), keyBinding("ctrl+k ctrl+5", "editor.foldLevel5", E), keyBinding("ctrl+k ctrl+6", "editor.foldLevel6", E), keyBinding("ctrl+k ctrl+7", "editor.foldLevel7", E),
+        keyBinding("alt+z", "editor.action.toggleWordWrap"), keyBinding("alt+c", "toggleFindCaseSensitive", I), keyBinding("alt+w", "toggleFindWholeWord", I), keyBinding("alt+r", "toggleFindRegex", I),
         // Language features
         keyBinding("ctrl+space", "editor.action.triggerSuggest", E), keyBinding("ctrl+i", "editor.action.triggerSuggest", E),
         keyBinding("f12", "editor.action.revealDefinition", E), keyBinding("shift+f12", "editor.action.goToReferences", E), keyBinding("ctrl+k ctrl+i", "editor.action.showHover", E), keyBinding("f2", "editor.action.rename", E),
+        keyBinding("shift+ctrl+space", "editor.action.triggerParameterHints", E), keyBinding("ctrl+.", "editor.action.quickFix", E), keyBinding("shift+alt+o", "editor.action.organizeImports", E), keyBinding("ctrl+t", "workbench.action.showAllSymbols"),
         keyBinding("shift+alt+f", "editor.action.formatDocument", E), keyBinding("f8", "editor.action.marker.nextInFiles"), keyBinding("shift+f8", "editor.action.marker.prevInFiles"),
         keyBinding("alt+left", "workbench.action.navigateBack"), keyBinding("alt+right", "workbench.action.navigateForward"),
-        keyBinding("alt+f5", "workbench.action.editor.nextChange", E), keyBinding("shift+alt+f5", "workbench.action.editor.previousChange", E),
-        keyBinding("ctrl+k ctrl+r", "git.revertSelectedRanges", E), keyBinding("ctrl+k ctrl+d", "git.openChange", E), keyBinding("ctrl+k ctrl+h", "gitlens.showQuickFileHistory", E), keyBinding("ctrl+k ctrl+g", "gitlens.showQuickCommitDetails", E), keyBinding("ctrl+k ctrl+b", "gitlens.toggleFileBlame", E),
+       
+       
         // Notebooks: with the caret in a cell, and with whole cells selected
         keyBinding("shift+enter", "notebook.cell.executeAndSelectBelow", N), keyBinding("ctrl+enter", "notebook.cell.execute", N), keyBinding("alt+enter", "notebook.cell.executeAndInsertBelow", N),
         keyBinding("escape", "notebook.cell.quitEdit", "notebookEditorFocused && editorTextFocus && !editorHasSelection && !editorHasMultipleSelections"),
@@ -378,7 +385,9 @@ static std::vector<Binding> windowsBindings() {
         keyBinding("shift+up", "list.expandSelectionUp", X), keyBinding("shift+down", "list.expandSelectionDown", X), keyBinding("ctrl+a", "list.selectAll", X),
         // Popups
         keyBinding("escape", "closeOverlay", "overlayVisible"),
-        keyBinding("tab", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("enter", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"),
+        keyBinding("tab", "jumpToNextSnippetPlaceholder", "editorTextFocus && inSnippetMode"), keyBinding("shift+tab", "jumpToPrevSnippetPlaceholder", "editorTextFocus && inSnippetMode"), keyBinding("escape", "leaveSnippet", "editorTextFocus && inSnippetMode"),
+        keyBinding("escape", "closeParameterHints", "editorTextFocus && parameterHintsVisible"), keyBinding("down", "showNextParameterHint", "editorTextFocus && parameterHintsVisible && parameterHintsMultipleSignatures"), keyBinding("up", "showPrevParameterHint", "editorTextFocus && parameterHintsVisible && parameterHintsMultipleSignatures"),
+        keyBinding("tab", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus && !inSnippetMode"), keyBinding("tab", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus && suggestWidgetHasFocusedSuggestion"), keyBinding("enter", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"),
         keyBinding("down", "selectNextSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("up", "selectPrevSuggestion", "suggestWidgetVisible && editorTextFocus"),
         keyBinding("pagedown", "selectNextPageSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("pageup", "selectPrevPageSuggestion", "suggestWidgetVisible && editorTextFocus"),
         keyBinding("escape", "hideSuggestWidget", "suggestWidgetVisible && editorTextFocus"),
@@ -415,6 +424,9 @@ static const char* kSettingsTemplate = R"J(// Nib settings. Saved changes apply 
   // Keep the code column centred when the window is wide.
   "editor.centeredLayout": true,
   "editor.lineNumbers": "on",        // "on", "relative" or "off"
+  "editor.wordWrap": "off",          // "on" breaks long lines at the edge, "wordWrapColumn" after a number of columns, "bounded" at whichever comes first. Alt+Z switches it for one file
+  "editor.showFoldingControls": "mouseover",  // the arrows beside the text that fold it: "always", "mouseover" or "never". "editor.folding": false turns folding off
+  "editor.wordWrapColumn": 80,
   "editor.rulers": [],
   "editor.renderWhitespace": true,   // true, false or "selection"
 
@@ -437,6 +449,8 @@ static const char* kSettingsTemplate = R"J(// Nib settings. Saved changes apply 
 
   "git.blameLine": true,             // who changed the line, as a note after it
   "git.blameHover": true,            // the same with the full message on hover
+
+  "plugins.disabled": [],            // names, or use "Plugins: Turn On or Off" in the palette
 
   // Your own commands: type /run, /lint or /format in the palette. What happens depends on the open file.
   // Keys are languages or patterns, "*" is for every other file. See README.md for every ${...}.
@@ -492,8 +506,8 @@ static const char* kKeysTemplate = R"J(// Your own shortcuts, in the same format
 
 // The templates are written for macOS.
 static std::string local(std::string t) {
-    if (!sys::kWindows) return t;
-    for (auto& [from, to] : std::vector<std::pair<std::string, std::string>>{{"on this Mac", "on this computer"}, {Settings().fontFamily == "SF Mono" ? "" : "SF Mono", Settings().fontFamily}, {"the macOS appearance", "the Windows colour mode"}, {"Cmd+", "Ctrl+"}, {"\"cmd+e\"", "\"ctrl+f3\""}, {"cmd+", "ctrl+"}})
+    if (sys::kMac) return t;
+    for (auto& [from, to] : std::vector<std::pair<std::string, std::string>>{{"on this Mac", "on this computer"}, {Settings().fontFamily == "SF Mono" ? "" : "SF Mono", Settings().fontFamily}, {"the macOS appearance", sys::kWindows ? "the Windows colour mode" : "the desktop's colour mode"}, {"Cmd+", "Ctrl+"}, {"\"cmd+e\"", "\"ctrl+f3\""}, {"cmd+", "ctrl+"}})
         for (size_t i = 0; !from.empty() && (i = t.find(from, i)) != std::string::npos; i += to.size()) t.replace(i, from.size(), to);
     return t;
 }
@@ -522,11 +536,13 @@ std::string Config::signature() const {
 bool Config::filesChanged() { return signature() != signature_; }
 
 namespace {
+const std::vector<std::string> kWraps = {"off", "on", "wordWrapColumn", "bounded"};
 struct Reader {
     Settings& s;
     std::vector<std::string>& problems;
     std::string file;
     bool trusted;
+    const std::map<std::string, Json>& plugins;
     void bad(const std::string& k, const char* want) { problems.push_back(file + ": \"" + k + "\" should be " + want); }
     void b(const std::string& k, const Json& v, bool& o) { v.type == Json::Bool ? void(o = v.b) : bad(k, "true or false"); }
     void i(const std::string& k, const Json& v, int& o, int lo, int hi) { v.isNumber() && v.n >= lo && v.n <= hi ? void(o = (int)v.n) : bad(k, ("a number from " + std::to_string(lo) + " to " + std::to_string(hi)).c_str()); }
@@ -538,7 +554,7 @@ struct Reader {
         for (auto& x : ok) w += " \"" + x + "\"";
         bad(k, w.c_str());
     }
-    // Settings that start programs are only honoured from the user's own file, so
+    // Settings that start programs or turn plugins on are only honoured from the user's own file, so
     // opening somebody else's folder can never run a command it chose.
     bool allow(const std::string& k) {
         if (!trusted) problems.push_back(file + ": \"" + k + "\" is only allowed in your user settings");
@@ -560,15 +576,20 @@ struct Reader {
             else if (k == "editor.rulers") { s.rulers.clear(); for (auto& r : v.a) s.rulers.push_back(std::clamp(r.integer(), 0, 10000)); }
             else if (k == "editor.cursorStyle") e(k, v, s.cursorStyle, {"line", "block", "underline"});
             else if (k == "editor.cursorBlinking") b(k, v, s.cursorBlink);
+            else if (k == "editor.wordWrap") e(k, v, s.wordWrap, kWraps);
+            else if (k == "editor.wordWrapColumn") i(k, v, s.wordWrapColumn, 20, 1000);
             else if (k == "editor.renderWhitespace" && v.type == Json::Bool) s.whitespace = v.boolean() ? "all" : "none";
             else if (k == "editor.renderWhitespace") e(k, v, s.whitespace, {"none", "selection", "all"});
             else if (k == "editor.renderLineHighlight") b(k, v, s.currentLine);
             else if (k == "editor.indentGuides") b(k, v, s.indentGuides);
+            else if (k == "editor.folding") b(k, v, s.folding);
+            else if (k == "editor.showFoldingControls") e(k, v, s.foldingControls, {"always", "mouseover", "never"});
             else if (k == "editor.smoothScrolling") b(k, v, s.smoothScrolling);
             else if (k == "editor.autoClosingBrackets") b(k, v, s.autoClose);
             else if (k == "editor.tabOut") b(k, v, s.tabOut);
             else if (k == "editor.autoIndent") b(k, v, s.autoIndent);
             else if (k == "editor.quickSuggestions") b(k, v, s.quickSuggestions);
+            else if (k == "editor.parameterHints.enabled") b(k, v, s.parameterHints);
             else if (k == "editor.wordBasedSuggestions") b(k, v, s.wordCompletion);
             else if (k == "ui.fontFamily") t(k, v, s.uiFontFamily);
             else if (k == "ui.fontSize") d(k, v, s.uiFontSize, 9, 24);
@@ -593,9 +614,11 @@ struct Reader {
             else if (k == "terminal.mouseReporting") b(k, v, s.terminalMouse);
             else if (k == "explorer.confirmDragAndDrop") b(k, v, s.confirmDrop);
             else if (k == "terminal.fontSize") d(k, v, s.terminalFontSize, 6, 72);
-            else if (k == "git.enabled") b(k, v, s.gitEnabled);
-            else if (k == "git.blameLine") b(k, v, s.gitBlameLine);
-            else if (k == "git.blameHover") b(k, v, s.gitBlameHover);
+            else if (k == "plugins.disabled") {
+                if (v.type != Json::Array) bad(k, "a list of names");
+                else if (allow(k)) { s.pluginsOff.clear(); for (auto& x : v.a) s.pluginsOff.insert(x.str()); }
+            }
+            else if (auto p = plugins.find(k); p != plugins.end()) { v.type == p->second.type ? void(s.plugins[k] = v) : bad(k, ("like " + p->second.dump()).c_str()); }
             else if (k == "commands") {
                 if (!allow(k)) continue;
                 if (!v.isObject()) { bad(k, "an object such as { \"run\": { \"python\": \"python3 ${file}\" } }"); continue; }
@@ -646,6 +669,7 @@ struct Reader {
                         if (lk == "tabSize") i(full, lv, o.tabSize, 1, 16);
                         else if (lk == "insertSpaces") { b(full, lv, flag); o.insertSpaces = flag; }
                         else if (lk == "formatOnSave") { b(full, lv, flag); o.formatOnSave = flag; }
+                        else if (lk == "wordWrap") e(full, lv, o.wordWrap, kWraps);
                         else if (lk == "servers") {
                             if (!allow(full)) continue;
                             o.servers.clear();
@@ -677,6 +701,7 @@ void Config::load(const std::string& root) {
         return j;
     };
     Settings s;
+    s.plugins = pluginDefaults;
     s.exclude = {".git", "node_modules", "__pycache__", ".venv", ".DS_Store", ".cache"};
     std::vector<std::vector<std::string>> clangd = {{"clangd", "--background-index", "--clang-tidy", "--header-insertion=never", "--completion-style=detailed"}};
     s.languages["cpp"].servers = clangd;
@@ -685,6 +710,7 @@ void Config::load(const std::string& root) {
     s.languages["latex"].servers = {{"digestif"}};
     s.languages["latex"].tabSize = s.languages["bibtex"].tabSize = 2;
     s.languages["commonlisp"].tabSize = 2;
+    s.languages["markdown"].wordWrap = "on";  // text goes on to the edge there, as in VS Code
     s.languages["json"].tabSize = 2;
     s.languages["makefile"].insertSpaces = 0;
     s.languages["go"].insertSpaces = 0;
@@ -693,9 +719,9 @@ void Config::load(const std::string& root) {
     Json user = parse(settingsPath(), "settings.json");
     bool broken = problems.size() > before;
     if (broken && !themes.empty()) s = settings;  // keep the last good settings while the file has a typo
-    else Reader{s, problems, "settings.json", true}.read(user);
+    else Reader{s, problems, "settings.json", true, pluginDefaults}.read(user);
     Json project = root.empty() ? Json() : parse(root + "/.nib/settings.json", ".nib/settings.json");
-    Reader{s, problems, ".nib/settings.json", false}.read(project);
+    Reader{s, problems, ".nib/settings.json", false, pluginDefaults}.read(project);
     settings = s;
 
     if (!broken || themes.empty()) {
@@ -721,6 +747,7 @@ void Config::load(const std::string& root) {
     if (!d) problems.push_back("No theme named \"" + s.darkTheme + "\"");
 
     bindings = defaultBindings();
+    bindings.insert(bindings.end(), pluginBindings.begin(), pluginBindings.end());
     Json keys = parse(keysPath(), "keybindings.json");
     for (auto& k : keys.a) {
         Binding b = keyBinding(k["key"].str(), k["command"].str(), k["when"].str());

@@ -1,6 +1,7 @@
 #include "document.h"
-#include "git.h"
+#include "page.h"
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include "system.h"
 #include "text.h"
@@ -122,6 +123,21 @@ bool Document::reload(std::string& error) {
     std::string t;
     if (!readFile(path, t, error)) return false;
     stamp();
+    if (!replaceAll(std::move(t), error)) return false;
+    breakUndo();
+    savedAt_ = (long)undo_.size();
+    forcedDirty_ = false;
+    return true;
+}
+bool Document::restore(std::string t, long long modified, long long size, std::string& error) {
+    if (!replaceAll(std::move(t), error)) return false;
+    breakUndo();
+    // Another state of the file shows as a change on disk
+    if (modified) { mtime_ = modified; size_ = size; }
+    if (notebook) forcedDirty_ = true;  // outputs are not in the text
+    return true;
+}
+bool Document::replaceAll(std::string t, std::string& error) {
     if (notebook) {
         auto n = std::make_shared<Notebook>();
         std::string cells;
@@ -137,7 +153,7 @@ bool Document::reload(std::string& error) {
     // Replace only the changed middle, as an undoable edit.
     int a = 0, b0 = lineCount(), b1 = fresh.lineCount();
     while (a < b0 && a < b1 && lines_[a] == fresh.lines_[a]) a++;
-    if (a == b0 && a == b1) { savedAt_ = (long)undo_.size(); forcedDirty_ = false; return true; }
+    if (a == b0 && a == b1) return true;
     while (b0 > a && b1 > a && lines_[b0 - 1] == fresh.lines_[b1 - 1]) b0--, b1--;
     Range r; std::string ins;
     for (int i = a; i < b1; i++) { ins += fresh.lines_[i]; ins += '\n'; }
@@ -154,9 +170,6 @@ bool Document::reload(std::string& error) {
     apply({{r, ins}});
     structural = false;
     endGroup({});
-    breakUndo();
-    savedAt_ = (long)undo_.size();
-    forcedDirty_ = false;
     return true;
 }
 std::string Document::text() const {
@@ -170,15 +183,18 @@ std::string Document::text() const {
     }
     return out;
 }
-bool Document::save(std::string& error) {
-    if (binary) { error = "pictures cannot be edited"; return false; }
+std::string Document::bytes() const {
+    if (notebook) return notebook->dump(*this);
     std::string out = bom_ ? "\xEF\xBB\xBF" : "";
     for (size_t i = 0; i < lines_.size(); i++) {
         if (i) out += crlf ? "\r\n" : "\n";
         out += lines_[i];
     }
-    if (notebook) out = notebook->dump(*this);
-    if (!sys::saveFile(path, out, error)) return false;
+    return out;
+}
+bool Document::save(std::string& error) {
+    if (binary) { error = "pictures cannot be edited"; return false; }
+    if (!sys::saveFile(path, bytes(), error)) return false;
     stamp();
     savedAt_ = (long)undo_.size();
     forcedDirty_ = false;
@@ -238,10 +254,6 @@ void Document::replaceRaw(Range r, std::string_view text, std::string* removed) 
         ensureLexed(c.newEnd.line);
         if (tailValid && states_[c.newEnd.line] == oldState) lexed_ = below;
     }
-    if (!gitMarks.empty() && newN != oldN && at <= (int)gitMarks.size()) {
-        if (newN > oldN) gitMarks.insert(gitMarks.begin() + at, newN - oldN, Added);
-        else gitMarks.erase(gitMarks.begin() + at, gitMarks.begin() + std::min<int>(at + oldN - newN, (int)gitMarks.size()));
-    }
     revision++;
     for (auto& set : diagnostics)
         for (auto& d : set.second) d.range = {adjustPos(d.range.start, c), adjustPos(d.range.end, c)};
@@ -297,6 +309,16 @@ void Document::endGroup(const std::vector<Cursor>& after) {
         g.after = open_.after;
     } else undo_.push_back(std::move(open_));
     mergeable_ = undo_.back().kind != Other;
+}
+void Document::joinUndo(long from) {
+    mergeable_ = false;
+    if (groupDepth_ || from < 0 || (long)undo_.size() < from + 2) return;
+    auto& g = undo_[from];
+    for (size_t i = from + 1; i < undo_.size(); i++) std::move(undo_[i].ops.begin(), undo_[i].ops.end(), std::back_inserter(g.ops));
+    g.after = undo_.back().after;
+    g.kind = Other;
+    if (savedAt_ > from) savedAt_ = savedAt_ == (long)undo_.size() ? from + 1 : -1;
+    undo_.resize(from + 1);
 }
 static Pos advance(Pos p, const std::string& t) {
     size_t nl = t.rfind('\n');

@@ -1,6 +1,7 @@
 // Pictures in tabs. PNG, JPEG and the like have no text; an SVG is a text file with a second way to look at it.
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include "app.h"
 #include "text.h"
 
@@ -9,10 +10,6 @@ static std::string extension(const std::string& path) {
     return dot == std::string::npos || (slash != std::string::npos && dot < slash) ? "" : lower(path.substr(dot + 1));
 }
 bool isSvg(const std::string& path) { return extension(path) == "svg"; }
-bool isPicture(const std::string& path) {
-    static const std::set<std::string> known = {"png", "apng", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif", "ico", "icns", "tga", "psd", "jp2", "exr", "hdr"};
-    return known.count(extension(path)) > 0;
-}
 static std::string fileSize(long long n) {
     char b[32];
     if (n < 1000) return std::to_string(n) + " bytes";

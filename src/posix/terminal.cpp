@@ -6,14 +6,20 @@
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
 #include <util.h>
+#else
+#include <pty.h>
+#endif
 #include <algorithm>
 #include <cerrno>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <thread>
 #include "programs.h"
+#include "system.h"
 #include "text.h"
 
 struct Terminal::Shared {
@@ -28,7 +34,7 @@ struct Terminal::Shared {
 
 std::shared_ptr<Terminal> Terminal::start(const std::string& shellIn, const std::string& cwd, int cols, int rows, std::string& error, const std::vector<std::string>& variables, const std::string& commands) {
     std::string shell = shellIn;
-    if (shell.empty()) { auto* pw = getpwuid(getuid()); shell = pw && pw->pw_shell && *pw->pw_shell ? pw->pw_shell : "/bin/zsh"; }
+    if (shell.empty()) { auto* pw = getpwuid(getuid()); shell = pw && pw->pw_shell && *pw->pw_shell ? pw->pw_shell : sys::kMac ? "/bin/zsh" : "/bin/bash"; }
     shell = findProgram(shell);
     if (shell.empty()) { error = "Shell not found: " + shellIn; return nullptr; }
     winsize ws{(unsigned short)rows, (unsigned short)cols, 0, 0};

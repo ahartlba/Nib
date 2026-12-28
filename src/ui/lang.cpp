@@ -1,5 +1,6 @@
 // Language servers, linting, completion and git markers.
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include "app.h"
 #include "lisplint.h"
@@ -50,6 +51,7 @@ std::vector<std::shared_ptr<LspClient>> App::clientsFor(Document& d) {
             doc->setDiagnostics(name, std::move(found));
             touch();
         };
+        c->onEdit = [this](const Json& edit) { return applyWorkspaceEdit(edit, true); };
         c->onExit = [this, key, name = c->name] {
             if (++crashes_[key] == 3) toast(name + " keeps stopping, so it stays off until Nib restarts", true);
             for (auto& doc : docs()) {
@@ -125,17 +127,13 @@ void App::flush(Document& d) {
 }
 
 void App::docChanged(Document* d, const Change& c) {
+    eachHost([&](auto& h) { h.changed(*d, c); });
     auto& in = infos_[d];
     if (!d->notebook) for (auto& s : in.clients) s->changeDoc(d->path, c);
     int gen = ++in.syncGen;
     auto live = [this, d, a = alive()] { return !a.expired() && infos_.count(d); };
     platform_.after(std::min(config_.settings.lintDelay, 200), [=, this] { if (live() && infos_[d].syncGen == gen) flush(*d); });
     scheduleLint(*d);
-    int git = ++in.gitGen;
-    if (d->hasBase) platform_.after(150, [=, this] {
-        if (!live() || infos_[d].gitGen != git) return;
-        markChanges(*d);
-    });
     if (config_.settings.autoSave == "afterDelay" && !d->path.empty()) {
         int sg = ++in.saveGen;
         platform_.after(config_.settings.autoSaveDelay, [=, this] {
@@ -246,7 +244,7 @@ bool App::requestPreview(Pos p) {
     TexShot shot;
     if (markdown) { if (auto f = formulaAt(*e->doc, p); !f.source.empty()) shot = {TexShot::Math, f.range, (e->doc->notebook ? formulaCommands(e->doc->text()) : "") + f.source}; }
     else shot = texShotAt(*e->doc, p);
-    if (shot.kind == TexShot::None || (shot.kind != TexShot::Image && !sys::canConfine())) return false;
+    if (shot.kind == TexShot::None || (shot.kind != TexShot::Image && !(sys::kPdf && sys::canConfine()))) return false;
     hover_.shot = shot;
     TexSetup setup = markdown ? TexSetup{} : texSetupFor(*e->doc);
     char colour[8];
@@ -329,7 +327,7 @@ void App::requestHover(Pos p, bool server) {
     for (auto* g : e->doc->allDiagnostics()) if (g->range.start <= p && p <= g->range.end) hover_.diags.push_back(*g);
     hover_.at = p;
     hover_.open = !hover_.diags.empty();
-    if (config_.settings.gitBlameHover) hoverGit(*e->doc, p.line);
+    eachHost([&](auto& h) { h.hover(*e->doc, p, seq, false); });
     touch();
     if (requestPreview(p)) return;
     if (server && waitForServer("hoverProvider", [this, seq, p] { if (seq == hover_.seq) requestHover(p, true); })) return;
@@ -467,11 +465,13 @@ void App::rename() {
         });
     });
 }
-void App::applyWorkspaceEdit(const Json& we) {
+bool App::applyWorkspaceEdit(const Json& we, bool quiet) {
     std::vector<std::pair<std::string, const Json*>> files;
     for (auto& [u, e] : we["changes"].o) files.push_back({uriToPath(u), &e});
+    for (auto& dc : we["documentChanges"].a) if (!dc.find("edits")) { toast("This change would create, rename or delete files, which Nib leaves to you", true); return false; }
     for (auto& dc : we["documentChanges"].a) if (dc.find("edits")) files.push_back({uriToPath(dc["textDocument"]["uri"].str()), &dc["edits"]});
     int n = 0;
+    if (editor()) quiet &= files.size() == 1 && files[0].first == editor()->doc->path;
     for (auto& [path, list] : files) {
         Editor* e = nullptr;
         if (auto d = findDoc(path)) { for (auto& p : panes_) for (auto& t : p.tabs) if (t->doc == d) e = t.get(); }
@@ -481,8 +481,10 @@ void App::applyWorkspaceEdit(const Json& we) {
         for (auto& x : list->a) { edits.push_back({fromLspRange(*e->doc, x["range"]), x["newText"].str()}); n++; }
         e->applyEdits(std::move(edits));
     }
-    toast(std::to_string(n) + (n == 1 ? " change in " : " changes in ") + std::to_string(files.size()) + (files.size() == 1 ? " file" : " files") + ", not saved yet");
+    if (!quiet) toast(std::to_string(n) + (n == 1 ? " change in " : " changes in ") + std::to_string(files.size()) + (files.size() == 1 ? " file" : " files") + ", not saved yet");
     updateTitle();
+    touch();
+    return !files.empty();
 }
 void App::format(Editor& ed, std::function<void()> then) {
     auto d = ed.doc;
@@ -668,6 +670,7 @@ void App::suggest(bool manual, const std::string& trigger) {
         if (d->lang->family != Lang::Tex) for (auto* set : {&d->lang->keywords, &d->lang->types, &d->lang->constants}) for (auto& k : *set) seen.insert(k);
         for (auto& w : seen) { SItem i; i.label = i.insert = i.filter = i.sort = w; i.word = true; if (d->lang->keywords.count(w)) i.kind = 14; sug_.all.push_back(i); }
     }
+    if (trigger.empty()) addSnippets(*d, h.line);
     filterSuggestions();
     if (!c && !starting(*d)) { if (sug_.shown.empty()) { if (manual) toast("No suggestions"); closeSuggest(); } return; }
     sug_.open = true;  // stay ready for the server's answer
@@ -711,6 +714,7 @@ void App::askSuggestions(int attempt, int waited) {
             i.sort = j["sortText"].str(i.label);
             i.detail = j["labelDetails"]["detail"].str(j["detail"].str());
             i.kind = j["kind"].integer();
+            i.snippet = j["insertTextFormat"].integer() == 2 && i.insert.find('$') != std::string::npos;
             i.extra = j["additionalTextEdits"].a;
             v.push_back(std::move(i));
         }
@@ -728,7 +732,7 @@ void App::askSuggestions(int attempt, int waited) {
         std::set<std::string> have;
         for (auto& i : v) have.insert(i.insert);
         // Server results replace plain words, except keywords.
-        for (auto& w : sug_.all) if (w.word && (v.empty() || w.kind == 14) && !have.count(w.insert)) v.push_back(w);
+        for (auto& w : sug_.all) if ((w.own || (w.word && (v.empty() || w.kind == 14))) && !have.count(w.insert)) v.push_back(w);
         sug_.all = std::move(v);
         filterSuggestions();
         if (sug_.shown.empty() && sug_.open) { if (sug_.manual) toast("No suggestions"); closeSuggest(); }
@@ -745,9 +749,10 @@ void App::filterSuggestions() {
     for (unsigned char c : pre) if (!suggestByte(*e->doc, c)) return closeSuggest();
     if (pre.empty() && !sug_.manual && sug_.start.col && suggestByte(*e->doc, s[sug_.start.col - 1])) return closeSuggest();
     sug_.shown.clear();
+    sug_.moved = false;
     for (int i = 0; i < (int)sug_.all.size(); i++) {
         auto& x = sug_.all[i];
-        if (x.word && pre.empty() && !sug_.manual) continue;
+        if ((x.word || x.own) && pre.empty() && !sug_.manual) continue;
         if (x.word && x.label == pre) continue;
         // Require the first letter to match, which keeps the list relevant.
         size_t f = x.filter.find_first_not_of("_.");
@@ -757,6 +762,7 @@ void App::filterSuggestions() {
         if (x.filter != x.label) fuzzyMatch(pre, x.label, ignored, &x.hits);
         if (startsWith(x.filter, pre)) x.score += 25;
         if (x.word) x.score -= 20;
+        if (x.own) x.score -= 2;
         sug_.shown.push_back(i);
     }
     std::stable_sort(sug_.shown.begin(), sug_.shown.end(), [&](int a, int b) {
@@ -787,8 +793,20 @@ void App::acceptSuggestion() {
         }
         // Keep the caret at the end of the inserted text.
         e->setCursor(edits[0].range.end);
-        e->applyEdits(edits);
-    } else e->replaceBefore(back, it.insert);
+        if (it.snippet) {
+            // The other edits first, so that the places of the snippet are where they belong.
+            Range at = edits[0].range;
+            edits.erase(edits.begin());
+            e->select(at);
+            if (!edits.empty()) e->applyEdits(edits);
+            putSnippet(*e, 0, it.insert);
+        } else e->applyEdits(edits);
+    } else if (it.snippet) putSnippet(*e, back, it.insert);
+    else e->replaceBefore(back, it.insert);
+    if (it.snippet) {
+        if (!it.own && config_.settings.parameterHints && e->inSnippet()) askHint(false);
+        return updateTitle();
+    }
     if (e->doc->lang->family == Lang::Tex && e->opt.autoClose && e->cursors.size() == 1) {
         // An environment name chosen from the list brings its \end along.
         Pos p = e->main().head;

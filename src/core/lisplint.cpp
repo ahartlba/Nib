@@ -1,5 +1,6 @@
 #include "lisplint.h"
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include "config.h"
 #include "programs.h"

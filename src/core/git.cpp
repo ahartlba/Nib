@@ -137,7 +137,7 @@ GitChanges parseChanges(const std::string& out) {
     return r;
 }
 std::vector<std::string> gitWriteArgs(std::vector<std::string> args, bool literalPaths) {
-    std::vector<std::string> r = {"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"};
+    std::vector<std::string> r = {"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true", "LANGUAGE=en"};  // what it answers is read by Nib
     if (literalPaths) r.push_back("GIT_LITERAL_PATHSPECS=1");
     r.push_back("git");
     r.insert(r.end(), args.begin(), args.end());
@@ -190,22 +190,22 @@ static DiffRow row(char kind, std::string text, int oldNo = 0, int newNo = 0) {
 static std::string gap(int n) { return "\u22ef " + std::to_string(n) + (n == 1 ? " unchanged line" : " unchanged lines"); }
 static std::string tally(int plus, int minus) { return "  +" + std::to_string(plus) + " \u2212" + std::to_string(minus); }
 
-void addChanges(DiffView& v, const std::string& path, const std::vector<std::string>& base, const Document& now) {
+void addChanges(DiffView& v, const std::string& path, const std::vector<std::string>& base, const std::vector<std::string>& now, const Lang* cells) {
     std::vector<int> from;
     diffMarks(base, now, &from);
     std::vector<DiffRow> all;
-    int n = (int)base.size(), m = now.lineCount(), plus = 0, minus = 0, i = 0, j = 0;
+    int n = (int)base.size(), m = (int)now.size(), plus = 0, minus = 0, i = 0, j = 0;
     while (i < n || j < m) {
-        if (i < n && j < m && from[j] == i) { all.push_back(row(' ', now.line(j), i + 1, j + 1)); i++; j++; continue; }
+        if (i < n && j < m && from[j] == i) { all.push_back(row(' ', now[j], i + 1, j + 1)); i++; j++; continue; }
         int stop = n;
         for (int k = j; k < m; k++) if (from[k] >= 0) { stop = from[k]; break; }
         for (; i < stop; i++) { all.push_back(row('-', base[i], i + 1, 0)); minus++; }
-        for (; j < m && from[j] < 0; j++) { all.push_back(row('+', now.line(j), 0, j + 1)); plus++; }
+        for (; j < m && from[j] < 0; j++) { all.push_back(row('+', now[j], 0, j + 1)); plus++; }
     }
-    if (now.notebook) for (auto& r : all) if (Notebook::marker(r.text)) r.text = "# " + cellTitle(r.text);
+    if (cells) for (auto& r : all) if (Notebook::marker(r.text)) r.text = "# " + cellTitle(r.text);
     DiffRow head = row('F', path + tally(plus, minus));
     head.path = path;
-    if (now.notebook) head.lang = now.lang;
+    head.lang = cells ? cells : langForFile(path, "");
     v.rows.push_back(head);
     if (!plus && !minus) { v.rows.push_back(row('M', "No changes since the last commit")); return; }
     const int around = 3;
@@ -243,6 +243,7 @@ void addPatch(DiffView& v, const std::string& patch) {
         if (file < 0) return;
         auto& f = v.rows[file];
         f.path = !b.empty() ? b : a;
+        f.lang = langForFile(f.path, "");
         f.text = plainLine((!a.empty() && !b.empty() && a != b ? a + " \u2192 " + b : f.path) + (note.empty() ? "" : "  " + note) + (plus || minus ? tally(plus, minus) : ""));
         for (size_t i = file + 1; i < v.rows.size(); i++) v.rows[i].path = f.path;
         file = -1;
@@ -309,70 +310,31 @@ void addCommit(DiffView& v, const std::string& out, long long now) {
     addPatch(v, out.substr(e + 1));
 }
 
-std::string finishView(DiffView& v) {
-    if (v.rows.empty()) v.rows.push_back(row('M', "No changes"));
-    const Lang* lang = plainLang();
-    int before = 0, after = 0;
-    for (size_t i = 0; i < v.rows.size(); i++) {
-        auto& r = v.rows[i];
-        int n = (int)r.text.size();
-        r.tokens.clear();
-        if (r.kind == 'F') lang = r.lang ? r.lang : langForFile(r.path, "");
-        if (r.kind == 'F' || r.kind == 'H') before = after = 0;
-        if (r.kind == 'M' || r.kind == 'H') { if (n) r.tokens.push_back({0, n, Tok::Comment}); }
-        else if (r.kind == 'F') r.tokens.push_back({0, n, Tok::Function});
-        else if (r.kind == '-') before = lexLine(*lang, r.text, before, &r.tokens);
-        else if (r.kind == '+') after = lexLine(*lang, r.text, after, &r.tokens);
-        else if (r.kind == ' ') { before = lexLine(*lang, r.text, before, nullptr); after = lexLine(*lang, r.text, after, &r.tokens); }
-        // Removed lines followed by as many added ones are compared pair by pair.
-        if (r.kind != '-' || (i && v.rows[i - 1].kind == '-')) continue;
-        size_t a = i, b = i;
-        while (b < v.rows.size() && v.rows[b].kind == '-') b++;
-        size_t c = b;
-        while (c < v.rows.size() && v.rows[c].kind == '+') c++;
-        if (b - a != c - b) continue;
-        for (size_t k = 0; k < b - a; k++) {
-            auto &x = v.rows[a + k], &y = v.rows[b + k];
-            const std::string &s = x.text, &t = y.text;
-            size_t most = std::min(s.size(), t.size()), p = 0, q = 0;
-            while (p < most && s[p] == t[p]) p++;
-            while (p && p < s.size() && ((unsigned char)s[p] & 0xC0) == 0x80) p--;
-            while (q < most - p && s[s.size() - 1 - q] == t[t.size() - 1 - q]) q++;
-            while (q && ((unsigned char)s[s.size() - q] & 0xC0) == 0x80) q--;
-            if ((p + q) * 3 < std::max(s.size(), t.size())) continue;  // too different to be worth pointing at
-            x.from = y.from = (int)p; x.to = (int)(s.size() - q); y.to = (int)(t.size() - q);
-        }
-    }
-    std::string text;
-    for (size_t i = 0; i < v.rows.size(); i++) { if (i) text += '\n'; text += v.rows[i].text; }
-    return text;
-}
-
 // ---------------------------------------------------------------- single changes
 
-ChangeBlock changeAt(const Document& d, int line) {
+ChangeBlock changeAt(const Compared& d, int line) {
     ChangeBlock r;
-    int n = d.lineCount(), m = (int)d.base.size();
-    if (!d.hasBase || (int)d.baseLine.size() != n || line < 0 || line >= n) return r;
-    auto between = [&](int a, int b) { return ChangeBlock{a, b, a ? d.baseLine[a - 1] + 1 : 0, b < n ? d.baseLine[b] : m}; };
+    int n = (int)d.now.size(), m = (int)d.base.size();
+    if ((int)d.from.size() != n || line < 0 || line >= n) return r;
+    auto between = [&](int a, int b) { return ChangeBlock{a, b, a ? d.from[a - 1] + 1 : 0, b < n ? d.from[b] : m}; };
     int a = line, b = line;
-    if (d.baseLine[line] >= 0) {
+    if (d.from[line] >= 0) {
         // Lines removed above this one, unless they belong to an edited block there.
-        if (!line || d.baseLine[line - 1] >= 0) r = between(line, line);
+        if (!line || d.from[line - 1] >= 0) r = between(line, line);
         return r.any() || line + 1 < n ? r : between(n, n);
     }
-    while (a > 0 && d.baseLine[a - 1] < 0) a--;
-    while (b < n && d.baseLine[b] < 0) b++;
+    while (a > 0 && d.from[a - 1] < 0) a--;
+    while (b < n && d.from[b] < 0) b++;
     return between(a, b);
 }
-Edit revertEdit(const Document& d, const ChangeBlock& k) {
+Edit revertEdit(const Compared& d, const ChangeBlock& k) {
     std::string t;
-    int n = d.lineCount();
+    int n = (int)d.now.size();
     if (k.b < n) {
         for (int i = k.c; i < k.d; i++) t += d.base[i] + "\n";
         return {{{k.a, 0}, {k.b, 0}}, t};
     }
     for (int i = k.c; i < k.d; i++) t += (i > k.c || k.a ? "\n" : "") + d.base[i];
-    Pos from = k.a ? Pos{k.a - 1, (int)d.line(k.a - 1).size()} : Pos{0, 0};
-    return {{from, d.end()}, t};
+    Pos from = k.a ? Pos{k.a - 1, (int)d.now[k.a - 1].size()} : Pos{0, 0};
+    return {{from, {n - 1, (int)d.now.back().size()}}, t};
 }

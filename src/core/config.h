@@ -37,16 +37,18 @@ struct LangSettings {
     int tabSize = 0;            // 0: use editor.tabSize
     int insertSpaces = -1;      // -1: use editor.insertSpaces
     int formatOnSave = -1;
+    std::string wordWrap;       // empty: use editor.wordWrap
     std::vector<std::vector<std::string>> servers;
 };
 
 struct Settings {
-    std::string fontFamily = sys::kWindows ? "JetBrains Mono" : "SF Mono", uiFontFamily = "System", terminalFontFamily;
+    std::string fontFamily = sys::kMac ? "SF Mono" : "JetBrains Mono", uiFontFamily = "System", terminalFontFamily;
     double fontSize = 13, lineHeight = 1.65, uiFontSize = 13, terminalFontSize = 12;
     bool ligatures = true, insertSpaces = true, detectIndentation = true, centered = true, smoothScrolling = true;
-    bool tabOut = true, autoClose = true, autoIndent = true, currentLine = true, indentGuides = true, cursorBlink = true, wordCompletion = true, quickSuggestions = true;
-    int tabSize = 4, centeredColumns = 110;
-    std::string lineNumbers = "on", cursorStyle = "line", whitespace = "all";
+    bool tabOut = true, autoClose = true, autoIndent = true, currentLine = true, indentGuides = true, folding = true, cursorBlink = true, wordCompletion = true, quickSuggestions = true, parameterHints = true;
+    int tabSize = 4, centeredColumns = 110, wordWrapColumn = 80;
+    std::string wordWrap = "off";  // "on" at the edge of the text, "wordWrapColumn", or "bounded" by both
+    std::string lineNumbers = "on", cursorStyle = "line", whitespace = "all", foldingControls = "mouseover";
     std::vector<int> rulers;
     bool trimTrailing = false, finalNewline = false, formatOnSave = false;
     std::string autoSave = "off";
@@ -60,9 +62,10 @@ struct Settings {
     bool markdownMath = true, terminalMouse = true;
     bool confirmDrop = true;  // before a drag in the file tree moves something
     std::string shell, notebookPython;
-    bool gitEnabled = true, gitBlameLine = true, gitBlameHover = true;
     std::map<std::string, LangSettings> languages;
     std::map<std::string, SlashLines> commands = defaultSlashCommands();  // typed as /name in the palette
+    std::set<std::string> pluginsOff;
+    std::map<std::string, Json> plugins;  // the settings of plugins
     LangSettings forLang(const std::string& id) const;
 };
 
@@ -72,7 +75,8 @@ struct Binding {
 };
 std::string normalizeChord(const std::string& s);
 bool evalWhen(const std::string& expr, const std::set<std::string>& ctx);
-std::vector<Binding> defaultBindings(bool windows = sys::kWindows);
+Binding keyBinding(const std::string& keys, const std::string& command, const std::string& when = "");
+std::vector<Binding> defaultBindings(bool windows = !sys::kMac);
 
 class Config {
 public:
@@ -90,6 +94,10 @@ public:
     std::vector<Theme> themes;
     std::vector<Binding> bindings;
     std::vector<std::string> problems;
+
+    // From the plugins, set before loading: their settings with default values, and keys that yours come after
+    std::map<std::string, Json> pluginDefaults;
+    std::vector<Binding> pluginBindings;
 
 private:
     std::string signature() const;

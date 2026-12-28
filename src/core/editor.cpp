@@ -82,7 +82,33 @@ Editor::Editor(std::shared_ptr<Document> d) : doc(std::move(d)), cursors{Cursor{
 Editor::~Editor() = default;
 
 void Editor::onChange(const Change& c) {
+    wrap.changed(*doc, c);
+    if (!folds_.empty()) {
+        // What stays inside a fold leaves it closed. What touches its edge opens it.
+        const int more = c.newEnd.line - c.oldEnd.line;
+        std::vector<Fold> kept;
+        for (auto f : folds_) {
+            const bool above = c.oldEnd.line < f.from || (c.oldEnd == Pos{f.from, 0} && c.start.line <= f.from && more);
+            if (above) f.from += more, f.to += more;
+            else if (c.start.line > f.to) {}
+            else if (c.start.line > f.from && c.oldEnd.line <= f.to) f.to += more;
+            else if (c.start.line != f.from || c.oldEnd.line != f.from || more) continue;
+            if (f.to > f.from) kept.push_back(f);
+        }
+        setFolds(std::move(kept));
+    }
     for (auto& k : cursors) { k.anchor = adjustPos(k.anchor, c); k.head = adjustPos(k.head, c); }
+    if (!fill_.order.empty()) {
+        // The place being filled in grows with what is typed at its edges, the others make room.
+        const int now = fill_.order[fill_.at];
+        for (auto& [n, r] : fill_.stops) {
+            const bool insert = c.start == c.oldEnd, mine = n == now;
+            Range was = r;
+            r = {adjustPos(r.start, c), adjustPos(r.end, c)};
+            if (mine && c.start == was.start && was.start <= c.oldEnd && c.oldEnd <= was.end) r.start = was.start;
+            else if (!mine && insert && c.start == was.end && (was.start < was.end || (n && n < now))) { r.end = was.end; if (was.empty()) r.start = was.start; }
+        }
+    }
     history_.clear();
     expansions_.clear();
 }
@@ -217,6 +243,22 @@ Pos Editor::movePos(Pos p, Unit unit, int dir) const {
         default: return p;
     }
 }
+// The edge of a row inside a broken line. At that edge already, or in the last row, the edge of the line is next.
+Pos Editor::rowEdge(Pos p, int dir) const {
+    int row = wrap.rowOf(*doc, p);
+    if (dir < 0) return row ? Pos{p.line, wrap.rows(*doc, p.line)[row].start} : p;
+    if (row + 1 >= wrap.count(p.line)) return p;
+    int last = (int)prevGrapheme(doc->line(p.line), wrap.end(*doc, p.line, row));
+    return p.col < last ? Pos{p.line, last} : p;
+}
+Pos Editor::rowsFrom(Pos p, int by, int& want) const {
+    int row = wrap.rowOf(*doc, p), to = wrap.top(p.line) + row + by, lines = doc->lineCount();
+    if (want < 0) want = (int)wrap.cell(*doc, p, row, opt.tabSize);
+    if (to < 0) return {0, 0};
+    if (to >= wrap.top(lines)) { int l = wrap.at(to, lines).first; return {l, (int)doc->line(l).size()}; }
+    auto [line, r] = wrap.at(to, lines);
+    return wrap.pos(*doc, line, r, want, opt.tabSize);
+}
 void Editor::move(Unit unit, int dir, bool extend, int count) {
     pushHistory();
     doc->breakUndo();
@@ -224,20 +266,20 @@ void Editor::move(Unit unit, int dir, bool extend, int count) {
     for (auto& c : cursors) {
         if (unit == Line || unit == Page) {
             Pos from = extend ? c.head : dir < 0 ? c.lo() : c.hi();
-            int want = c.want >= 0 ? c.want : visualColumn(doc->line(from.line), from.col, opt.tabSize);
-            int l = from.line + dir * count;
-            Pos p = l < 0 ? Pos{0, 0} : l >= doc->lineCount() ? doc->end() : Pos{l, (int)byteFromVisual(doc->line(l), want, opt.tabSize)};
-            c.head = p;
-            c.want = want;
+            c.head = rowsFrom(from, dir * count, c.want);
         } else {
             if (unit == Char && c.hasSelection() && !extend) c.head = dir < 0 ? c.lo() : c.hi();
-            else for (int i = 0; i < count; i++) c.head = movePos(c.head, unit, dir);
+            else if (Pos edge = unit == LineEdge ? rowEdge(c.head, dir) : c.head; edge != c.head) c.head = edge;
+            else for (int i = 0; i < count; i++) {
+                c.head = movePos(c.head, unit, dir);
+                if (unit != Doc) if (auto* f = foldOver(c.head.line)) c.head = dir > 0 && f->to + 1 < doc->lineCount() ? Pos{f->to + 1, 0} : Pos{f->from, (int)doc->line(f->from).size()};
+            }
             c.want = unit == LineEdge && dir > 0 ? 1 << 29 : -1;
         }
         if (doc->notebook && !extend && Notebook::marker(doc->line(c.head.line))) {  // on to the next cell
             int l = c.head.line + (dir < 0 ? -1 : 1);
             if (l < 0) l = 1;
-            if (unit == Line || unit == Page) c.head = {l, (int)byteFromVisual(doc->line(l), c.want, opt.tabSize)};
+            if (unit == Line || unit == Page) c.head = wrap.pos(*doc, l, dir < 0 ? wrap.count(l) - 1 : 0, c.want, opt.tabSize);
             else c.head = {l, dir < 0 && c.head.line ? (int)doc->line(l).size() : 0};
         }
         if (!extend) c.anchor = c.head;
@@ -256,6 +298,7 @@ void Editor::selectLine() {
     for (auto& c : cursors) {
         Pos lo = c.lo(), hi = c.hi();
         c.anchor = {lo.line, 0};
+        hi.line = foldedTo(hi.line);
         c.head = hi.line + 1 < doc->lineCount() ? Pos{hi.line + 1, 0} : Pos{hi.line, (int)doc->line(hi.line).size()};
         c.want = -1;
     }
@@ -399,6 +442,68 @@ void Editor::type(const std::string& t) {
         return {{c.range(), t}};
     });
     if (tex && t == "}" && opt.autoClose) closeEnvironment();
+}
+void Editor::insertSnippet(int before, const std::string& body, const SnippetVars& vars) {
+    fill_ = {};
+    doc->breakUndo();
+    std::vector<Edit> edits;
+    std::vector<Snippet> made;
+    const std::string unit = indentUnit();
+    for (auto& k : cursors) {
+        Range r = k.range();
+        if (!k.hasSelection()) r.start.col = std::max(0, r.start.col - before);
+        auto& line = doc->line(r.start.line);
+        const std::string indent = line.substr(0, std::min({line.find_first_not_of(" \t"), line.size(), (size_t)r.start.col}));
+        // Lines after the first start where this one does, and a tab stands for one step.
+        std::string text;
+        for (char ch : body) { if (ch == '\r') continue; if (ch == '\t') text += unit; else text += ch; if (ch == '\n') for (char i : indent) text += i; }
+        made.push_back(parseSnippet(text, vars));
+        edits.push_back({r, made.back().text});
+    }
+    doc->beginGroup(cursors);
+    auto at = doc->apply(std::move(edits));
+    Fill f;
+    std::vector<Cursor> ends;
+    for (size_t i = 0; i < made.size(); i++) {
+        auto place = [&](int off) {
+            Pos p = at[i].start;
+            for (int k = 0; k < off; k++) if (made[i].text[k] == '\n') { p.line++; p.col = 0; } else p.col++;
+            return p;
+        };
+        for (auto& s : made[i].stops) f.stops.push_back({s.number, {place(s.from), place(s.to)}});
+        ends.push_back(Cursor::at(at[i].end));
+    }
+    for (auto& s : f.stops) if (s.first && std::find(f.order.begin(), f.order.end(), s.first) == f.order.end()) f.order.push_back(s.first);
+    std::sort(f.order.begin(), f.order.end());
+    f.order.push_back(0);
+    f.choices = made[0].choices;
+    fill_ = std::move(f);
+    cursors = ends;
+    primary = std::min(primary, (int)cursors.size() - 1);
+    toStop();
+    doc->endGroup(cursors);
+}
+void Editor::toStop() {
+    std::vector<Cursor> to;
+    const int now = fill_.order[fill_.at];
+    for (auto& [n, r] : fill_.stops) if (n == now) to.push_back({doc->clamp(r.start), doc->clamp(r.end), -1});
+    if (!to.empty()) { cursors = to; primary = 0; normalize(); }
+    if (!now) fill_ = {};
+}
+void Editor::nextStop(int dir) {
+    if (fill_.order.empty()) return;
+    fill_.at = std::clamp(fill_.at + dir, 0, (int)fill_.order.size() - 1);
+    doc->breakUndo();
+    toStop();
+}
+bool Editor::inSnippet() const {
+    if (fill_.order.empty()) return false;
+    for (auto& [n, r] : fill_.stops) if (r.start <= main().lo() && main().hi() <= r.end) return true;
+    return false;
+}
+const std::vector<std::string>* Editor::stopChoices() const {
+    if (!fill_.order.empty()) for (auto& [n, list] : fill_.choices) if (n == fill_.order[fill_.at]) return &list;
+    return nullptr;
 }
 void Editor::replaceBefore(int bytes, const std::string& text) {
     doc->breakUndo();
@@ -643,6 +748,7 @@ std::vector<int> Editor::selectedLines() const {
     for (auto& c : cursors) {
         int e = c.hi().line;
         if (c.hasSelection() && c.hi().col == 0 && e > c.lo().line) e--;
+        e = foldedTo(e);
         for (int l = c.lo().line; l <= e; l++) if (r.empty() || r.back() < l) r.push_back(l);
     }
     return r;
@@ -762,6 +868,12 @@ void Editor::moveLines(int dir) {
     auto bs = blocks(selectedLines());
     if (dir < 0 ? bs.front().first == 0 : bs.back().second == doc->lineCount() - 1) return;
     if (doc->notebook) for (auto& [a, b] : bs) if (Notebook::marker(doc->line(dir < 0 ? a - 1 : b + 1))) return;
+    std::vector<Fold> moved;  // stay closed on the way
+    for (auto& [a, b] : bs) {
+        const int next = dir < 0 ? a - 1 : b + 1;
+        if (auto* f = foldOver(next)) foldLine(f->from, false, true); else foldLine(next, false, true);
+        for (auto& f : folds_) if (f.from >= a && f.to <= b) moved.push_back({f.from + dir, f.to + dir});
+    }
     std::vector<Edit> e;
     for (auto& [a, b] : bs) {
         int lo = dir < 0 ? a - 1 : a, hi = dir < 0 ? b : b + 1;
@@ -786,6 +898,7 @@ void Editor::moveLines(int dir) {
         doc->apply({x});
     }
     cursors = after;
+    if (!moved.empty()) { auto v = folds_; v.insert(v.end(), moved.begin(), moved.end()); setFolds(std::move(v)); }
     normalize();
     doc->endGroup(cursors);
 }
@@ -891,18 +1004,17 @@ void Editor::sortLines(bool desc) {
     }
     applyEdits(e);
 }
-void Editor::undo() { if (doc->undo(cursors)) { primary = (int)cursors.size() - 1; normalize(); } }
-void Editor::redo() { if (doc->redo(cursors)) { primary = (int)cursors.size() - 1; normalize(); } }
+void Editor::undo() { leaveSnippet(); if (doc->undo(cursors)) { primary = (int)cursors.size() - 1; normalize(); } }
+void Editor::redo() { leaveSnippet(); if (doc->redo(cursors)) { primary = (int)cursors.size() - 1; normalize(); } }
 
 // ---------------------------------------------------------------- multiple cursors
 
 void Editor::addCursorVertical(int dir) {
     pushHistory();
     auto& edge = dir < 0 ? cursors.front() : cursors.back();
-    int want = edge.want >= 0 ? edge.want : visualColumn(doc->line(edge.head.line), edge.head.col, opt.tabSize);
-    int l = edge.head.line + dir;
-    if (l < 0 || l >= doc->lineCount()) return;
-    Cursor c = Cursor::at({l, (int)byteFromVisual(doc->line(l), want, opt.tabSize)});
+    int want = edge.want, row = rowAt(edge.head) + dir;
+    if (row < 0 || row >= wrap.top(doc->lineCount())) return;
+    Cursor c = Cursor::at(rowsFrom(edge.head, dir, want));
     c.want = want;
     cursors.push_back(c);
     primary = (int)cursors.size() - 1;
@@ -956,12 +1068,12 @@ void Editor::cursorsAtLineEnds() {
 }
 void Editor::columnSelect(Pos a, double ac, Pos h, double hc) {
     std::vector<Cursor> r;
-    int step = h.line < a.line ? -1 : 1;
-    for (int l = a.line;; l += step) {
-        auto& s = doc->line(l);
-        Pos x{l, (int)byteFromVisual(s, ac, opt.tabSize)}, y{l, (int)byteFromVisual(s, hc, opt.tabSize)};
-        if (x != y || ac == hc || l == a.line) r.push_back({x, y, -1});
-        if (l == h.line) break;
+    int from = rowAt(a), to = rowAt(h), step = to < from ? -1 : 1;
+    for (int k = from;; k += step) {
+        auto [l, row] = wrap.at(k, doc->lineCount());
+        Pos x = wrap.pos(*doc, l, row, ac, opt.tabSize), y = wrap.pos(*doc, l, row, hc, opt.tabSize);
+        if (x != y || ac == hc || k == from) r.push_back({x, y, -1});
+        if (k == to) break;
     }
     cursors = r;
     primary = (int)r.size() - 1;
@@ -1107,4 +1219,96 @@ int Editor::replaceAll(const Finder& f, const std::string& with, bool regex) {
     int n = (int)e.size();
     if (n) applyEdits(std::move(e));
     return n;
+}
+
+// ---------------------------------------------------------------- folding
+
+void Editor::setFolds(std::vector<Fold> v) {
+    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.from != b.from ? a.from < b.from : a.to > b.to; });
+    v.erase(std::unique(v.begin(), v.end(), [](auto& a, auto& b) { return a.from == b.from; }), v.end());
+    folds_ = std::move(v);
+    std::vector<std::pair<int, int>> gone;
+    for (auto& f : folds_) {
+        if (gone.empty() || f.from + 1 > gone.back().second + 1) gone.push_back({f.from + 1, f.to});
+        else gone.back().second = std::max(gone.back().second, f.to);
+    }
+    wrap.hide(*doc, gone);
+}
+const std::vector<int>& Editor::foldable() {
+    if (foldable_.rev != doc->revision || (int)foldable_.ends.size() != doc->lineCount()) foldable_ = {doc->revision, foldEnds(*doc)};
+    return foldable_.ends;
+}
+int Editor::foldedTo(int line) const {
+    for (auto& f : folds_) { if (f.from > line) break; if (f.from == line) line = f.to; }
+    return line;
+}
+const Fold* Editor::foldOver(int line) const {
+    for (auto& f : folds_) { if (f.from >= line) break; if (f.to >= line) return &f; }
+    return nullptr;
+}
+bool Editor::openFolds() {
+    if (folds_.empty()) return false;
+    auto v = folds_;
+    std::erase_if(v, [&](auto& f) { return std::any_of(cursors.begin(), cursors.end(), [&](auto& c) { return c.head.line > f.from && c.head.line <= f.to; }); });
+    if (v.size() == folds_.size()) return false;
+    setFolds(std::move(v));
+    return true;
+}
+void Editor::foldLine(int line, bool on, bool inner) {
+    auto v = folds_;
+    if (on) {
+        auto& end = foldable();
+        if (line < 0 || line >= (int)end.size() || end[line] <= line) return;
+        for (int l = line; l <= (inner ? end[line] : line); l++) if (end[l] > l) v.push_back({l, end[l]});
+    } else {
+        auto own = std::find_if(v.begin(), v.end(), [&](auto& f) { return f.from == line; });
+        if (own == v.end()) return;
+        const Fold f = *own;
+        std::erase_if(v, [&](auto& x) { return x.from == line || (inner && x.from > f.from && x.from <= f.to); });
+    }
+    setFolds(std::move(v));
+    if (on) for (auto& c : cursors) if (auto* f = foldOver(c.head.line)) c = Cursor::at({f->from, (int)doc->line(f->from).size()});
+    normalize();
+}
+void Editor::fold(Folding what) {
+    auto closed = [&](int l) { return std::any_of(folds_.begin(), folds_.end(), [&](auto& f) { return f.from == l; }); };
+    if (what == UnfoldAll) return setFolds({});
+    if (what == FoldSelection) {
+        auto v = folds_;
+        for (auto& c : cursors) {
+            Pos lo = c.lo(), hi = c.hi();
+            if (hi.col == 0 && hi.line > lo.line) hi.line--;
+            if (hi.line > lo.line) { v.push_back({lo.line, hi.line}); c = Cursor::at({lo.line, (int)doc->line(lo.line).size()}); }
+        }
+        setFolds(std::move(v));
+        return normalize();
+    }
+    std::vector<int> lines;
+    auto& end = foldable();
+    if (what == FoldAll || what == FoldComments) {
+        for (int l = 0; l < (int)end.size(); l++) if (end[l] > l && (what == FoldAll || (!doc->tokens(l).empty() && doc->tokens(l)[0].kind == Tok::Comment))) lines.push_back(l);
+        auto v = folds_;
+        for (int l : lines) v.push_back({l, end[l]});
+        setFolds(std::move(v));
+        for (auto& c : cursors) if (auto* f = foldOver(c.head.line)) c = Cursor::at({f->from, (int)doc->line(f->from).size()});
+        return normalize();
+    }
+    for (auto& c : cursors) lines.push_back(c.head.line);
+    for (int line : lines) {
+        if (what == UnfoldHere || what == UnfoldInner || (what == ToggleFold && closed(line))) { foldLine(line, false, what == UnfoldInner); continue; }
+        // The smallest part around the line that is not closed yet
+        for (int l = line; l >= 0; l--) if (end[l] >= line && end[l] > l && !closed(l)) { foldLine(l, true, what == FoldInner); break; }
+    }
+}
+void Editor::foldLevel(int level) {
+    auto& end = foldable();
+    auto v = folds_;
+    std::vector<int> around;  // where the parts around a line end
+    for (int l = 0; l < (int)end.size(); l++) {
+        while (!around.empty() && around.back() < l) around.pop_back();
+        if (end[l] <= l) continue;
+        around.push_back(end[l]);
+        if ((int)around.size() == level && std::none_of(cursors.begin(), cursors.end(), [&](auto& c) { return c.head.line > l && c.head.line <= end[l]; })) v.push_back({l, end[l]});
+    }
+    setFolds(std::move(v));
 }

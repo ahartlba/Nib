@@ -2,7 +2,7 @@
 """The engine and the interface must not call the operating system directly; that belongs in src/core/system.h."""
 import pathlib, re, sys
 
-STD = set("""algorithm array atomic chrono cctype cerrno cmath condition_variable cstddef cstdint cstdio cstdlib cstring ctime deque filesystem
+STD = set("""algorithm array atomic chrono cctype cerrno climits cmath condition_variable cstddef cstdint cstdio cstdlib cstring ctime deque filesystem
 fstream functional iterator limits map memory mutex numeric optional random regex set span sstream string string_view thread tuple unordered_map
 unordered_set utility variant vector""".split())
 CALLS = r"(?<![\w:.>])(?:::(?:open|close|read|write|rename|stat)|getenv|setenv|lstat|unlink|rmdir|mkdir|access|realpath|opendir|readdir|fork|execve|killpg|waitpid|getpid|localtime_r|gmtime_r|strcasecmp|usleep|copyfile|fnmatch|mkstemp|mkdtemp)\(|\bstruct stat\b"

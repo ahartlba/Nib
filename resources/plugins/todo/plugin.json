@@ -1,0 +1,10 @@
+{
+  "name": "todo",
+  "title": "Notes in Comments",
+  "description": "Highlights TODO, FIXME and others in comments",
+  "version": "1.0.0",
+  "api": 1,
+  "start": ["file"],
+  "commands": [{ "id": "todo.list", "title": "Go to Note in Comments (TODO, FIXME)…" }],
+  "settings": { "todo.words": ["TODO", "FIXME", "HACK", "XXX"] }
+}

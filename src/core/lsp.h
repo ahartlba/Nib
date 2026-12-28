@@ -27,6 +27,7 @@ public:
     PythonEnv python;  // set before start for Python servers
     std::function<void(const std::string& path, int version, std::vector<Json> diags)> onDiagnostics;
     std::function<void()> onExit, onReady;
+    std::function<bool(const Json& edit)> onEdit;  // changes the server makes itself; false if they were not made
 
     void openDoc(const std::string& path, const std::string& langId, const std::string& text);
     void changeDoc(const std::string& path, const Change& c);   // queued until flush

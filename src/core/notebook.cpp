@@ -1,5 +1,6 @@
 #include "notebook.h"
 #include <algorithm>
+#include <cstdio>
 #include <random>
 #include <set>
 #include "editor.h"

@@ -1,5 +1,6 @@
 #include "formula.h"
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <set>

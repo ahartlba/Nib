@@ -1,6 +1,8 @@
 // Notebooks: where cells are, their outputs, formatted Markdown and the commands. The text itself is drawn by drawPane.
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include "app.h"
 #include "system.h"
@@ -47,6 +49,9 @@ struct App::Note {
     int sizes = 0;  // counts pictures whose size became known
     std::string commands;  // \newcommand and the like in the formatted cells
     int commandsRev = -1;
+    struct Section { int from, end; std::string source; };  // of a page of Markdown
+    std::vector<Section> parts;
+    int split = -1;
 };
 
 static std::string whole(const Json& j) {
@@ -610,26 +615,30 @@ struct Flow {
 // ---------------------------------------------------------------- places
 
 double App::lineTop(const Editor& e, int line) const {
-    if (!e.doc->notebook || e.note.cells.empty()) return line * (double)lineH_;
+    if (!e.doc->notebook || e.note.cells.empty()) return e.wrap.top(line) * (double)lineH_;
     auto& cells = e.doc->cells();
     int i = std::min(e.doc->cellAt(line), (int)e.note.cells.size() - 1);
     auto& b = e.note.cells[i];
     if (b.formatted) return b.text;
-    return b.text + (std::max(line, cells[i].first) - cells[i].first) * (double)lineH_;
+    return b.text + (e.wrap.top(std::max(line, cells[i].first)) - e.wrap.top(cells[i].first)) * (double)lineH_;
 }
-int App::lineAtY(const Editor& e, double y) const {
-    int last = e.doc->lineCount() - 1;
-    if (!e.doc->notebook || e.note.cells.empty()) return (int)std::clamp(std::floor(y / lineH_), 0.0, (double)last);
+std::pair<int, int> App::rowAtY(const Editor& e, double y) const {
+    int lines = e.doc->lineCount();
+    if (!e.doc->notebook || e.note.cells.empty()) return e.wrap.at((int)std::clamp(std::floor(y / lineH_), -1.0, 2e9), lines);
     auto& cells = e.doc->cells();
     int n = (int)std::min(cells.size(), e.note.cells.size()), i = 0;
     while (i + 1 < n && y >= e.note.cells[i + 1].top + kGapCells / 2) i++;
-    int k = e.note.cells[i].formatted ? 0 : (int)std::floor((y - e.note.cells[i].text) / lineH_);
-    return std::clamp(cells[i].first + k, cells[i].first, cells[i].last);
+    int k = e.note.cells[i].formatted ? 0 : (int)std::floor((y - e.note.cells[i].text) / lineH_), first = e.wrap.top(cells[i].first);
+    return e.wrap.at(std::clamp(first + k, first, e.wrap.top(cells[i].last + 1) - 1), lines);
 }
-double App::textHeight(const Editor& e) const { return e.doc->notebook ? e.note.height : e.doc->lineCount() * (double)lineH_; }
+std::pair<float, double> App::spotOf(const Editor& e, Pos p) const {
+    int row = e.wrap.rowOf(*e.doc, p);
+    return {(float)(e.wrap.cell(*e.doc, p, row, e.opt.tabSize) * cell_), lineTop(e, p.line) + row * (double)lineH_};
+}
+double App::textHeight(const Editor& e) const { return e.doc->notebook ? e.note.height : e.wrap.top(e.doc->lineCount()) * (double)lineH_; }
 double App::mostScroll(const Editor& e, float view) const {
     if (e.doc->notebook) return std::max(0.0, e.note.height - std::max(view * 0.4, 60.0));
-    return std::max(0.0, (e.doc->lineCount() - 1) * (double)lineH_);
+    return std::max(0.0, (e.wrap.top(e.doc->lineCount()) - 1) * (double)lineH_);
 }
 bool App::lineShown(const Editor& e, int line) const {
     if (!e.doc->notebook) return true;
@@ -775,6 +784,161 @@ static Drawn* fresh(std::map<std::string, Drawn>& all, const std::string& key, s
     d.stamp = stamp;
     return &d;
 }
+Drawn* App::drawnMarkdown(Canvas& c, Document& d, const std::string& key, const std::string& source, const std::string& folder, const Json& attached, float width) {
+    auto& n = noteOf(d);
+    auto& s = config_.settings;
+    auto m = c.metrics(fontCode_[0]);
+    float lh = std::round((float)s.fontSize * 1.45f);
+    auto flow = [&] { return Flow{c, s, width, 0, std::max(8, int(width / cell_)), cell_, lh, std::round((lh + m.ascent - m.descent) / 2), fontCode_, {}, {}, {}, nullptr, nullptr}; };
+    std::string tail = "/" + std::to_string((int)width);
+    const bool math = s.markdownMath && sys::kPdf && sys::canConfine();
+    if (math && d.notebook && n.commandsRev != d.revision) {
+        n.commandsRev = d.revision;
+        n.commands.clear();
+        for (auto& cell : d.cells()) if (cell.type == 'm') n.commands += formulaCommands(cellSource(d, cell));
+    }
+    auto maths = [&](const std::string& tex, bool display, Flow::Maths& out) {
+        if (!math) return false;
+        std::string source = formulaSource(tex, display);
+        if (source.empty()) return !formulaCommands(tex).empty();
+        auto* f = formula(n.commands, source);
+        if (!f) return false;
+        out = {n.commands + source, f->at.w, f->at.up, f->at.down};
+        return true;
+    };
+
+    size_t base = stampOf({width, s.fontSize, cell_, c.scale, (double)n.sizes, (double)formulaRev_, (double)math, (double)std::hash<std::string>{}(s.uiFontFamily + s.fontFamily)});
+    bool build;
+    auto* v = fresh(n.drawn, key + "m" + tail, base * 31 ^ std::hash<std::string>{}(source + n.commands), now_, build);
+    if (build) {
+        Flow f = flow();
+        f.maths = maths;
+        f.picture = [&](const std::string& link, float& w, float& h) -> size_t {
+            size_t id = 0;
+            if (startsWith(link, "attachment:")) {
+                auto& a = attached[link.substr(11)];
+                if (a.o.empty()) return 0;
+                id = addImage(n.images, a.o[0].first, whole(a.o[0].second));
+            } else if (startsWith(link, "data:image/")) {
+                size_t semi = link.find(";base64,");
+                if (semi == link.npos) return 0;
+                id = addImage(n.images, "image/png", link.substr(semi + 8));
+            } else if (link.find("://") == link.npos && !folder.empty()) {
+                std::string file = sys::isAbsolute(link) ? link : folder + "/" + link;
+                if (!fileExists(file) || (!isPicture(file) && !isSvg(file))) return 0;
+                id = std::hash<std::string>{}("file:" + file) | 1;
+                if (!n.images.count(id)) {
+                    NoteImage v;
+                    v.path = file;
+                    v.svg = isSvg(file);
+                    if (v.svg) v.data = std::make_shared<std::string>(readTextFile(file));
+                    n.images[id] = std::move(v);
+                }
+            }
+            if (!id) return 0;
+            auto& v = n.images[id];
+            w = v.w > 0 ? v.w : 120;
+            h = v.w > 0 ? v.h : 80;
+            return id;
+        };
+        f.markdown(::split(source, '\n'), 0, width);
+        if (f.parts.empty() && !trim(source).empty()) f.codeBlock(::split(trim(source), '\n'), "latex", 0, width);  // only defines commands
+        if (f.parts.empty()) { f.words({{std::string(d.view ? "Nothing here yet" : "Empty Markdown cell"), "", false, true}}, 0, width, 1, false, kFaint); }
+        v->parts = std::move(f.parts);
+        v->plain = std::move(f.plain);
+        v->height = std::max(f.y, lineH_);
+    }
+    return v;
+}
+// A page of formatted Markdown: one part for each heading, so that only those that changed are laid out again.
+void App::drawPreview(Canvas& c, int pi) {
+    auto& p = panes_[pi];
+    auto& e = *p.current();
+    Document& d = *e.doc;
+    auto& t = theme();
+    auto& n = noteOf(d);
+    const float most = config_.settings.centeredColumns * cell_, wide = std::min(p.box.w - 72, most);
+    p.textX = std::round(p.box.x + (p.box.w - wide) / 2);
+    p.cellEnd = p.textX + wide + 10;
+    if (n.commandsRev != d.revision) { n.commandsRev = d.revision; n.commands = formulaCommands(d.text()); }
+    if (n.split != d.revision) {
+        n.split = d.revision;
+        n.parts.clear();
+        bool fence = false;
+        std::string part;
+        int from = 0;
+        auto close = [&](int l) { if (!trim(part).empty() || n.parts.empty()) n.parts.push_back({from, l, part}); part.clear(); from = l; };
+        int first = 0;  // what stands between lines of --- at the start is not text
+        if (d.line(0) == "---") for (int l = 1; l < d.lineCount(); l++) if (d.line(l) == "---") { first = l + 1; break; }
+        for (int l = from = first; l < d.lineCount(); l++) {
+            auto& s = d.line(l);
+            std::string begin = trim(s.substr(0, 8));
+            if (startsWith(begin, "```") || startsWith(begin, "~~~")) fence = !fence;
+            if (!fence && !s.empty() && s[0] == '#' && l > from) close(l);
+            part += s + "\n";
+        }
+        close(d.lineCount());
+    }
+    double y = 18;
+    e.note.cells.clear();
+    std::map<size_t, int> twice;
+    for (auto& q : n.parts) {
+        CellBox b;
+        size_t h = std::hash<std::string>{}(q.source);
+        b.key = "p" + std::to_string(h) + "_" + std::to_string(twice[h]++);
+        b.top = b.text = y;
+        auto* v = drawnMarkdown(c, d, b.key, q.source, d.view->base, Json(), wide);
+        b.out = b.bottom = y + v->height;
+        b.formatted = true;
+        y = b.bottom + 14;
+        e.note.cells.push_back(b);
+    }
+    e.note.height = e.note.end = y + 20;
+    const double room = std::max(0.0, e.note.height - p.code.h);
+    if (e.note.reveal > 0) {  // the line that was asked for goes to the upper part of the pane
+        int line = e.note.reveal - 1;
+        for (size_t i = 0; i < n.parts.size(); i++) if (auto& q = n.parts[i]; line < q.end || i + 1 == n.parts.size()) {
+            double part = std::clamp((line - q.from) / (double)std::max(1, q.end - q.from), 0.0, 1.0);
+            e.targetY = line ? e.note.cells[i].top + part * (e.note.cells[i].bottom - e.note.cells[i].top) - 40 : 0;
+            break;
+        }
+        e.note.reveal = 0;
+    }
+    e.targetY = std::clamp(e.targetY, 0.0, room);
+    if (std::fabs(e.targetY - e.scrollY) < 0.4 || !config_.settings.smoothScrolling || platform_.reduceMotion()) e.scrollY = e.targetY;
+    else { moving_ = true; e.scrollY += (e.targetY - e.scrollY) * (1 - std::exp(-24.0 * dt_)); }
+    const double sy = std::round(e.scrollY * c.scale) / c.scale;
+    overPart_ = false;
+    hots_.push_back({p.code, layer_, [this, pi](const Mouse&) { if (pi != activePane_) { activePane_ = pi; find_.rev = -1; updateTitle(); } focus_ = Focus::Editor; part_ = {}; },
+        [this, pi](float, float dy) { if (auto* e = panes_[pi].current()) e->targetY += dy; }, false});
+    c.pushClip(p.code);
+    for (size_t i = 0; i < n.parts.size(); i++) {
+        auto& b = e.note.cells[i];
+        const float top = p.code.y + (float)(b.top - sy), low = p.code.y + (float)(b.bottom - sy);
+        if (low < p.code.y || top > p.code.bottom()) continue;
+        Box r{p.textX - 8, std::max(top, p.code.y), wide + 16, std::min(low, p.code.bottom()) - std::max(top, p.code.y)};
+        hots_.push_back({r, layer_, [this, pi, i, key = b.key](const Mouse& m) {
+            auto* e = panes_[pi].current();
+            if (!e || !e->doc->view) return;
+            if (pi != activePane_) { activePane_ = pi; find_.rev = -1; updateTitle(); }
+            focus_ = Focus::Editor;
+            auto& n = noteOf(*e->doc);
+            if (m.clicks == 2 && m.cmd == false && i < n.parts.size() && e->doc->view->opened) {
+                auto& b = e->note.cells[i];
+                double part = std::clamp((m.y - panes_[pi].code.y + e->scrollY - b.top) / std::max(1.0, b.bottom - b.top), 0.0, 0.999);
+                return e->doc->view->opened(n.parts[i].from + int(part * (n.parts[i].end - n.parts[i].from)));
+            }
+            partDown(pi, key, false, m);
+        }, nullptr, false});
+        drawParts(c, d, b.key, false, p.textX, top, p.code);
+    }
+    c.popClip();
+    if (room > 0) {
+        Box track{p.box.right() - 11, p.code.y + 4, 9, p.code.h - 8};
+        float th = std::max(28.f, track.h * p.code.h / (float)e.note.height), ty = track.y + (track.h - th) * (float)(sy / room);
+        c.rect({track.x + 2, ty, 5, th}, t.faint.alpha(0.35f), 2.5f);
+    }
+}
 void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
     Document& d = *e.doc;
     auto& n = noteOf(d);
@@ -785,7 +949,7 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
     float lh = std::round((float)s.fontSize * 1.45f);
     auto flow = [&] { return Flow{c, s, width, 0, std::max(8, int(width / cell_)), cell_, lh, std::round((lh + m.ascent - m.descent) / 2), fontCode_, {}, {}, {}, nullptr, nullptr}; };
     std::string tail = "/" + std::to_string((int)width);
-    const bool math = s.markdownMath && sys::canConfine();
+    const bool math = s.markdownMath && sys::kPdf && sys::canConfine();
     if (math && n.commandsRev != d.revision) {
         n.commandsRev = d.revision;
         n.commands.clear();
@@ -823,52 +987,12 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
         b.formatted = cell.type == 'm' && (e.note.command || !inside);
         size_t base = stampOf({width, s.fontSize, cell_, c.scale, (double)n.sizes, (double)formulaRev_, (double)math, (double)std::hash<std::string>{}(s.uiFontFamily + s.fontFamily)});
         if (b.formatted) {
-            std::string source = cellSource(d, cell);
-            bool build;
-            auto* v = fresh(n.drawn, cell.key + "m" + tail, base * 31 ^ std::hash<std::string>{}(source + n.commands), now_, build);
-            if (build) {
-                Flow f = flow();
-                f.maths = maths;
-                f.picture = [&](const std::string& link, float& w, float& h) -> size_t {
-                    size_t id = 0;
-                    if (startsWith(link, "attachment:")) {
-                        auto& a = r.json["attachments"][link.substr(11)];
-                        if (a.o.empty()) return 0;
-                        id = addImage(n.images, a.o[0].first, whole(a.o[0].second));
-                    } else if (startsWith(link, "data:image/")) {
-                        size_t semi = link.find(";base64,");
-                        if (semi == link.npos) return 0;
-                        id = addImage(n.images, "image/png", link.substr(semi + 8));
-                    } else if (link.find("://") == link.npos && !d.path.empty()) {
-                        std::string file = sys::isAbsolute(link) ? link : dirName(d.path) + "/" + link;
-                        if (!fileExists(file) || (!isPicture(file) && !isSvg(file))) return 0;
-                        id = std::hash<std::string>{}("file:" + file) | 1;
-                        if (!n.images.count(id)) {
-                            NoteImage v;
-                            v.path = file;
-                            v.svg = isSvg(file);
-                            if (v.svg) v.data = std::make_shared<std::string>(readTextFile(file));
-                            n.images[id] = std::move(v);
-                        }
-                    }
-                    if (!id) return 0;
-                    auto& v = n.images[id];
-                    w = v.w > 0 ? v.w : 120;
-                    h = v.w > 0 ? v.h : 80;
-                    return id;
-                };
-                f.markdown(::split(source, '\n'), 0, width);
-                if (f.parts.empty() && !trim(source).empty()) f.codeBlock(::split(trim(source), '\n'), "latex", 0, width);  // only defines commands
-                if (f.parts.empty()) { f.words({{"Empty Markdown cell", "", false, true}}, 0, width, 1, false, kFaint); }
-                v->parts = std::move(f.parts);
-                v->plain = std::move(f.plain);
-                v->height = std::max(f.y, lineH_);
-            }
+            auto* v = drawnMarkdown(c, d, cell.key, cellSource(d, cell), dirName(d.path), r.json["attachments"], width);
             y = b.text + v->height;
             b.out = y;
         } else {
             b.text += kPad;
-            b.out = b.text + (cell.last - cell.first + 1) * (double)lineH_ + kPad;
+            b.out = b.text + (e.wrap.top(cell.last + 1) - e.wrap.top(cell.first)) * (double)lineH_ + kPad;
             y = b.out;
         }
         auto& outs = r.json["outputs"].a;
@@ -938,7 +1062,7 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
     if (int how = e.note.reveal) {
         e.note.reveal = 0;
         auto& b = e.note.cells[d.cellAt(e.main().head.line)];
-        double top = lineTop(e, e.main().head.line), low = top + lineH_, view = p.code.h, margin = std::min(3.0 * lineH_, view / 4);
+        double top = b.formatted ? b.text : spotOf(e, e.main().head).second, low = top + lineH_, view = p.code.h, margin = std::min(3.0 * lineH_, view / 4);
         if (e.note.command || b.formatted) { top = b.top; low = b.bottom + 8; margin = 0; }
         if (how == 2 && (top < e.targetY + margin || low > e.targetY + view - margin)) e.targetY = top - view * 0.4;
         else if (top - margin < e.targetY || low - top > view) e.targetY = low - top > view && top > e.targetY && top < e.targetY + view * 0.6 ? e.targetY : top - margin;
@@ -1027,7 +1151,7 @@ void App::partDrag(const Mouse& m) {
 }
 std::string App::partText() const {
     auto* e = panes_[activePane_].current();
-    if (part_.a >= part_.b || !e || e->doc.get() != part_.doc || !e->note.command || e->doc->cells()[cellIndex(*e)].key != part_.key) return "";
+    if (part_.a >= part_.b || !e || e->doc.get() != part_.doc || !e->note.command || (!e->note.page && e->doc->cells()[cellIndex(*e)].key != part_.key)) return "";
     auto it = notes_.find(part_.doc);
     auto* v = it == notes_.end() ? nullptr : drawnIn(it->second->drawn, panes_[activePane_], part_.key, part_.output);
     return v && part_.a < v->plain.size() ? v->plain.substr(part_.a, part_.b - part_.a) : "";
@@ -1080,7 +1204,7 @@ void App::drawParts(Canvas& c, Document& d, const std::string& key, bool output,
         else if (p.kind == Part::Rule) c.line(b.x, b.y + 0.5f, b.right(), b.y + 0.5f, colour(p.ink), 1);
         else if (p.kind == Part::Link) {
             bool web = startsWith(p.text, "http://") || startsWith(p.text, "https://");
-            if (hot(seen(b), [this, web, link = p.text, dir = dirName(d.path)](const Mouse&) {
+            if (hot(seen(b), [this, web, link = p.text, dir = d.view ? d.view->base : dirName(d.path)](const Mouse&) {
                 if (web) return platform_.openUrl(link);
                 std::string file = link.substr(0, link.find('#'));
                 if (file.empty()) return;
@@ -1185,7 +1309,7 @@ void App::drawCells(Canvas& c, int pi, double sy) {
         bool code = cell.type == 'c', chosen = i == now;
         bool over = inside && mouse_.y >= screen(b.top + kGapCells / 2) && mouse_.y < screen(b.bottom + kGapCells / 2);
         if (over) hovered = i;
-        float top = screen(b.top + kGapCells), textEnd = screen(b.text + (cell.last - cell.first + 1) * (double)lineH_ + kPad);
+        float top = screen(b.top + kGapCells), rowsHigh = (float)((e.wrap.top(cell.last + 1) - e.wrap.top(cell.first)) * (double)lineH_ + kPad), textEnd = screen(b.text) + rowsHigh;
         if (b.formatted) {
             Box r{left, top - 4, right - left, screen(b.out) - top + 6};
             if (chosen && focused) c.frame(r, t.border.alpha(0.7f), 8);
@@ -1196,7 +1320,7 @@ void App::drawCells(Canvas& c, int pi, double sy) {
             c.rect(r, t.panel, 8);
             c.frame(r, chosen && focused && e.note.command ? t.accent.alpha(0.55f) : t.border.alpha(0.7f), 8);
         }
-        if (chosen) c.rect({left - 6, top + 2, 2.5f, std::max(8.f, screen(b.formatted ? b.out : b.out > textEnd ? b.text + (cell.last - cell.first + 1) * (double)lineH_ + kPad : b.out) - top - 4)}, focused ? t.accent : t.border, 1.25f);
+        if (chosen) c.rect({left - 6, top + 2, 2.5f, std::max(8.f, screen(b.formatted ? b.out : b.out > textEnd ? b.text + rowsHigh : b.out) - top - 4)}, focused ? t.accent : t.border, 1.25f);
         auto& r = d.notebook->record(cell.key);
         if (code) {
             // To the left: how often it ran, or a button that runs it

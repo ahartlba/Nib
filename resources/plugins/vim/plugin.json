@@ -1,0 +1,12 @@
+{
+  "name": "vim",
+  "title": "Vim",
+  "description": "Vim's normal, insert and visual mode, with operators, registers, marks and macros",
+  "version": "1.0.0",
+  "api": 1,
+  "start": ["always"],
+  "commands": [
+    { "id": "vim.toggle", "title": "Vim: Turn On or Off" }
+  ],
+  "settings": { "vim.enabled": false, "vim.ctrlKeys": true, "vim.yankToClipboard": true, "vim.highlightSearch": true }
+}

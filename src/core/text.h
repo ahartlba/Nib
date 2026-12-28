@@ -16,8 +16,8 @@ int utf16Length(std::string_view s);             // UTF-16 units in s
 size_t byteFromUtf16(std::string_view s, int u16);
 
 // Column mapping between byte offsets and grid cells, expanding tabs.
-int visualColumn(std::string_view line, size_t byte, int tab);
-size_t byteFromVisual(std::string_view line, double cell, int tab);  // nearest boundary
+int visualColumn(std::string_view line, size_t byte, int tab, size_t from = 0, int col = 0);  // col: where `from` is
+size_t byteFromVisual(std::string_view line, double cell, int tab, size_t from = 0, int col = 0);  // nearest boundary
 
 bool isWordByte(unsigned char c);                // letters, digits, _, any non-ASCII
 std::string lower(std::string_view s);           // ASCII only

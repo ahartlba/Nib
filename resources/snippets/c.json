@@ -1,0 +1,85 @@
+{
+  "For loop": {
+    "prefix": "for",
+    "body": [
+      "for (${1:int} ${2:i} = 0; $2 < ${3:n}; $2++) {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "If": {
+    "prefix": "if",
+    "body": [
+      "if (${1:condition}) {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "If with else": {
+    "prefix": "ifelse",
+    "body": [
+      "if (${1:condition}) {",
+      "\t$2",
+      "} else {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "While": {
+    "prefix": "while",
+    "body": [
+      "while (${1:condition}) {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "Do while": {
+    "prefix": "do",
+    "body": [
+      "do {",
+      "\t$0",
+      "} while (${1:condition});"
+    ]
+  },
+  "Switch": {
+    "prefix": "switch",
+    "body": [
+      "switch (${1:value}) {",
+      "\tcase ${2:0}:",
+      "\t\t$3",
+      "\t\tbreak;",
+      "\tdefault:",
+      "\t\t$0",
+      "}"
+    ]
+  },
+  "Main function": {
+    "prefix": "main",
+    "body": [
+      "int main(int argc, char* argv[]) {",
+      "\t$0",
+      "\treturn 0;",
+      "}"
+    ]
+  },
+  "Struct": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Name} {",
+      "\t$0",
+      "};"
+    ]
+  },
+  "Include a system header": {
+    "prefix": "inc",
+    "body": [
+      "#include <${1:stdio.h}>"
+    ]
+  },
+  "Include a header of the project": {
+    "prefix": "incl",
+    "body": [
+      "#include \"${1:$TM_FILENAME_BASE.h}\""
+    ]
+  }
+}

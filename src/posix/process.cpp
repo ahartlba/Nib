@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <thread>
@@ -22,8 +23,12 @@ static std::string searchPath() {
     const char* p = getenv("PATH");
     const char* h = getenv("HOME");
     std::string home = h ? h : "", r = p ? p : "/usr/bin:/bin";
+#ifdef __APPLE__
     for (std::string d : {std::string("/opt/homebrew/bin"), std::string("/usr/local/bin"), std::string("/Library/TeX/texbin"), home + "/.local/bin", home + "/.cargo/bin", std::string("/opt/homebrew/opt/llvm/bin"), std::string("/usr/local/opt/llvm/bin"),
                           std::string("/Library/Developer/CommandLineTools/usr/bin"), std::string("/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin")})
+#else
+    for (std::string d : {home + "/.local/bin", home + "/.cargo/bin", home + "/.npm-global/bin", std::string("/usr/local/bin"), std::string("/usr/bin"), std::string("/bin"), std::string("/snap/bin")})
+#endif
         if ((":" + r + ":").find(":" + d + ":") == std::string::npos) r += ":" + d;
     return r;
 }
@@ -40,7 +45,13 @@ std::string findProgram(const std::string& name) {
 }
 std::vector<std::string> toolEnvironment() {
     std::vector<std::string> env;
-    for (char** e = environ; *e; e++) if (strncmp(*e, "PATH=", 5)) env.push_back(*e);
+    auto ours = [](const char* e) {  // what an AppImage tells the program inside of it
+#ifndef __APPLE__
+        for (auto* n : {"APPDIR=", "APPIMAGE=", "ARGV0=", "OWD="}) if (!strncmp(e, n, strlen(n))) return true;
+#endif
+        return !strncmp(e, "PATH=", 5);
+    };
+    for (char** e = environ; *e; e++) if (!ours(*e)) env.push_back(*e);
     env.push_back("PATH=" + searchPath());
     return env;
 }
@@ -83,7 +94,13 @@ static bool spawn(const std::vector<std::string>& argvIn, const std::string& cwd
     posix_spawnattr_setsigdefault(&at, &def);
     posix_spawnattr_setsigmask(&at, &none);
     posix_spawnattr_setpgroup(&at, 0);
-    posix_spawnattr_setflags(&at, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+#ifdef __APPLE__
+    const short alone = POSIX_SPAWN_CLOEXEC_DEFAULT;
+#else
+    const short alone = 0;
+    posix_spawn_file_actions_addclosefrom_np(&fa, 3);
+#endif
+    posix_spawnattr_setflags(&at, alone | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
     std::vector<char*> av, ev;
     for (auto& s : argv) av.push_back((char*)s.c_str());
     av.push_back(nullptr);
@@ -112,9 +129,9 @@ static bool writeAll(int fd, const std::string& d) {
     }
     return true;
 }
-std::shared_ptr<Process> Process::start(const std::vector<std::string>& argv, const std::string& cwd, Output out, std::function<void(int)> exited, std::string& error) {
+std::shared_ptr<Process> Process::start(const std::vector<std::string>& argv, const std::string& cwd, Output out, std::function<void(int)> exited, std::string& error, bool withErrors) {
     auto s = std::make_shared<State>();
-    if (!spawn(argv, cwd, s->pid, s->in, s->out, error)) return nullptr;
+    if (!spawn(argv, cwd, s->pid, s->in, s->out, error, withErrors)) return nullptr;
     std::thread([s, out, exited] {
         char buf[65536];
         while (true) {

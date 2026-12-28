@@ -74,8 +74,8 @@ const Lang* langForFile(const std::string& path, std::string_view first) {
 namespace {
 enum Mode { Normal = 0, Block = 1, RawString = 2, Triple = 3, LispString = 4, PreprocCont = 5, Fence = 6, LineCont = 7, Template = 8, Dollar = 9, Dollars = 10, Bracketed = 11, Parens = 12, MathEnv = 13, Verbatim = 14, BibBrace = 15, BibQuote = 16, FString = 17 };
 
-// Raw string delimiters seen so far. Only used from the main thread.
-std::vector<std::string>& delims() { static std::vector<std::string> d; return d; }
+// Raw string delimiters seen so far. Plugins colour text on their own thread, with states of their own.
+std::vector<std::string>& delims() { static thread_local std::vector<std::string> d; return d; }
 int delimIndex(const std::string& s) {
     auto& d = delims();
     for (size_t i = 0; i < d.size(); i++) if (d[i] == s) return (int)i;

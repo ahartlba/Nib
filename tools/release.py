@@ -20,6 +20,8 @@ INSTALL = f"""
 
 **Windows 10 version 1809 or later** (64-bit): unpack `Nib-{version}-windows.zip` and start `Nib.exe`; keep the `resources` folder next to it. It is not signed, so Windows may ask first: choose "More info", then "Run anyway".
 
+**Linux** (x86-64, with glibc 2.35 or later, such as Ubuntu 22.04, Debian 12 or Fedora 36): make `Nib-{version}-linux-x86_64.AppImage` executable and start it. Or unpack the `.tar.gz` and start `Nib/Nib`.
+
 `SHA256SUMS.txt` has the checksums. The symbols are only for reading crash reports."""
 
 command = sys.argv[1] if len(sys.argv) > 1 else ""

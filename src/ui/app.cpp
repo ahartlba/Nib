@@ -2,12 +2,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include "system.h"
 #include "text.h"
 #include "words.h"
 
-static std::shared_ptr<Editor> makeField(const std::string& text = "") {
+std::shared_ptr<Editor> makeField(const std::string& text) {
     auto d = std::make_shared<Document>();
     d->setText(text);
     auto e = std::make_shared<Editor>(d);
@@ -17,7 +18,7 @@ static std::shared_ptr<Editor> makeField(const std::string& text = "") {
 }
 
 App::App(Platform& p, std::string dir) : platform_(p), config_(std::move(dir)) {
-    find_.query = makeField(); find_.with = makeField(); search_.query = makeField(); pal_.input = makeField(); scm_.message = makeField();
+    find_.query = makeField(); find_.with = makeField(); search_.query = makeField(); search_.with = makeField(); pal_.input = makeField();
     registerCommands();
 }
 App::~App() {
@@ -43,22 +44,31 @@ std::string App::relative(const std::string& p) const {
 void App::start(const std::vector<std::string>& paths, bool restore) {
     inbox_ = std::make_unique<Inbox>(platform_.stateDir());
     config_.createDefaults();
+    startPlugins();
     reloadConfig(true);
     Json s = Json::parse(readTextFile(platform_.stateDir() + "/session.json"));
     for (auto& f : s["folders"].a) if (isDir(f.str())) folders_.push_back(f.str());
     for (size_t i = 0; i < 3 && i < s["terminal"].a.size(); i++) term_.panels[i].size = std::clamp((float)s["terminal"].a[i].num(), 0.f, 5000.f);
+    auto lastFolder = [&](const Json& s) {
+        auto root = s["root"].str();
+        if (root.empty()) return;
+        Json j = Json::object({});
+        for (auto* k : {"panes", "active", "grid"}) j.set(k, s[k]);
+        layouts_[root] = j;
+    };
     auto remember = [&] {
         for (auto& f : folders_) if (s["layouts"][f].isObject()) layouts_[f] = s["layouts"][f];
-        if (auto root = s["root"].str(); !root.empty()) {  // the folder that was open last
-            Json j = Json::object({});
-            for (auto* k : {"panes", "active", "grid"}) j.set(k, s[k]);
-            layouts_[root] = j;
-        }
+        lastFolder(s);
     };
     if (restore) remember();
-    if (paths.empty() && restore) restoreSession(s);
+    unsaved_ = std::make_unique<Unsaved>(platform_.stateDir());
+    auto left = unsaved_->take();
+    if (left.session.isObject()) lastFolder(left.session);  // of a crash, and newer
+    if (paths.empty() && restore) restoreSession(left.session.isObject() ? left.session : s);
     for (auto& p : paths) openPath(p);
     if (!restore) remember();  // a new window starts empty, but must not forget the others
+    restoreUnsaved(std::move(left.items));
+    if (!left.given_up.empty()) toast("Nib ended three times while it restored unsaved changes. They are still in " + left.given_up, true);
     updateTitle();
 }
 void App::reloadConfig(bool first) {
@@ -67,14 +77,13 @@ void App::reloadConfig(bool first) {
     if (zoomPending_) config_.settings.fontSize = live;  // a zoom in progress is newer than the file
     for (auto* f : {&config_.settings.fontFamily, &config_.settings.uiFontFamily, &config_.settings.terminalFontFamily})
         if (!f->empty() && !platform_.familyExists(*f)) config_.problems.push_back("Font \"" + *f + "\" is not installed");
+    applyPlugins();
+    snippets_.clear();
     for (auto& p : panes_) for (auto& t : p.tabs) applyOptions(*t);
     if (!first && !root_.empty()) { refreshTree(); reindex(); }
     if (!config_.problems.empty()) toast(config_.problems[0] + (config_.problems.size() > 1 ? "  (+" + std::to_string(config_.problems.size() - 1) + " more)" : ""), true);
     else if (!first && toast_.error) toast_.until = 0;
-    for (auto& d : docs()) {
-        if (!config_.settings.lintEnabled) d->diagnostics.clear();
-        updateGit(d, true);
-    }
+    if (!config_.settings.lintEnabled) for (auto& d : docs()) d->diagnostics.clear();
     touch();
 }
 void App::applyOptions(Editor& e) {
@@ -84,6 +93,16 @@ void App::applyOptions(Editor& e) {
     e.opt.insertSpaces = l.insertSpaces < 0 ? s.insertSpaces : l.insertSpaces;
     if (s.detectIndentation && e.doc->guessedTabs) e.opt.insertSpaces = false;
     else if (s.detectIndentation && e.doc->guessedIndent) { e.opt.tabSize = e.doc->guessedIndent; e.opt.insertSpaces = true; }
+    if (plugins_) {
+        auto own = [&](int which) { int n = guests_ ? guests_->option(*e.doc, which) : -1; return n < 0 ? plugins_->option(*e.doc, which) : n; };
+        if (int n = own(NIB_OPT_TAB_SIZE); n > 0) e.opt.tabSize = n;
+        if (int n = own(NIB_OPT_INSERT_SPACES); n >= 0) e.opt.insertSpaces = n;
+        if (int n = own(NIB_OPT_CRLF); n >= 0 && !e.doc->notebook) e.doc->crlf = n;
+    }
+    const std::string& wrap = l.wordWrap.empty() ? s.wordWrap : l.wordWrap;
+    e.opt.wrap = wrap != "off";
+    e.opt.wrapColumn = wrap == "wordWrapColumn" || wrap == "bounded" ? s.wordWrapColumn : 0;
+    e.opt.wrapEdge = wrap != "wordWrapColumn";
     e.opt.autoClose = s.autoClose;
     e.opt.tabOut = s.tabOut;
     e.opt.autoIndent = s.autoIndent;
@@ -105,6 +124,7 @@ Json App::layout() const {
             if (e.doc->path.empty()) continue;
             if (i == p.active) act = (int)tabs.a.size();
             tabs.a.push_back(Json::object({{"path", e.doc->path}, {"line", e.main().head.line}, {"col", e.main().head.col}, {"picture", e.pic.on}}));
+            if (!e.folds().empty()) { Json f = Json::array(); for (auto& x : e.folds()) f.a.push_back(x.from); tabs.a.back().set("folds", f); }
         }
         panes.a.push_back(Json::object({{"tabs", tabs}, {"active", act}}));
     }
@@ -123,6 +143,11 @@ Editor* App::reopen(const Json& tab) {
     if (!fileExists(tab["path"].str())) return nullptr;
     auto* e = openFile(tab["path"].str(), Range{p, p});
     if (e) e->note.command = e->doc->notebook != nullptr;
+    if (e && tab.find("folds")) {
+        auto at = e->cursors;
+        for (auto& l : tab["folds"].a) e->foldLine(l.integer(), true);
+        e->cursors = at;
+    }
     if (e && !e->doc->binary) e->pic.on = tab["picture"].boolean() && isSvg(e->doc->path);
     return e;
 }
@@ -143,6 +168,81 @@ void App::applyLayout(const Json& j) {
     back_.clear();
     forward_.clear();
 }
+Json App::sessionNow() const {
+    Json j = layout();
+    j.set("root", root_);
+    j.set("tree", tree_.open);
+    j.set("panel", sideOn_);
+    return j;
+}
+// Once a second: what is not saved goes to the state folder, and what was saved or given up leaves it.
+void App::keepUnsaved() {
+    if (!unsaved_) return;
+    auto* front = editor();
+    for (auto& d : docs()) {
+        if (d->view || d->binary) continue;
+        auto& in = infos_[d.get()];
+        if (!d->dirty()) {
+            if (in.keptAs) unsaved_->drop(in.keptAs);
+            in.keptAs = 0;
+            continue;
+        }
+        if ((in.keptAs && in.keptRev == d->revision && in.keptOutputs == d->outputs) || now_ < in.keepAfter) continue;
+        Unsaved::Item i;
+        auto began = std::chrono::steady_clock::now();
+        i.text = d->bytes();
+        // Large files wait longer for their turn, so that this never takes more than a small part of the time
+        in.keepAfter = now_ + 30 * std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+        i.path = d->path; i.untitled = d->untitled; i.lang = d->lang->id;
+        std::tie(i.modified, i.size) = d->stamped();
+        i.notebook = d->notebook != nullptr;
+        for (auto& p : panes_) for (auto& t : p.tabs) if (t->doc == d && (i.at == Pos{} || t.get() == front)) i.at = t->main().head;
+        i.front = front && front->doc == d;
+        if (!in.keptAs) in.keptAs = ++keptCount_;
+        in.keptRev = d->revision;
+        in.keptOutputs = d->outputs;
+        unsaved_->put(in.keptAs, std::move(i));
+    }
+    if (std::string j = sessionNow().dump(); j != keptSession_) unsaved_->session(keptSession_ = j);
+    // Until here they were in two places. By now it is clear that opening them did no harm.
+    if (!takenAt_) takenAt_ = now_ + 2;
+    else if (now_ > takenAt_) unsaved_->taken();
+}
+void App::restoreUnsaved(std::vector<Unsaved::Item> items) {
+    std::vector<std::string> names, changed;
+    auto* was = editor();
+    Editor* front = nullptr;
+    for (auto& i : items) {
+        std::string err;
+        Editor* e = nullptr;
+        if (!i.path.empty()) {
+            auto d = findDoc(i.path);
+            if (!d || !d->dirty()) e = openFile(i.path, {}, false);
+            if (e && !e->doc->binary && e->doc->restore(i.text, i.modified, i.size, err)) e->pic.on = false; else e = nullptr;
+        }
+        if (!e) {  // also what does not go back into its file, so that nothing is lost
+            auto d = std::make_shared<Document>();
+            d->untitled = i.path.empty() ? i.untitled : nameOf(i.path);
+            if (i.notebook) d->makeNotebook(); else d->setText("");
+            if (auto* l = langById(i.lang); l && !i.notebook) { d->lang = l; d->relex(); }
+            if (!d->restore(i.text, 0, 0, err)) { toast("Cannot restore " + d->untitled + ": " + err, true); continue; }
+            if (startsWith(i.untitled, "untitled-")) untitled_ = std::max(untitled_, atoi(i.untitled.c_str() + 9));
+            e = show(d, false);
+        }
+        Pos at = e->doc->clamp(i.at);
+        e->select({at, at});
+        revealCaret(*e, true);
+        if (i.front) front = e;
+        if (!e->doc->dirty()) continue;
+        names.push_back(e->doc->name());
+        if (e->doc->changedOnDisk()) { infos_[e->doc.get()].conflict = true; changed.push_back(e->doc->name()); }
+    }
+    if (names.empty()) return;
+    if (front && (!was || was->doc->path.empty())) for (int i = 0; i < (int)pane().tabs.size(); i++) if (pane().tabs[i].get() == front) selectTab(activePane_, i);
+    std::string say = "Restored the unsaved changes in " + (names.size() == 1 ? names[0] : std::to_string(names.size()) + " files");
+    if (!changed.empty()) say += ". " + changed[0] + (changed.size() > 1 ? " and others" : "") + " changed on disk since then, and saving will ask first";
+    toast(say, !changed.empty());
+}
 void App::saveSession() {
     saveZoom();
     Json j = layout();
@@ -154,13 +254,14 @@ void App::saveSession() {
     j.set("layouts", layouts);
     j.set("terminal", Json::array({(double)term_.panels[0].size, (double)term_.panels[1].size, (double)term_.panels[2].size}));
     j.set("tree", tree_.open);
-    j.set("scm", scm_.on);
+    j.set("panel", sideOn_);
     writeTextFile(platform_.stateDir() + "/session.json", j.dump(1));
 }
 void App::restoreSession(const Json& j) {
     if (isDir(j["root"].str())) openFolder(j["root"].str()); else applyLayout(j);
     tree_.open = j["tree"].boolean() && !root_.empty();
-    scm_.on = j["scm"].boolean();
+    sideOn_ = j["panel"].str(j["scm"].boolean() ? "git" : "");  // scm: written by 0.1
+    if (!side()) sideOn_.clear();
     focus_ = Focus::Editor;
 }
 void App::updateTitle() {
@@ -187,13 +288,16 @@ void App::adopt(const std::shared_ptr<Document>& d) {
     Document* raw = d.get();
     d->listeners.push_back([this, raw, a = alive()](const Change& c) { if (!a.expired()) docChanged(raw, c); });
     attach(d);
-    updateGit(d, true);
+    eachHost([&](auto& h) { h.opened(d); });
 }
 void App::release(const std::shared_ptr<Document>& d) {
     for (auto& x : docs()) if (x == d) return;
+    if (int kept = infos_[d.get()].keptAs; kept && unsaved_) unsaved_->drop(kept);
     detach(*d);
     dropPicture(d.get());
     dropNote(d.get());
+    if (d->view && d->view->opened) d->view->opened(-1);
+    eachHost([&](auto& h) { h.closed(*d); });
     infos_.erase(d.get());
 }
 Editor* App::show(std::shared_ptr<Document> d, bool activate) {
@@ -243,7 +347,7 @@ Editor* App::openFile(const std::string& raw, std::optional<Range> at, bool acti
 // Tabs belong to their folder: the ones of the last folder are put away, the ones this folder had come back.
 void App::openFolder(const std::string& raw) {
     std::string path = absolutePath(raw);
-    if (path == root_) { scm_.on = false; tree_.open = true; refreshTree(); return; }
+    if (path == root_) { sideOn_.clear(); tree_.open = true; refreshTree(); return; }
     if (!root_.empty()) {
         for (auto& d : docs()) if (!confirmClose(*d)) return;
         layouts_[root_] = layout();
@@ -266,8 +370,9 @@ void App::openFolder(const std::string& raw) {
     }
     closeSuggest();
     hover_.open = false;
-    scm_.on = false;
+    sideOn_.clear();
     root_ = path;
+    eachHost([&](auto& h) { h.folder(path); });
     folders_.erase(std::remove(folders_.begin(), folders_.end(), path), folders_.end());
     folders_.insert(folders_.begin(), path);
     if (folders_.size() > 12) folders_.pop_back();
@@ -339,8 +444,9 @@ bool App::save(Editor& e, bool as) {
         detach(*d);
         d->path = p;
     } else if (fileExists(d->path) && d->changedOnDisk() && platform_.confirm(d->name() + " changed on disk", "Another program changed this file after you opened it. Overwrite those changes?", {"Overwrite", "Cancel"}) != 0) return false;
-    if (config_.settings.trimTrailing) e.trimTrailing();
-    if (config_.settings.finalNewline && !d->notebook && !d->line(d->lineCount() - 1).empty()) e.applyEdits({{{d->end(), d->end()}, "\n"}});
+    auto own = [&](int which, bool setting) { int n = guests_ ? guests_->option(*d, which) : -1; if (n < 0 && plugins_) n = plugins_->option(*d, which); return n < 0 ? setting : n > 0; };
+    if (own(NIB_OPT_TRIM_TRAILING, config_.settings.trimTrailing)) e.trimTrailing();
+    if (own(NIB_OPT_FINAL_NEWLINE, config_.settings.finalNewline) && !d->notebook && !d->line(d->lineCount() - 1).empty()) e.applyEdits({{{d->end(), d->end()}, "\n"}});
     std::string err;
     if (!d->save(err)) {
         toast("Cannot save " + d->name() + ": " + err, true);
@@ -348,6 +454,7 @@ bool App::save(Editor& e, bool as) {
         return false;
     }
     infos_[d.get()].conflict = false;
+    eachHost([&](auto& h) { h.saved(*d); });
     if (fresh) {
         d->detectLang();
         applyOptions(e);
@@ -356,13 +463,16 @@ bool App::save(Editor& e, bool as) {
         reindex();
         refreshTree();
     }
-    flush(*d);
-    for (auto& c : infos_[d.get()].clients) c->saveDoc(d->path);
-    updateGit(d, true);
-    if (startsWith(d->path, config_.dir()) || endsWith(d->path, "/.nib/settings.json")) reloadConfig();
+    afterSave(*d);
+    return true;
+}
+void App::afterSave(Document& d) {
+    flush(d);
+    for (auto& c : infos_[&d].clients) c->saveDoc(d.path);
+    if (startsWith(d.path, config_.dir()) || endsWith(d.path, "/.nib/settings.json")) reloadConfig();
+    if (endsWith(d.path, ".code-snippets") || d.path.find("/.nib/snippets/") != std::string::npos) snippets_.clear();
     updateTitle();
     touch();
-    return true;
 }
 bool App::confirmClose(Document& d) {
     if (!d.dirty()) return true;
@@ -403,6 +513,8 @@ std::shared_ptr<Editor> App::copyOf(const Editor& e) const {
     c->opt = e.opt;
     c->pic = e.pic;
     c->note.command = e.note.command;
+    c->wrap = e.wrap;
+    c->wrapped = e.wrapped;
     c->cursors = {e.main()};
     c->scrollY = c->targetY = e.scrollY;
     return c;
@@ -641,25 +753,27 @@ void App::revealCaret(Editor& e, bool center) {
     for (auto& p : panes_) for (auto& t : p.tabs) if (t.get() == &e) { view = p.code.h; wide = (e.doc->notebook ? p.cellEnd + 14 : p.code.right()) - p.textX; }
     if (center) e.note.command = false;  // a place in the text was asked for
     if (e.doc->notebook) {  // how far down it is, is known once the cells are laid out
-        double x = visualColumn(e.doc->line(e.main().head.line), e.main().head.col, e.opt.tabSize) * (double)cell_, room = (wide > 0 ? wide : width_ - 120) - 24;
+        double x = spotOf(e, e.main().head).first, room = (wide > 0 ? wide : width_ - 120) - 24;
         if (x < e.targetX) e.targetX = std::max(0.0, x - 8 * cell_);
         else if (x > e.targetX + room - 5 * cell_) e.targetX = x - room + 12 * cell_;
         e.note.reveal = center ? 2 : std::max(e.note.reveal, 1);
         return;
     }
+    e.openFolds();
+    if (e.wraps() != e.wrap.wide()) { e.reveal = center ? 2 : std::max(e.reveal, 1); return; }  // drawing it settles which rows there are
     if (view <= 0) view = height_ - 90;
     if (wide <= 0) wide = width_ - 120;
-    Pos h = e.main().head;
-    double y = h.line * (double)lineH_, margin = std::min(3 * lineH_, view / 4);
+    auto spot = spotOf(e, e.main().head);
+    const double x = spot.first, y = spot.second;
+    double margin = std::min(3 * lineH_, view / 4);
     double from = e.targetY;
     if (center && (y < from + margin || y + lineH_ > from + view - margin)) e.targetY = y - view * 0.4;
     else if (y - margin < from) e.targetY = y - margin;
     else if (y + lineH_ + margin > from + view) e.targetY = y + lineH_ + margin - view;
-    double x = visualColumn(e.doc->line(h.line), h.col, e.opt.tabSize) * (double)cell_;
     if (x < e.targetX) e.targetX = std::max(0.0, x - 8 * cell_);
     else if (x > e.targetX + wide - 5 * cell_) e.targetX = x - wide + 12 * cell_;
     e.targetX = std::max(0.0, e.targetX);
-    e.targetY = std::clamp(e.targetY, 0.0, std::max(0.0, (e.doc->lineCount() - 1) * (double)lineH_));
+    e.targetY = std::clamp(e.targetY, 0.0, mostScroll(e, view));
 }
 // Changes the size live and writes settings.json once the fingers rest.
 void App::zoomGesture(double factor, double points) {
@@ -742,9 +856,9 @@ void App::refreshPalette() {
     std::string q = pal_.input->doc->text();
     pal_.shown.clear();
     // One box for everything, switched by prefix as in VS Code.
-    if (pal_.mode == PMode::Files || pal_.mode == PMode::Commands || pal_.mode == PMode::Slash || pal_.mode == PMode::Line || pal_.mode == PMode::Symbols) {
+    if (pal_.mode == PMode::Files || pal_.mode == PMode::Commands || pal_.mode == PMode::Slash || pal_.mode == PMode::Line || pal_.mode == PMode::Symbols || pal_.mode == PMode::Everywhere) {
         if (startsWith(q, ">") && startsWith(trim(q.substr(1)), "/")) q.erase(0, q.find('/'));  // typed into the list of commands
-        PMode m = startsWith(q, "/") ? PMode::Slash : startsWith(q, ">") ? PMode::Commands : startsWith(q, ":") ? PMode::Line : startsWith(q, "@") ? PMode::Symbols : PMode::Files;
+        PMode m = startsWith(q, "/") ? PMode::Slash : startsWith(q, ">") ? PMode::Commands : startsWith(q, ":") ? PMode::Line : startsWith(q, "@") ? PMode::Symbols : startsWith(q, "#") ? PMode::Everywhere : PMode::Files;
         if (m == PMode::Symbols && pal_.mode != m && pal_.all.empty()) { pal_.mode = m; symbols(); return; }
         if (m != pal_.mode) pal_.all.clear();
         pal_.mode = m;
@@ -836,6 +950,10 @@ void App::refreshPalette() {
                     }, nullptr});
             rank(pal_.all, false);
             break;
+        case PMode::Everywhere:
+            if (!everywhere_.shown) { if (q.empty()) pal_.all.clear(); findSymbols(q); }
+            rank(pal_.all, true);
+            break;
         case PMode::Symbols:
         case PMode::Places: rank(pal_.all, true); break;
         case PMode::Prompt: break;
@@ -851,7 +969,7 @@ void App::refreshPalette() {
 
 void App::openFind(bool replace) {
     auto* e = editor();
-    if (!e || e->pic.on) return;
+    if (!e || e->drawn()) return;
     bool sel = e->main().hasSelection() && e->main().lo().line == e->main().hi().line;
     if (sel && focus_ == Focus::Editor) find_.query = makeField(e->doc->slice(e->main().range()));
     find_.open = true;
@@ -863,7 +981,7 @@ void App::openFind(bool replace) {
 }
 void App::updateFind(bool jump) {
     auto* e = editor();
-    if (!e || !find_.open || e->pic.on) return;
+    if (!e || !find_.open || e->drawn()) return;
     std::string q = find_.query->doc->text();
     std::string key = q + (find_.opt.matchCase ? "c" : "-") + (find_.opt.wholeWord ? "w" : "-") + (find_.opt.regex ? "r" : "-");
     if (find_.rev != e->doc->revision || find_.doc != e->doc.get() || find_.key != key) {
@@ -877,12 +995,12 @@ void App::updateFind(bool jump) {
     if (jump && !q.empty()) { e->find(Finder(q, find_.opt), true, true); revealCaret(*e, true); }
     touch();
 }
-void App::startSearch() {
+void App::startSearch(bool again) {
     int gen = ++search_.gen;
     search_.stale = indexing_ && files_.empty();  // typed before the files are known: repeated then
     if (search_.job) search_.job->cancel = true;
     std::string q = search_.query->doc->text();
-    search_.sel = 0; search_.scroll = 0;
+    if (!again) { search_.sel = 0; search_.scroll = 0; search_.note.clear(); search_.dropped.clear(); }
     search_.title.clear();
     if (q.empty() || root_.empty()) { search_.hits.clear(); search_.running = false; return touch(); }
     if (std::string err = Finder(q, search_.opt).error; !err.empty()) { search_.hits.clear(); search_.running = false; search_.title = err; return touch(); }
@@ -890,14 +1008,174 @@ void App::startSearch() {
     platform_.after(140, [this, gen, q, a = alive()] {
         if (a.expired() || gen != search_.gen) return;
         search_.hits.clear();
+        search_.asked = q;
+        search_.askedOpt = search_.opt;
+        std::map<std::string, std::string> open;  // with what is not saved yet
+        for (auto& d : docs()) if (d->dirty() && !d->view && !d->binary && startsWith(d->path, root_ + "/")) {
+            std::string t;
+            for (int l = 0; l < d->lineCount(); l++) { if (l) t += '\n'; if (!d->notebook || !Notebook::marker(d->line(l))) t += d->line(l); }
+            open[d->path.substr(root_.size() + 1)] = std::move(t);
+        }
         search_.job = searchFiles(root_, files_, q, search_.opt, [this, gen, a](std::vector<SearchHit> h, bool done) {
             if (a.expired() || gen != search_.gen) return;
-            search_.hits.insert(search_.hits.end(), h.begin(), h.end());
+            for (auto& x : h) if (!dropped(x)) search_.hits.push_back(std::move(x));
             std::sort(search_.hits.begin(), search_.hits.end(), [](auto& x, auto& y) { return x.path != y.path ? x.path < y.path : x.line != y.line ? x.line < y.line : x.start < y.start; });
             if (done) search_.running = false;
             touch();
-        });
+        }, 5000, std::move(open));
     });
+}
+void App::openSearch(bool replace) {
+    if (root_.empty()) return toast("Open a folder to search in files");
+    if (auto* e = editor(); e && focus_ == Focus::Editor && e->main().hasSelection() && e->main().lo().line == e->main().hi().line) { search_.query = makeField(e->doc->slice(e->main().range())); startSearch(); }
+    bool there = search_.open && (focus_ == Focus::Search || focus_ == Focus::SearchReplace) && !search_.query->doc->text().empty();
+    search_.replace |= replace;
+    focus_ = replace && there ? Focus::SearchReplace : Focus::Search;
+    field()->selectAll();
+    search_.open = true;
+    reindex();
+}
+// Open files are changed like by hand, and saved if they had nothing unsaved before. All others are written at once.
+void App::replaceFound(std::vector<SearchHit> hits, bool all) {
+    std::string q = search_.query->doc->text(), with = search_.with->doc->text();
+    if (hits.empty() || search_.busy) return;
+    if (search_.running || q != search_.asked || !(search_.opt == search_.askedOpt)) return toast("The search is not finished yet");
+    std::map<std::string, std::vector<SearchHit>> files;
+    for (auto& h : hits) files[h.path].push_back(h);
+    auto count = [](size_t n, const char* what) { return std::to_string(n) + " " + what + (n == 1 ? "" : "s"); };
+    if (all) {
+        std::string more = with.empty() ? "They are removed." : "They become \u201c" + with + "\u201d.";
+        if (hits.size() >= 5000) more += " There may be more than these.";
+        if (platform_.confirm("Replace " + count(hits.size(), "result") + " in " + count(files.size(), "file") + "?", more + " Files that are not open are saved at once. Undo Replace in Files takes it back.", {"Replace", "Cancel"}) != 0) return;
+    }
+    Finder f(q, search_.opt);
+    std::vector<FileReplaced> here;
+    std::vector<Replaced> undo;
+    int unsaved = 0;
+    for (auto it = files.begin(); it != files.end();) {
+        std::string path = root_ + "/" + it->first;
+        auto d = findDoc(path);
+        if (!d && !isNotebook(path)) { ++it; continue; }
+        FileReplaced r;
+        r.path = it->first;
+        const bool open = d != nullptr;
+        if (!open) d = Document::open(path, r.error);
+        else if (!d->dirty() && d->changedOnDisk() && !d->reload(r.error)) d = nullptr;
+        if (d && !d->binary && !d->view) {
+            const bool clean = !d->dirty();
+            Replaced u{path, d->bytes(), "", clean};
+            std::vector<Edit> edits;
+            auto& v = it->second;
+            for (size_t i = 0, k; i < v.size(); i = k) {
+                for (k = i; k < v.size() && v[k].line == v[i].line;) k++;
+                if (v[i].line < d->lineCount()) for (auto& x : ::replaceHits(d->line(v[i].line), &v[i], v.data() + k, f, with, search_.opt.regex)) edits.push_back({{{v[i].line, x.start}, {v[i].line, x.end}}, x.text});
+            }
+            r.count = (int)edits.size();
+            r.skipped = int(v.size() - edits.size());
+            Editor* e = nullptr;
+            for (auto& p : panes_) for (auto& t : p.tabs) if (t->doc == d) e = t.get();
+            Editor own(d);
+            r.edits = edits;
+            if (r.count) (e ? *e : own).applyEdits(std::move(edits));
+            if (r.count && clean) {
+                if (!d->save(r.error)) unsaved += open;
+                else if (open) afterSave(*d);
+            } else unsaved += r.count > 0;
+            u.after = d->bytes();
+            if (r.count) undo.push_back(std::move(u));
+        }
+        here.push_back(std::move(r));
+        it = files.erase(it);
+    }
+    search_.busy = true;
+    auto finish = [this, all, unsaved, count, here, undo, sel = hits[0], asked = hits, root = root_, a = alive()](std::vector<FileReplaced> r) mutable {
+        if (a.expired()) return;
+        search_.busy = false;
+        for (auto& x : r) if (x.count) undo.push_back({root + "/" + x.path, std::move(x.before), std::move(x.after), true});
+        r.insert(r.end(), here.begin(), here.end());
+        size_t n = 0, in = 0, skipped = 0;
+        std::string error;
+        for (auto& x : r) {
+            n += x.count; in += x.count > 0; skipped += x.skipped;
+            if (!x.error.empty()) error = x.path + ": " + x.error;
+        }
+        if (n) replaced_ = std::move(undo);
+        search_.note = "Replaced " + count(n, "result") + " in " + count(in, "file");
+        if (skipped) search_.note += ". " + std::to_string(skipped) + " had changed and stay";
+        if (unsaved) search_.note += ". " + count(unsaved, "file") + " with other changes not saved yet";
+        if (!error.empty()) toast("Cannot replace in " + error, true);
+        lastFileCheck_ = 0;
+        if (all) {
+            // What was left out stays out, also beside something that was replaced
+            for (auto& x : r) if (x.count && std::any_of(search_.dropped.begin(), search_.dropped.end(), [&](auto& h) { return h.path == x.path; })) refreshHits(x);
+            return startSearch(true);
+        }
+        auto same = [](auto& a, auto& b) { return a.path == b.path && a.line == b.line && a.start == b.start; };
+        for (auto& x : r) {
+            if (x.count && !x.skipped) std::erase_if(search_.hits, [&](auto& h) { return h.path == x.path && std::any_of(asked.begin(), asked.end(), [&](auto& y) { return same(h, y); }); });
+            refreshHits(x);
+        }
+        // On to the next one
+        int next = 0;
+        auto after = std::tuple(sel.path, sel.line, sel.start + (int)search_.with->doc->text().size());
+        while (next < (int)search_.hits.size() && std::tuple(search_.hits[next].path, search_.hits[next].line, search_.hits[next].start) < after) next++;
+        search_.sel = next < (int)search_.hits.size() ? next : 0;
+        touch();
+    };
+    if (files.empty()) finish({});
+    else replaceInFiles(root_, std::move(files), q, search_.opt, with, finish);
+    touch();
+}
+bool App::dropped(const SearchHit& h) const {
+    return std::any_of(search_.dropped.begin(), search_.dropped.end(), [&](auto& x) { return x.path == h.path && x.start == h.start && x.text == h.text; });
+}
+// The other hits of a file move with what was replaced. If the file is not what it was, it is searched again.
+void App::refreshHits(const FileReplaced& r) {
+    std::string err;
+    auto d = findDoc(root_ + "/" + r.path);
+    if (!d) d = Document::open(root_ + "/" + r.path, err);
+    if (!d || r.skipped) std::erase_if(search_.hits, [&](auto& h) { return h.path == r.path; });
+    if (!d) return;
+    if (r.skipped) {
+        std::vector<SearchHit> found;
+        searchText(r.path, d->text(), Finder(search_.asked, search_.askedOpt), 5000, found);
+        for (auto& h : found) if (!dropped(h) && (!d->notebook || !Notebook::marker(d->line(h.line)))) search_.hits.push_back(std::move(h));
+    } else for (auto* list : {&search_.hits, &search_.dropped}) for (auto& h : *list) {
+        if (h.path != r.path) continue;
+        Pos a{h.line, h.start}, z{h.line, h.end};
+        for (size_t i = r.edits.size(); i-- > 0;) {
+            auto& e = r.edits[i];
+            Change c{e.range.start, e.range.end, e.range.start};
+            for (char ch : e.text) if (ch == '\n') { c.newEnd.line++; c.newEnd.col = 0; } else c.newEnd.col++;
+            a = adjustPos(a, c); z = adjustPos(z, c);
+        }
+        a = d->clamp(a);
+        h.line = a.line; h.start = a.col; h.end = std::max(a.col, d->clamp(z).col);
+        keepLine(h, d->line(h.line));
+    }
+    std::sort(search_.hits.begin(), search_.hits.end(), [](auto& x, auto& y) { return x.path != y.path ? x.path < y.path : x.line != y.line ? x.line < y.line : x.start < y.start; });
+}
+void App::undoReplaced() {
+    if (replaced_.empty() || search_.busy) return toast("Nothing was replaced in files");
+    int back = 0, changed = 0;
+    std::string err;
+    for (auto& r : replaced_) {
+        if (auto d = findDoc(r.path)) {
+            if (!d->dirty() && d->changedOnDisk()) d->reload(err);
+            if (d->bytes() != r.after) { changed++; continue; }
+            auto [when, size] = d->stamped();
+            if (!d->restore(r.before, when, size, err) || (r.saved && !d->save(err))) { changed++; continue; }
+            if (r.saved) afterSave(*d);
+            back++;
+        } else {
+            std::string now;
+            if (sys::readFile(r.path, now, err) && now == r.after && sys::saveFile(r.path, r.before, err)) back++; else changed++;
+        }
+    }
+    replaced_.clear();
+    lastFileCheck_ = 0;
+    toast("Took back the replacement in " + std::to_string(back) + (back == 1 ? " file" : " files") + (changed ? ". " + std::to_string(changed) + " changed since then and stay" : ""), changed > 0);
+    if (search_.open) startSearch();
 }
 
 // ---------------------------------------------------------------- terminal and tree
@@ -1063,7 +1341,6 @@ void App::tabMenu(int pi, int ti) {
     run(items[n].second);
 }
 void App::refreshTree() {
-    scm_.next = 0;
     const std::string at = tree_.sel < (int)tree_.rows.size() ? tree_.rows[tree_.sel].path : "";
     tree_.rows.clear();
     if (root_.empty()) return;
@@ -1119,7 +1396,12 @@ void App::fileMenu(const std::string& path) {
     if (!root) for (auto& x : {std::pair<std::string, std::string>{"Duplicate", "explorer.duplicate"}, {"Cut", "filesExplorer.cut"}, {"Copy", "filesExplorer.copy"}, {words::kMoveToTrash, "deleteFile"}, {"", ""}}) items.push_back(x);
     if (!fileClip_.paths.empty()) items.insert(items.end() - (root ? 1 : 2), {"Paste", "filesExplorer.paste"});
     for (auto& x : {std::pair<std::string, std::string>{"Copy Path", "copyFilePath"}, {"Copy Relative Path", "copyRelativeFilePath"}, {words::kReveal, "revealFileInOS"}}) if ((!root || x.first != "Copy Relative Path") && (one || x.first != words::kReveal)) items.push_back(x);
-    if (one && !branch_.empty() && !dirExists(path)) for (auto& x : {std::pair<std::string, std::string>{"", ""}, {"Show Changes", "git.openChange"}, {"File History\u2026", "gitlens.showQuickFileHistory"}}) items.push_back(x);
+    if (one && !dirExists(path)) {
+        auto now = contexts();
+        eachHost([&](auto& h) {
+            for (auto& p : h.list()) if (p.on) for (bool first = true; auto& x : p.info.fileMenu) if (evalWhen(x.when, now)) { if (first) items.push_back({"", ""}); first = false; items.push_back({x.title, x.command}); }
+        });
+    }
     if (one && !dirExists(path)) items.insert(items.begin(), {{"Open to the Side", "explorer.openToSide"}, {"Open in Default Program", "openInDefaultProgram"}, {"", ""}});
     if (!one) items.insert(items.begin(), {{"Open in Default Program", "openInDefaultProgram"}, {"", ""}});
     std::vector<std::string> titles;
@@ -1174,7 +1456,7 @@ static std::string freeName(const std::string& dir, std::string name, bool folde
     return to;
 }
 std::string App::treeFolderAt(float x, float y) const {
-    if (root_.empty() || !tree_.open || scm_.on || !tree_.card.has(x, y)) return "";
+    if (root_.empty() || !tree_.open || side() || !tree_.card.has(x, y)) return "";
     int i = (int)std::floor((y - tree_.area.y + tree_.scroll) / 26);
     if (!tree_.area.has(x, y) || i >= (int)tree_.rows.size()) return root_;
     auto& r = tree_.rows[i];
@@ -1247,7 +1529,7 @@ void App::activateTree(int i) {
 void App::setActive(bool on) {
     active_ = on;
     if (on && inbox_) inbox_->used();
-    if (on) { lastFileCheck_ = 0; if (tree_.open) refreshTree(); for (auto& d : docs()) updateGit(d, true); refreshScm(); }
+    if (on) { lastFileCheck_ = 0; if (tree_.open) refreshTree(); }
     else if (config_.settings.autoSave == "onFocusChange")
         for (auto& p : panes_) for (auto& t : p.tabs) if (!t->doc->path.empty() && t->doc->dirty()) save(*t);
     touch();
@@ -1255,8 +1537,184 @@ void App::setActive(bool on) {
 bool App::prepareQuit() {
     for (auto& d : docs()) if (!confirmClose(*d)) return false;
     saveSession();
+    if (unsaved_) unsaved_->finish();
+    unsaved_.reset();
     return true;
 }
+// ---------------------------------------------------------------- plugins
+
+extern "C" { NIB_PLUGIN(todo); NIB_PLUGIN(bookmarks); NIB_PLUGIN(editorconfig); NIB_PLUGIN(git); NIB_PLUGIN(vim); NIB_PLUGIN(markdown); NIB_PLUGIN(tests); NIB_PLUGIN(debug); }
+
+void App::startPlugins() {
+    PluginHost::Window w;
+    w.toast = [this](const std::string& t, bool error) { toast(t, error); };
+    w.command = [this](const std::string& id) { run(id); };
+    w.open = [this](const std::string& p) { openPath(p); };
+    w.redraw = [this] { touch(); };
+    w.edit = [this](Document& d, const std::vector<Edit>& edits) {
+        for (auto& p : panes_) for (auto& t : p.tabs) if (t->doc.get() == &d) {
+            if (d.notebook) {  // whole lines, so cells come and go whole as well
+                d.structural = true;
+                d.beginGroup(t->cursors);
+                t->applyEdits(edits);
+                repairCells(d);
+                d.endGroup(t->cursors);
+                d.structural = false;
+                t->normalize();
+            } else t->applyEdits(edits);
+            touch();
+            return;
+        }
+    };
+    w.select = [this](Document& d, Range r) {
+        const bool here = editor() && editor()->doc.get() == &d;
+        auto* keys = keyReader();
+        const bool step = here && keys && keys->keyBusy() && std::abs(editor()->main().head.line - r.end.line) < 20;  // the caret goes on, nobody jumps
+        if (step) editor()->doc->breakUndo(); else if (here) pushPlace(); else if (d.path.empty() || !openFile(d.path)) return;
+        editor()->select(r);
+        revealCaret(*editor(), !step);
+        focus_ = Focus::Editor;
+        touch();
+    };
+    w.options = [this](Document& d) { for (auto& p : panes_) for (auto& t : p.tabs) if (t->doc.get() == &d) applyOptions(*t); touch(); };
+    w.pick = [this](const std::string& title, const std::vector<PluginItem>& items, std::function<void(int)> chosen) {
+        pal_.all.clear();
+        for (size_t i = 0; i < items.size(); i++) pal_.all.push_back({items[i].label, items[i].detail, items[i].tag, {}, [chosen, i] { chosen((int)i); }, nullptr});
+        openPalette(PMode::Places);
+        pal_.title = title;
+    };
+    connectSides(w);
+    pluginWindow_ = w;
+    plugins_ = std::make_unique<PluginHost>(w, platform_.stateDir());
+    for (auto& [name, fn] : {std::pair<const char*, NibPluginFn>{"todo", nib_plugin_todo}, {"bookmarks", nib_plugin_bookmarks}, {"editorconfig", nib_plugin_editorconfig}, {"git", nib_plugin_git}, {"debug", nib_plugin_debug}, {"tests", nib_plugin_tests}, {"markdown", nib_plugin_markdown}, {"vim", nib_plugin_vim}}) {
+        PluginInfo info;
+        std::string error;
+        if (!PluginInfo::parse(Json::parse(readTextFile(platform_.resource("plugins/" + std::string(name) + "/plugin.json")), &error), info, error, true)) { toast("Plugin " + std::string(name) + ": " + error, true); continue; }
+        info.code.clear();
+        for (auto& c : info.commands) add(c.id, c.title, [this, id = c.id] { commandPlugin(*plugins_, id); });
+        introduce(info);
+        addSide(info);
+        plugins_->add(info, fn);
+    }
+    ownBindings_ = config_.pluginBindings.size();
+    ownDefaults_ = config_.pluginDefaults;
+    loadGuests();
+    add("plugins.manage", "Plugins: Turn On or Off\u2026", [this] {
+        pal_.all.clear();
+        auto show = [&](const PluginInfo& i, const std::string& more, const char* state, bool on) {
+            pal_.all.push_back({i.title, i.description + (i.description.empty() || more.empty() ? "" : " \u00b7 ") + more, state, {}, [this, name = i.name, on] { switchPlugin(name, !on); }, nullptr});
+        };
+        for (auto& p : plugins_->list()) show(p.info, "", p.on ? "on" : "off", p.on);
+        std::map<std::string, PluginHost::Listed> running;
+        if (guests_) for (auto& p : guests_->list()) running[p.info.name] = p;
+        for (auto& g : guestList_) {
+            if (!g.error.empty()) { pal_.all.push_back({nameOf(g.folder), g.error, "broken", {}, [this, f = g.folder] { openPath(f + "/plugin.json"); }, nullptr}); continue; }
+            auto r = running.find(g.info.name);
+            bool on = r != running.end() && r->second.on;
+            show(g.info, on && !r->second.stopped.empty() ? r->second.stopped : "in " + relative(g.folder), !on ? "off" : r->second.stopped.empty() ? "on" : "stopped", on);
+        }
+        openPalette(PMode::Places);
+        pal_.title = "Turn a plugin on or off";
+    });
+    add("plugins.folder", "Plugins: Show Folder for Plugins from Others", [this] { sys::makeFolders(guestFolder()); platform_.reveal(guestFolder()); });
+    add("plugins.reload", "Plugins: Load Plugins from Others Again", [this] { loadGuests(); reloadConfig(); toast(guestList_.empty() ? "There are no plugins in " + relative(guestFolder()) : "Loaded again", false); });
+}
+void App::introduce(const PluginInfo& info) {
+    for (auto& k : info.keys) if (auto& key = !sys::kMac && !k.windows.empty() ? k.windows : k.key; !key.empty()) config_.pluginBindings.push_back(keyBinding(key, k.command, k.when));
+    for (auto& [k, v] : info.settings.o) config_.pluginDefaults[k] = v;
+}
+// What a plugin from others may do is written down once somebody agreed to it. A project cannot do that.
+static std::string allowedFile(const std::string& state) { return state + "/plugins-allowed.json"; }
+
+void App::loadGuests() {
+    guests_.reset();
+    for (auto& g : guestList_) if (g.error.empty()) pluginWindow_.gone(g.info.name);
+    std::erase_if(sides_, [](auto& s) { return s->guest; });
+    for (auto& c : guestCommands_) commands_.erase(c);
+    guestCommands_.clear();
+    guestList_.clear();
+    config_.pluginBindings.resize(ownBindings_);
+    config_.pluginDefaults = ownDefaults_;
+    std::set<std::string> names;
+    for (auto& p : plugins_->list()) names.insert(p.info.name);
+    std::vector<std::string> folders;
+    for (auto& e : sys::entries(guestFolder())) if (e.kind != sys::Entry::File && fileExists(guestFolder() + "/" + e.name + "/plugin.json")) folders.push_back(guestFolder() + "/" + e.name);
+    std::sort(folders.begin(), folders.end());
+    Json allowed = Json::parse(readTextFile(allowedFile(platform_.stateDir())));
+    for (auto& f : folders) {
+        Guest g{f, {}, ""};
+        Json j = Json::parse(readTextFile(f + "/plugin.json"), &g.error);
+        if (g.error.empty() && PluginInfo::parse(j, g.info, g.error)) {
+            if (g.info.code.empty()) g.error = "\"code\" is missing in plugin.json";
+            else if (!names.insert(lower(g.info.name)).second) g.error = "there is another plugin named " + g.info.name;
+        }
+        if (g.error.empty()) {
+            g.info.code = f + "/" + g.info.code;
+            std::set<std::string> yes;
+            for (auto& p : allowed[g.info.name].a) yes.insert(p.str());
+            auto wants = g.info.permissions();
+            if (allowed[g.info.name].isArray() && std::all_of(wants.begin(), wants.end(), [&](auto& p) { return yes.count(p); })) {
+                if (!guests_) {
+                    PluginHost::Confined c;
+                    c.library = platform_.resource(sys::kWindows ? "../wasmtime.dll" : sys::kMac ? "../Frameworks/libwasmtime.dylib" : "../libwasmtime.so");
+                    c.settings = config_.dir();
+                    guests_ = std::make_unique<PluginHost>(pluginWindow_, platform_.stateDir(), c);
+                }
+                for (auto& c : g.info.commands) { add(c.id, c.title, [this, id = c.id] { if (guests_) commandPlugin(*guests_, id); }); guestCommands_.push_back(c.id); }
+                introduce(g.info);
+                addSide(g.info);
+                if (!g.info.panel.title.empty()) for (auto* end : {"", ".show"}) guestCommands_.push_back(g.info.panel.command + end);
+                guests_->add(g.info, nullptr);
+            }
+        }
+        guestList_.push_back(std::move(g));
+    }
+    if (!guests_) return;
+    guests_->folder(root_);
+    for (auto& d : docs()) guests_->opened(d);
+}
+void App::switchPlugin(const std::string& name, bool on) {
+    auto g = std::find_if(guestList_.begin(), guestList_.end(), [&](auto& x) { return x.error.empty() && x.info.name == name; });
+    auto off = config_.settings.pluginsOff;
+    if (g != guestList_.end()) {
+        if (on) {
+            std::string text = "It was not made by Nib. While it is on, it can read the files you have open";
+            auto wants = g->info.permissions();
+            text += wants.empty() ? "." : ", and it can also:\n";
+            for (auto& p : wants) text += "\n\u2022 " + PluginInfo::describe(p);
+            if (!wants.empty()) text += "\n";
+            text += "\nIt cannot use the network.";
+            if (platform_.confirm("Turn on \u201c" + g->info.title + "\u201d?", text, {"Turn On", "Cancel"}) != 0) return;
+        }
+        const std::string file = allowedFile(platform_.stateDir());
+        Json all = Json::parse(readTextFile(file)), list = Json::array();
+        if (!all.isObject()) all = Json::object({});
+        if (on) for (auto& p : g->info.permissions()) list.a.push_back(p);
+        all.set(name, on ? list : Json());
+        if (!writeTextFile(file, all.dump(1))) toast("Cannot write " + file, true);
+        loadGuests();
+        if (!off.count(name)) return reloadConfig();
+        off.erase(name);
+    } else if (on) off.erase(name);
+    else off.insert(name);
+    Json names = Json::array();
+    for (auto& n : off) names.a.push_back(n);
+    std::string error;
+    if (!config_.setValue("plugins.disabled", names, error)) toast("settings.json, " + error, true);
+    reloadConfig();
+}
+void App::applyPlugins() {
+    eachHost([&](auto& h) { h.configure(config_.settings.pluginsOff, config_.settings.plugins); });
+    for (auto& s : sides_) s->on = !config_.settings.pluginsOff.count(s->plugin);
+    if (!side()) { sideOn_.clear(); if (focus_ == Focus::Side || focus_ == Focus::SideText) focus_ = Focus::Editor; }
+}
+// The plugin learns first where the person is. On a page nothing else says what the command is about.
+void App::commandPlugin(PluginHost& h, const std::string& id) {
+    tellFront();
+    auto* e = editor();
+    h.command(id, e && e->doc->view && tree_.target.empty() && focus_ != Focus::Tree ? "" : fileTarget());
+}
+
 // What the nib command asks for
 void App::readInbox() {
     if (!inbox_) return;
@@ -1283,13 +1741,12 @@ void App::tick(double now) {
     if (on != blinkOn_ && active_) { blinkOn_ = on; touch(); }
     if (toast_.until && now > toast_.until) { toast_.until = 0; touch(); }
     readInbox();
+    if (now >= keepNext_) { keepNext_ = now + 1; keepUnsaved(); }
     if (!active_ || now - lastFileCheck_ < 1.5) return;
     lastFileCheck_ = now;
     if (config_.filesChanged()) reloadConfig();
-    watchGit();
     trimPictures();
     trimNotes(false);
-    if (scm_.next == 0 || (tree_.open && now > scm_.next)) refreshScm();
     // A new virtual environment or another pinned version restarts the Python servers.
     for (auto& d : docs()) {
         if (d->lang->id != "python" || d->path.empty()) continue;
@@ -1306,7 +1763,6 @@ void App::tick(double now) {
         }
         std::string err;
         if (!d->reload(err)) toast("Cannot reload " + d->name() + ": " + err, true);
-        updateGit(d, true);
         touch();
     }
 }
@@ -1319,32 +1775,42 @@ Editor* App::field() const {
         case Focus::Find: return find_.query.get();
         case Focus::Replace: return find_.with.get();
         case Focus::Search: return search_.query.get();
-        case Focus::ScmText: return scm_.message.get();
+        case Focus::SearchReplace: return search_.with.get();
+        case Focus::SideText: { auto* s = side(); return s ? s->text.get() : nullptr; }
         default: return nullptr;
     }
 }
 Editor* App::target() const {
     if (auto* f = field()) return f;
     auto* e = focus_ == Focus::Editor ? editor() : nullptr;
-    return e && !e->pic.on ? e : nullptr;
+    return e && !e->drawn() ? e : nullptr;
 }
 std::set<std::string> App::contexts() const {
     std::set<std::string> c;
     auto on = [&](const char* n, bool v) { if (v) c.insert(n); };
     bool note = focus_ == Focus::Editor && editor() && editor()->doc->notebook, command = note && editor()->note.command;
-    bool text = focus_ == Focus::Editor && editor() && !editor()->pic.on && !command;
+    bool text = focus_ == Focus::Editor && editor() && !editor()->drawn() && !command;
     on("notebookEditorFocused", note);
     on("notebookCommandMode", command);
     on("editorTextFocus", text);
+    const bool page = editor() && editor()->note.page;
+    on("markdownPageFocus", page && focus_ == Focus::Editor);
+    on("markdownPageIsOpen", page);
     on("svgIsOpen", editor() && !editor()->doc->binary && isSvg(editor()->doc->path));
     on("editorIsOpen", editor());
     on("inputFocus", field() || text);
     on("findInputFocus", focus_ == Focus::Find);
     on("replaceInputFocus", focus_ == Focus::Replace);
     on("findWidgetVisible", find_.open);
+    on("searchViewletFocus", focus_ == Focus::Search || focus_ == Focus::SearchReplace);
+    on("replaceActive", search_.open && search_.replace);
     on("inQuickOpen", pal_.open);
     on("terminalFocus", focus_ == Focus::Terminal);
     on("filesExplorerFocus", focus_ == Focus::Tree);
+    on("suggestWidgetHasFocusedSuggestion", sug_.open && sug_.moved);  // chosen with the arrows
+    on("parameterHintsVisible", hint_.open);
+    on("parameterHintsMultipleSignatures", hint_.open && hint_.all.size() > 1);
+    on("inSnippetMode", editor() && editor()->inSnippet());
     on("suggestWidgetVisible", sug_.open && !sug_.shown.empty());
     auto* e = editor();
     bool plain = !e || (e->cursors.size() == 1 && !e->main().hasSelection());
@@ -1355,6 +1821,8 @@ std::set<std::string> App::contexts() const {
     auto* shell = term();
     on("terminalTextSelected", shell && shell->sel && shell->sel->first != shell->sel->second);
     if (e) c.insert("editorLangId=" + e->doc->lang->id);
+    c.insert(pluginContexts_.begin(), pluginContexts_.end());
+    on("panelFocus", focus_ == Focus::Side || focus_ == Focus::SideText);
     return c;
 }
 std::string App::keyFor(const std::string& cmd) const {
@@ -1402,16 +1870,16 @@ bool App::runBinding(const std::string& chord) {
     return false;
 }
 bool App::listKey(const std::string& k) {
-    if ((focus_ == Focus::Scm || focus_ == Focus::ScmText) && scmKey(k)) return true;
+    if ((focus_ == Focus::Side || focus_ == Focus::SideText) && sideKey(k)) return true;
     int* sel = nullptr;
     int n = 0;
     if (focus_ == Focus::Palette) { sel = &pal_.sel; n = (int)pal_.shown.size(); }
-    else if (focus_ == Focus::Search) { sel = &search_.sel; n = (int)search_.hits.size(); }
+    else if (focus_ == Focus::Search || focus_ == Focus::SearchReplace) { sel = &search_.sel; n = (int)search_.hits.size(); }
     else if (focus_ == Focus::Tree) { sel = &tree_.sel; n = (int)tree_.rows.size(); }
-    else if (focus_ == Focus::Scm) { sel = &scm_.sel; n = (int)scm_.rows.size(); }
+    else if (auto* s = side(); focus_ == Focus::Side && s) { sel = &s->sel; n = (int)s->rows.size(); }
     else if (focus_ == Focus::Problems) { sel = &problems_.sel; for (auto& d : docs()) n += (int)d->allDiagnostics().size(); }
     if (!sel) return false;
-    int step = k == "down" || (!sys::kWindows && k == "ctrl+n") ? 1 : k == "up" || (!sys::kWindows && k == "ctrl+p") ? -1 : k == "pagedown" ? 10 : k == "pageup" ? -10 : 0;
+    int step = k == "down" || (sys::kMac && k == "ctrl+n") ? 1 : k == "up" || (sys::kMac && k == "ctrl+p") ? -1 : k == "pagedown" ? 10 : k == "pageup" ? -10 : 0;
     if (step) {
         if (n) *sel = std::abs(step) == 1 ? (*sel + step + n) % n : std::clamp(*sel + step, 0, n - 1);
         if (focus_ == Focus::Tree && n) { tree_.picked.clear(); tree_.anchor = tree_.rows[*sel].path; }
@@ -1449,6 +1917,7 @@ bool App::listKey(const std::string& k) {
         if (f) f();
         return true;
     }
+    if (focus_ == Focus::SearchReplace) { run("search.action.replace"); return true; }
     if (focus_ == Focus::Search && *sel < n) {
         auto h = search_.hits[*sel];
         search_.open = false;
@@ -1506,7 +1975,45 @@ static bool skipsShell(const std::string& c) {
     static const std::set<std::string> ours = {"ctrl+p", "ctrl+b", "ctrl+j", "ctrl+c", "ctrl+v", "ctrl+insert", "shift+insert", "ctrl+pageup", "ctrl+pagedown", "ctrl+,", "ctrl+=", "ctrl+-", "ctrl+0", "f1", "f10", "f11", "alt+f4"};
     return ours.count(c) || startsWith(c, "ctrl+shift+") || (c.size() == 6 && startsWith(c, "ctrl+") && isdigit((unsigned char)c[5]));
 }
+// Keys for a plugin that reads them, one at a time. What comes meanwhile waits in line, so nothing is handled in the wrong order.
+PluginHost* App::keyReader() const { for (auto* h : {plugins_.get(), guests_.get()}) if (h && (h->wantsText() || h->hasKeys() || h->keyBusy())) return h; return nullptr; }
+static bool printable(const std::string& c) { return c.size() == 1 || c == "space" || c == "shift+space" || (startsWith(c, "shift+") && c.size() == 7); }
+bool App::offerText(const std::string& text) {
+    auto* h = keyReader();
+    if (!h || (!handing_ && (h->keyBusy() || !keyLine_.empty()))) { if (h) keyLine_.push_back({{}, text}); return h; }
+    auto* e = editor();
+    return h->wantsText() && e && target() == e && focus_ == Focus::Editor && h->key(text, true, *e->doc, e->main().anchor, e->main().head);
+}
+void App::nextKeys() {
+    if (handing_) return;
+    while (!keyLine_.empty()) {
+        auto* h = keyReader();
+        if (h && h->keyBusy()) return;
+        auto [cands, text] = std::move(keyLine_.front());
+        keyLine_.pop_front();
+        handing_ = true;
+        if (!cands.empty()) press(cands); else insertText(text);
+        handing_ = false;
+    }
+}
 bool App::press(const std::vector<std::string>& cands) {
+    if (auto* h = keyReader(); h && marked_.empty()) {
+        if (!handing_ && (h->keyBusy() || !keyLine_.empty())) {
+            if (printable(cands[0])) return false;  // comes back as text
+            keyLine_.push_back({cands, ""});
+            return true;
+        }
+        auto* e = editor();
+        if (pending_.empty() && e && target() == e && focus_ == Focus::Editor && drag_ == Drag::None) {
+            for (auto& c : cands) if (h->wantsKey(c)) {
+                closeSuggest();
+                hover_.open = false;
+                blinkFrom_ = now_; blinkOn_ = true;
+                if (h->key(c, false, *e->doc, e->main().anchor, e->main().head)) return true;
+            }
+            if (h->wantsText() && printable(cands[0]) && h->readsKeys(*e->doc)) return false;
+        }
+    }
     blinkFrom_ = now_; blinkOn_ = true;
     if (!marked_.empty()) return false;
     if (dnd_.on && cands[0] == "escape") { dnd_ = {}; drag_ = Drag::None; touch(); return true; }
@@ -1520,7 +2027,7 @@ bool App::press(const std::vector<std::string>& cands) {
     if (focus_ == Focus::Terminal) {
         // The shell gets everything except Cmd shortcuts and the terminal toggle.
         for (auto& c : cands)
-            if (c.find("cmd+") != std::string::npos || (sys::kWindows && skipsShell(c)) || c == "ctrl+`" || c == "ctrl+shift+`" || c == "ctrl+tab" || c == "ctrl+shift+tab") if (runBinding(c)) return true;
+            if (c.find("cmd+") != std::string::npos || (!sys::kMac && skipsShell(c)) || c == "ctrl+`" || c == "ctrl+shift+`" || c == "ctrl+tab" || c == "ctrl+shift+tab") if (runBinding(c)) return true;
         for (auto& c : cands) if (terminalKey(c)) return true;
         return false;
     }
@@ -1531,6 +2038,8 @@ bool App::press(const std::vector<std::string>& cands) {
     if (focus_ != Focus::Editor && cands[0] == "tab") {
         if (focus_ == Focus::Find && find_.replace) focus_ = Focus::Replace;
         else if (focus_ == Focus::Replace) focus_ = Focus::Find;
+        else if (focus_ == Focus::Search && search_.replace) focus_ = Focus::SearchReplace;
+        else if (focus_ == Focus::SearchReplace) focus_ = Focus::Search;
         touch();
         return true;
     }
@@ -1540,7 +2049,7 @@ void App::insertText(const std::string& raw) {
     settleFocus();
     marked_.clear();
     blinkFrom_ = now_; blinkOn_ = true;
-    if (raw.empty()) return;
+    if (raw.empty() || offerText(raw)) return;
     if (auto* v = term(); v && focus_ == Focus::Terminal) {
         v->scroll = 0;
         v->sel.reset();
@@ -1563,6 +2072,7 @@ void App::insertText(const std::string& raw) {
         if (word && !isdigit(c) && !sug_.open) suggest(false);
         else if (!word) { closeSuggest(); sug_.incomplete = false; suggest(false, raw); }
     }
+    typedForHint(raw);
     updateTitle();
     touch();
 }
@@ -1595,7 +2105,7 @@ void App::run(const std::string& id) {
     settleFocus();
     touch();
 }
-void App::withEditor(const std::function<void(Editor&)>& f) { if (auto* e = editor(); e && !e->pic.on) { guarded(*e, f); afterCommand(true); } }
+void App::withEditor(const std::function<void(Editor&)>& f) { if (auto* e = editor(); e && !e->drawn()) { guarded(*e, f); afterCommand(true); } }
 void App::guarded(Editor& e, const std::function<void(Editor&)>& f) {
     if (!e.doc->view) return f(e);
     auto d = e.doc;
@@ -1679,14 +2189,30 @@ void App::registerCommands() {
     code("editor.action.smartSelect.expand", "Expand Selection", [](Editor& e) { e.expandSelection(); });
     code("editor.action.smartSelect.shrink", "Shrink Selection", [](Editor& e) { e.shrinkSelection(); });
     code("editor.action.jumpToBracket", "Go to Bracket", [](Editor& e) { e.jumpBracket(); });
+    for (auto& [id, title, what] : std::initializer_list<std::tuple<const char*, const char*, Editor::Folding>>{
+             {"editor.fold", "Fold", Editor::FoldHere}, {"editor.unfold", "Unfold", Editor::UnfoldHere}, {"editor.toggleFold", "Toggle Fold", Editor::ToggleFold},
+             {"editor.foldRecursively", "Fold With Everything Inside", Editor::FoldInner}, {"editor.unfoldRecursively", "Unfold With Everything Inside", Editor::UnfoldInner},
+             {"editor.foldAll", "Fold All", Editor::FoldAll}, {"editor.unfoldAll", "Unfold All", Editor::UnfoldAll}, {"editor.foldAllBlockComments", "Fold All Comments", Editor::FoldComments},
+             {"editor.createFoldingRangeFromSelection", "Fold Selection", Editor::FoldSelection}})
+        code(id, title, [this, what = what](Editor& e) { if (config_.settings.folding && !e.doc->notebook && !e.doc->view) e.fold(what); });
+    for (int n = 1; n <= 7; n++) code("editor.foldLevel" + std::to_string(n), "Fold Level " + std::to_string(n), [this, n](Editor& e) { if (config_.settings.folding && !e.doc->notebook && !e.doc->view) e.foldLevel(n); });
+    add("editor.action.toggleWordWrap", "Toggle Word Wrap", [this] {
+        auto* e = editor();
+        if (!e || e->drawn()) return;
+        e->wrapped = !e->wraps();
+        revealCaret(*e);
+    });
+    for (auto& [id, title, part] : std::initializer_list<std::tuple<const char*, const char*, float>>{
+             {"nib.caretToTop", "Scroll So That the Caret Is at the Top", 0.f}, {"nib.caretToCentre", "Scroll So That the Caret Is in the Middle", 0.5f}, {"nib.caretToBottom", "Scroll So That the Caret Is at the Bottom", 1.f}})
+        code(id, title, [this, part = part](Editor& e) { e.targetY = std::max(0.0, spotOf(e, e.main().head).second - part * (pane().code.h - lineH_)); });
     code("cancelSelection", "", [](Editor& e) { e.singleCursor(); });
     auto scrollBy = [&](const char* id, float lines, bool page) { add(id, "", [=, this] { if (auto* e = editor()) e->targetY = std::clamp(e->targetY + lines * lineH_ * (page ? pane().code.h / lineH_ : 1), 0.0, mostScroll(*e, pane().code.h)); }); };
     scrollBy("scrollLineUp", -1, false); scrollBy("scrollLineDown", 1, false); scrollBy("scrollPageUp", -1, true); scrollBy("scrollPageDown", 1, true);
 
     // Files
     add("workbench.action.files.newUntitledFile", "New File", [this] { newFile(); });
-    add("workbench.action.files.openFileFolder", sys::kWindows ? "Open File\u2026" : "Open File or Folder\u2026", [this] { for (auto& p : platform_.openDialog(false)) openPath(p); });
-    if (sys::kWindows) add("workbench.action.files.openFolder", "Open Folder\u2026", [this] { for (auto& p : platform_.openDialog(true)) openPath(p); });  // there one dialog cannot offer both
+    add("workbench.action.files.openFileFolder", !sys::kMac ? "Open File\u2026" : "Open File or Folder\u2026", [this] { for (auto& p : platform_.openDialog(false)) openPath(p); });
+    if (!sys::kMac) add("workbench.action.files.openFolder", "Open Folder\u2026", [this] { for (auto& p : platform_.openDialog(true)) openPath(p); });  // there one dialog cannot offer both
     add("workbench.action.openRecent", "Open Recent Folder\u2026", [this] {
         pal_.all.clear();
         for (auto& f : folders_) pal_.all.push_back({f.substr(f.rfind('/') + 1), relative(dirName(f)), "", {}, [this, f] { openFolder(f); }, nullptr});
@@ -1833,7 +2359,7 @@ void App::registerCommands() {
     });
     add("workbench.action.newWindow", "New Window", [this] { platform_.newWindow(); });
     add("workbench.action.closeWindow", "Close Window", [this] { platform_.quit(); });
-    if (sys::kWindows) add("workbench.action.showMenu", "Show Menu", [this] { if (std::string c = platform_.mainMenu(); !c.empty()) run(c); });
+    if (!sys::kMac) add("workbench.action.showMenu", "Show Menu", [this] { if (std::string c = platform_.mainMenu(); !c.empty()) run(c); });
     add("workbench.action.quit", "Quit Nib", [this] { platform_.quit(); });
     add("workbench.action.toggleFullScreen", "Toggle Full Screen", [this] { platform_.fullScreen(); });
     add("workbench.action.zoomIn", "Larger Text", [this] { zoom(1); });
@@ -1864,15 +2390,15 @@ void App::registerCommands() {
 
     // Panels
     add("workbench.action.toggleSidebarVisibility", "Toggle File Tree", [this] {
-        if (root_.empty() && !scm_.on) return run(words::kOpenFolder);
+        if (root_.empty() && !side()) return run(words::kOpenFolder);
         tree_.open = !tree_.open;
-        if (tree_.open) refreshTree(); else if (focus_ == Focus::Tree || focus_ == Focus::Scm || focus_ == Focus::ScmText) focus_ = Focus::Editor;
+        if (tree_.open) refreshTree(); else if (focus_ == Focus::Tree || focus_ == Focus::Side || focus_ == Focus::SideText) focus_ = Focus::Editor;
     });
     add("workbench.view.explorer", "Focus File Tree", [this] {
         if (root_.empty()) return run(words::kOpenFolder);
         if (focus_ == Focus::Tree) { focus_ = Focus::Editor; return; }
         tree_.open = true;
-        scm_.on = false;
+        sideOn_.clear();
         // Unfold down to the active file.
         if (auto* e = editor(); e && startsWith(e->doc->path, root_ + "/")) for (std::string d = dirName(e->doc->path); d.size() > root_.size(); d = dirName(d)) tree_.expanded.insert(d);
         refreshTree();
@@ -1880,14 +2406,17 @@ void App::registerCommands() {
         focus_ = Focus::Tree;
         follow_ = true;
     });
-    add("workbench.action.findInFiles", "Search in Files", [this] {
-        if (root_.empty()) return toast("Open a folder to search in files");
-        if (auto* e = editor(); e && focus_ == Focus::Editor && e->main().hasSelection() && e->main().lo().line == e->main().hi().line) { search_.query = makeField(e->doc->slice(e->main().range())); startSearch(); }
-        search_.query->selectAll();
-        search_.open = true;
-        focus_ = Focus::Search;
-        reindex();
+    add("workbench.action.findInFiles", "Search in Files", [this] { openSearch(false); });
+    add("workbench.action.replaceInFiles", "Replace in Files", [this] { openSearch(true); });
+    add("search.action.replace", "", [this] { if (search_.open && search_.replace && search_.sel < (int)search_.hits.size()) replaceFound({search_.hits[search_.sel]}, false); });
+    add("search.action.replaceAllInFile", "", [this] {
+        if (!search_.open || !search_.replace || search_.sel >= (int)search_.hits.size()) return;
+        std::vector<SearchHit> v;
+        for (auto& h : search_.hits) if (h.path == search_.hits[search_.sel].path) v.push_back(h);
+        replaceFound(v, false);
     });
+    add("search.action.replaceAll", "", [this] { if (search_.open && search_.replace) replaceFound(search_.hits, true); });
+    add("search.action.undoReplace", "Undo Replace in Files", [this] { undoReplaced(); });
     add("workbench.actions.view.problems", "Show Problems", [this] {
         if (problems_.open && focus_ == Focus::Problems) { problems_.open = false; focus_ = Focus::Editor; return; }
         problems_.open = true; term_.open = false; focus_ = Focus::Problems;
@@ -1928,7 +2457,7 @@ void App::registerCommands() {
             out += (l == a.line ? "" : "\n") + s;
         }
         if (!out.empty()) platform_.setClipboard(out);
-        if (sys::kWindows) v.sel.reset();  // so that Ctrl+C interrupts again
+        if (!sys::kMac) v.sel.reset();  // so that Ctrl+C interrupts again
     });
     add("workbench.action.terminal.paste", "", [this] {
         if (!term()) return;
@@ -1945,7 +2474,7 @@ void App::registerCommands() {
         if (pal_.open) closePalette(true);
         else if (focus_ == Focus::Tree && (!tree_.picked.empty() || fileClip_.cut)) { tree_.picked.clear(); if (fileClip_.cut) fileClip_ = {}; }
         else if (hover_.open) hover_.open = false;
-        else if (focus_ == Focus::Search || (search_.open && focus_ == Focus::Editor)) { search_.open = false; focus_ = Focus::Editor; }
+        else if (focus_ == Focus::Search || focus_ == Focus::SearchReplace || (search_.open && focus_ == Focus::Editor)) { search_.open = false; focus_ = Focus::Editor; }
         else if (find_.open && (focus_ == Focus::Find || focus_ == Focus::Replace || focus_ == Focus::Editor)) { find_.open = false; focus_ = Focus::Editor; }
         else if (problems_.open) { problems_.open = false; focus_ = Focus::Editor; }
         else focus_ = Focus::Editor;
@@ -1965,7 +2494,7 @@ void App::registerCommands() {
     add("editor.action.replaceOne", "", [this] { if (auto* e = editor(); e && !e->doc->view) { e->replaceOne(Finder(find_.query->doc->text(), find_.opt), find_.with->doc->text(), find_.opt.regex); revealCaret(*e, true); updateFind(false); } });
     add("editor.action.replaceAll", "", [this] { if (auto* e = editor(); e && !e->doc->view) { int n = e->replaceAll(Finder(find_.query->doc->text(), find_.opt), find_.with->doc->text(), find_.opt.regex); toast(n == 1 ? "Replaced 1 match" : "Replaced " + std::to_string(n) + " matches"); updateFind(false); } });
     add("editor.action.selectAllMatches", "", [this] { if (auto* e = editor(); e && !find_.hits.empty()) { std::vector<Cursor> c; for (auto& h : find_.hits) c.push_back({h.start, h.end, -1}); e->singleCursor(); e->cursors = c; e->primary = 0; focus_ = Focus::Editor; } });
-    auto flag = [this](bool FindOptions::*f) { if (focus_ == Focus::Search) { search_.opt.*f = !(search_.opt.*f); startSearch(); } else { find_.opt.*f = !(find_.opt.*f); updateFind(false); } };
+    auto flag = [this](bool FindOptions::*f) { if (focus_ == Focus::Search || focus_ == Focus::SearchReplace) { search_.opt.*f = !(search_.opt.*f); startSearch(); } else { find_.opt.*f = !(find_.opt.*f); updateFind(false); } };
     add("toggleFindCaseSensitive", "", [flag] { flag(&FindOptions::matchCase); });
     add("toggleFindWholeWord", "", [flag] { flag(&FindOptions::wholeWord); });
     add("toggleFindRegex", "", [flag] { flag(&FindOptions::regex); });
@@ -1973,7 +2502,7 @@ void App::registerCommands() {
     // Language features
     add("editor.action.triggerSuggest", "Trigger Suggest", [this] { suggest(true); });
     add("acceptSelectedSuggestion", "", [this] { acceptSuggestion(); });
-    auto pick = [this](int d) { int n = (int)sug_.shown.size(); if (n) { sug_.sel = std::abs(d) == 1 ? (sug_.sel + d + n) % n : std::clamp(sug_.sel + d, 0, n - 1); follow_ = true; } };
+    auto pick = [this](int d) { int n = (int)sug_.shown.size(); if (n) { sug_.sel = std::abs(d) == 1 ? (sug_.sel + d + n) % n : std::clamp(sug_.sel + d, 0, n - 1); follow_ = sug_.moved = true; } };
     add("selectNextSuggestion", "", [pick] { pick(1); }); add("selectPrevSuggestion", "", [pick] { pick(-1); });
     add("selectNextPageSuggestion", "", [pick] { pick(8); }); add("selectPrevPageSuggestion", "", [pick] { pick(-8); });
     add("hideSuggestWidget", "", [this] { closeSuggest(); });
@@ -1984,25 +2513,37 @@ void App::registerCommands() {
     add("editor.action.formatDocument", "Format Document", [this] { if (auto* e = editor()) format(*e, nullptr); });
     add("editor.action.marker.nextInFiles", "Next Problem", [this] { nextProblem(1); });
     add("editor.action.marker.prevInFiles", "Previous Problem", [this] { nextProblem(-1); });
-    registerGit();
+    registerAssist();
     registerPictures();
     registerNotebooks();
 }
 
 std::string App::debugState() const {
     Json j = Json::object();
-    static const char* names[] = {"editor", "terminal", "palette", "find", "replace", "search", "tree", "problems", "scm", "scmtext"};
+    static const char* names[] = {"editor", "terminal", "palette", "find", "replace", "search", "searchreplace", "tree", "problems", "side", "sidetext"};
     j.set("focus", names[(int)focus_]);
     {
-        auto list = [](const std::vector<GitFile>& v) { std::string s; for (auto& g : v) s += (s.empty() ? "" : ", ") + std::string(1, g.state) + " " + g.path; return s; };
-        j.set("staged", list(scm_.now.staged)); j.set("open", list(scm_.now.open)); j.set("message", scm_.message->doc->text());
-        j.set("sync", std::to_string(scm_.now.ahead) + "/" + std::to_string(scm_.now.behind) + " " + scm_.now.upstream); j.set("sidebar", !tree_.open ? "" : scm_.on ? "changes" : "files");
+        std::string rows, buttons, notes, status;
+        if (auto* x = side()) {
+            for (auto& r : x->rows) rows += r.kind == NIB_PART_HEADING ? (rows.empty() ? "" : " | ") + r.text + ":" : (endsWith(rows, ":") ? " " : ", ") + r.tag + (r.tag.empty() ? "" : " ") + (r.detail.empty() || r.kind != NIB_PART_ITEM ? "" : r.detail + "/") + r.text;
+            for (auto& r : x->top) if (r.kind == NIB_PART_BUTTON) buttons += (buttons.empty() ? "" : ", ") + r.text; else if (r.kind == NIB_PART_NOTE) notes += r.text + "; ";
+            j.set("message", x->text->doc->text()); j.set("scmSel", x->sel);
+        }
+        for (auto& [n, t] : statuses_) status += (status.empty() ? "" : ", ") + t;
+        j.set("panel", rows); j.set("buttons", buttons); j.set("notes", notes); j.set("status", status); j.set("sidebar", !tree_.open ? "" : side() ? side()->plugin : "files");
+        std::string signs;
+        for (auto& [p, m] : fileMark_) if (!m.second.empty()) signs += (signs.empty() ? "" : ", ") + m.second + " " + (startsWith(p, root_ + "/") ? p.substr(root_.size() + 1) : p);
+        j.set("signs", signs);
         j.set("top", editor() ? 1 + (int)std::lround(editor()->targetY / std::max(1.f, lineH_)) : 0); j.set("treeTop", std::to_string((int)tree_.scroll));
         auto rel = [&](const std::string& p) { return startsWith(p, root_ + "/") ? p.substr(root_.size() + 1) : p; };
         j.set("treeSel", tree_.sel < (int)tree_.rows.size() ? rel(tree_.rows[tree_.sel].path) : ""); j.set("dropInto", dnd_.on ? rel(dnd_.into) : "");
         std::string picks;
         for (auto& p : tree_.picked) picks += (picks.empty() ? "" : ", ") + rel(p);
-        j.set("treePicks", picks); j.set("scmSel", scm_.sel);
+        j.set("treePicks", picks);
+        std::string marked;
+        if (auto* e = editor(); e && plugins_) for (auto* h : {plugins_.get(), guests_.get()}) if (h) for (auto& m : h->marks(*e->doc, 0, e->doc->lineCount())) if ((m.kind == NIB_MARK_DOT || (m.kind != NIB_MARK_COLOUR && m.kind < NIB_MARK_LINE))) marked += (marked.empty() ? "" : ", ") + std::to_string(m.line + 1) + (m.kind == NIB_MARK_DOT ? " dot" : m.kind == NIB_MARK_GUTTER ? " flag" : " " + e->doc->line(m.line).substr(m.from, m.to - m.from));
+        j.set("marks", marked);
+        if (auto* e = editor()) j.set("indent", std::to_string(e->opt.tabSize) + (e->opt.insertSpaces ? " spaces" : " tab"));
     }
     j.set("panes", (int)panes_.size());
     j.set("opened", opened_);
@@ -2013,16 +2554,24 @@ std::string App::debugState() const {
         Json d = Json::array();
         for (auto* g : e->doc->allDiagnostics()) d.a.push_back(std::to_string(g->range.start.line + 1) + " " + g->source + ": " + g->message);
         j.set("problems", d);
-        std::string m;
-        for (char c : e->doc->gitMarks) m += "-AMD"[(int)c];
-        j.set("git", m);
-        j.set("note", blameNote(*e->doc, e->main().head.line));
+        std::string m(e->doc->lineCount(), '-'), note, beside, after;
+        if (e->doc->view) for (size_t i = 0; i < m.size() && i < e->doc->view->rows.size(); i++) { char k = e->doc->view->rows[i].kind; m[i] = k == '+' ? 'A' : k == '-' ? 'D' : '-'; }
+        for (auto* h : {plugins_.get(), guests_.get()}) if (h) {
+            h->bars(*e->doc, [&](int l, int k) { if (l < (int)m.size()) m[l] = k == NIB_ADDED ? 'A' : k == NIB_CHANGED ? 'M' : 'D'; });
+            for (auto& x : h->marks(*e->doc, 0, e->doc->lineCount())) {
+                if (x.kind == NIB_MARK_NOTE && x.line == e->main().head.line) note = x.text;
+                if (x.kind == NIB_MARK_BESIDE && x.line == e->main().head.line) beside = x.text;
+                if (x.kind == NIB_MARK_END || x.kind == NIB_MARK_BUTTONS) after += (after.empty() ? "" : ", ") + std::to_string(x.line + 1) + " " + x.text;
+            }
+        }
+        j.set("git", m); j.set("note", note); j.set("beside", beside); j.set("after", after);
         std::string v;
         if (e->doc->view) for (auto& r : e->doc->view->rows) v += r.kind;
         j.set("view", v);
+        if (e->note.page) j.set("page", std::to_string(e->note.cells.size()) + " parts at " + std::to_string((int)e->scrollY));
         if (e->pic.on) { auto i = pictures_.find(e->doc.get()); j.set("picture", i == pictures_.end() ? "" : !i->second.image ? "none: " + i->second.error : pictureNote(*e->doc) + (i->second.opaque ? "" : i->second.pale ? ", pale" : ", clear") + (i->second.error.empty() ? "" : ": " + i->second.error)); j.set("pictureZoom", (int)std::lround(e->pic.shown * 100)); }
         std::string g;
-        if (hover_.open && hover_.git.on) { g = hover_.git.local ? "not committed" : hover_.git.commit.author + ": " + hover_.git.commit.body; for (auto& l : hover_.git.old) g += "|" + l; }
+        if (hover_.open) for (auto& [n, parts] : hover_.cards) for (auto& x : parts) if (x.kind == NIB_PART_NOTE) g += (g.empty() ? "" : "|") + x.text;
         j.set("card", g);
         if (e->doc->notebook) {
             j.set("cells", notebookState(*e));
@@ -2037,8 +2586,12 @@ std::string App::debugState() const {
     j.set("selected", partText());
     { int shown = 0, failed = 0, busy = 0; for (auto& [k, f] : formulas_) (!f.done ? busy : f.at.page && f.at.error.empty() ? shown : failed)++; j.set("formulas", std::to_string(shown) + " shown, " + std::to_string(failed) + " failed, " + std::to_string(busy) + " busy"); }
     j.set("suggest", s); j.set("palette", p); j.set("prompt", pal_.open ? pal_.title : ""); j.set("tabs", (int)panes_[activePane_].tabs.size());
-    j.set("hits", (int)search_.hits.size()); j.set("find", (int)find_.hits.size()); j.set("hover", hover_.open ? hover_.text : "");
-    { std::string v; if (auto i = previews_.find(hover_.preview); hover_.open && i != previews_.end()) v = i->second.busy ? "busy" : (i->second.image ? "shown " + std::to_string((int)i->second.w) + "x" + std::to_string((int)i->second.h) : "none") + (i->second.error.empty() ? "" : ": " + i->second.error); j.set("preview", v); } j.set("toast", toast_.until ? toast_.text : ""); j.set("branch", branch_); if (editor()) if (auto it = infos_.find(editor()->doc.get()); it != infos_.end()) j.set("python", it->second.python); if (tree_.open) { Json r = Json::array({}); for (auto& x : tree_.rows) r.a.push_back(x.path.substr(root_.size() + 1)); j.set("tree", r); } j.set("clip", platform_.clipboard()); j.set("fontSize", config_.settings.fontSize); j.set("theme", (isDark() ? config_.dark : config_.light).name);
+    if (auto* e = editor()) { j.set("rows", e->wrap.top(e->doc->lineCount())); j.set("row", 1 + e->rowAt(e->main().head)); std::string f; for (auto& x : e->folds()) f += (f.empty() ? "" : " ") + std::to_string(x.from + 1) + "-" + std::to_string(x.to + 1); j.set("folds", f); }
+    if (unsaved_) unsaved_->flush();
+    j.set("kept", unsaved_ ? (int)std::count_if(infos_.begin(), infos_.end(), [](auto& x) { return x.second.keptAs > 0; }) : -1);
+    j.set("hint", hint_.open && !hint_.all.empty() ? hint_.all[hint_.sel].label + " | " + hint_.all[hint_.sel].label.substr(hint_.all[hint_.sel].span.first, hint_.all[hint_.sel].span.second - hint_.all[hint_.sel].span.first) : "");
+    j.set("hits", (int)search_.hits.size()); j.set("replaced", search_.note); j.set("find", (int)find_.hits.size()); j.set("hover", hover_.open ? hover_.text : "");
+    { std::string v; if (auto i = previews_.find(hover_.preview); hover_.open && i != previews_.end()) v = i->second.busy ? "busy" : (i->second.image ? "shown " + std::to_string((int)i->second.w) + "x" + std::to_string((int)i->second.h) : "none") + (i->second.error.empty() ? "" : ": " + i->second.error); j.set("preview", v); } j.set("toast", toast_.until ? toast_.text : ""); if (editor()) if (auto it = infos_.find(editor()->doc.get()); it != infos_.end()) j.set("python", it->second.python); if (tree_.open) { Json r = Json::array({}); for (auto& x : tree_.rows) r.a.push_back(x.path.substr(root_.size() + 1)); j.set("tree", r); } j.set("clip", platform_.clipboard()); j.set("fontSize", config_.settings.fontSize); j.set("theme", (isDark() ? config_.dark : config_.light).name);
     if (!term_.tabs.empty()) {
         auto& sc = term_.tabs[term_.active].t->screen;
         std::string t;

@@ -1,0 +1,20 @@
+{
+  "name": "bookmarks",
+  "title": "Bookmarks",
+  "description": "Marks lines to come back to, kept for each folder",
+  "version": "1.0.0",
+  "api": 1,
+  "start": ["file"],
+  "commands": [
+    { "id": "bookmarks.toggle", "title": "Bookmarks: Set or Remove on This Line" },
+    { "id": "bookmarks.next", "title": "Bookmarks: Next" },
+    { "id": "bookmarks.previous", "title": "Bookmarks: Previous" },
+    { "id": "bookmarks.list", "title": "Bookmarks: Go to…" },
+    { "id": "bookmarks.clear", "title": "Bookmarks: Remove All in This File" }
+  ],
+  "keybindings": [
+    { "key": "alt+cmd+k", "windows": "ctrl+alt+k", "command": "bookmarks.toggle", "when": "editorTextFocus" },
+    { "key": "alt+cmd+l", "windows": "ctrl+alt+l", "command": "bookmarks.next", "when": "editorTextFocus" },
+    { "key": "alt+cmd+j", "windows": "ctrl+alt+j", "command": "bookmarks.previous", "when": "editorTextFocus" }
+  ]
+}

@@ -1,10 +1,13 @@
 #pragma once
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 #include "notebook.h"
 #include "syntax.h"
+
+struct Page;
 
 struct Pos {
     int line = 0, col = 0;  // col is a byte offset
@@ -41,10 +44,9 @@ struct Diagnostic {
     Range range;
     Severity severity = Severity::Error;
     std::string message, source, code;
+    std::string raw = {};  // as the server sent it, which it wants back when asked for fixes
 };
 
-struct Blame;
-struct DiffView;
 
 class Document {
 public:
@@ -54,6 +56,10 @@ public:
     static std::shared_ptr<Document> fromText(const std::string& path, std::string text);
     bool save(std::string& error);
     bool reload(std::string& error);
+    std::string bytes() const;  // as save() writes them
+    // Brings back unsaved changes, made to a file that was changed then and had that size
+    bool restore(std::string bytes, long long modified, long long size, std::string& error);
+    std::pair<long long, long long> stamped() const { return {mtime_, size_}; }
     bool changedOnDisk() const;
 
     std::string path;  // empty when untitled
@@ -75,6 +81,8 @@ public:
     void beginGroup(const std::vector<Cursor>& before, Kind kind = Other);
     void endGroup(const std::vector<Cursor>& after);
     void breakUndo() { mergeable_ = false; }
+    long undoSteps() const { return (long)undo_.size(); }
+    void joinUndo(long from);  // the steps after the first "from" ones become one
     bool undo(std::vector<Cursor>& cursors);
     bool redo(std::vector<Cursor>& cursors);
     bool dirty() const { return undo_.size() != (size_t)savedAt_ || forcedDirty_; }
@@ -94,13 +102,7 @@ public:
     void setDiagnostics(const std::string& source, std::vector<Diagnostic> d);
     std::vector<const Diagnostic*> allDiagnostics() const;
 
-    enum Mark : char { None, Added, Modified, DeletedAbove };
-    std::vector<char> gitMarks;      // per line, may be shorter than the document
-    std::vector<std::string> base;   // committed content
-    bool hasBase = false;
-    std::vector<int> baseLine;       // the committed line each line stands for, or -1
-    std::shared_ptr<Blame> blame;    // who last changed each committed line
-    std::shared_ptr<DiffView> view;  // set for read-only pages of changes
+    std::shared_ptr<Page> view;      // set for read-only pages of plugins
     bool binary = false;             // a picture
     std::shared_ptr<Notebook> notebook;  // set when the text is the cells of a notebook
     const std::vector<Notebook::Cell>& cells() const;
@@ -110,7 +112,8 @@ public:
     Brace braceAt(Pos p);
     bool openBrackets(int line, int from) const;  // inside brackets or a text that began on an earlier line
     void makeNotebook();                    // an empty one
-    void outputsChanged() { forcedDirty_ = true; }
+    void outputsChanged() { forcedDirty_ = true; outputs++; }
+    int outputs = 0;                 // counts those
     bool structural = false;         // edits may change the borders between cells
     bool refused = false;            // an edit of such a page was turned away
 
@@ -130,6 +133,7 @@ private:
     void ensureLexed(int line);
     void parse(std::string_view text);
     void stamp();
+    bool replaceAll(std::string file, std::string& error);  // undoable, only where it differs
 
     std::vector<std::string> lines_;
     std::vector<int> states_;  // lexer state at the end of each line

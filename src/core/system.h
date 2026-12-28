@@ -7,15 +7,24 @@
 #include <utility>
 #include <vector>
 
-// What Nib needs from the operating system besides a window. One implementation per system: src/posix for macOS.
+// What Nib needs from the operating system besides a window. src/posix is for macOS and Linux, src/win for Windows.
 // Paths are UTF-8 and use "/" everywhere. Functions that can fail return false and say why in plain words.
 namespace sys {
 #ifdef _WIN32
-constexpr bool kWindows = true;
+constexpr bool kWindows = true, kMac = false;
+constexpr const char* kSystem = "windows";
 #else
 constexpr bool kWindows = false;
+#ifdef __APPLE__
+constexpr bool kMac = true;
+constexpr const char* kSystem = "macos";
+#else
+constexpr bool kMac = false;
+constexpr const char* kSystem = "linux";
+#endif
 #endif
 
+// Where kMac is false, shortcuts are made with Ctrl, and the menus are behind a button in the window.
 std::string home();                                   // the user's folder, or ""
 std::string cacheFolder();                            // for files that can be made again
 std::string tempFolder(const std::string& prefix);    // a new private folder, or ""
@@ -55,7 +64,13 @@ private:
     std::unique_ptr<State> s_;
 };
 
+// Loads a library while Nib runs. Null, and why, if that fails. It stays loaded.
+void* openLibrary(const std::string& path, std::string& error);
+void* symbol(void* library, const char* name);
+
 bool localTime(std::time_t t, std::tm& out);
+// Held until the last copy is gone, also when the process ends in any way. Null while somebody else has it.
+std::shared_ptr<void> lockFile(const std::string& path);
 int processId();
 bool processRuns(int id);
 // Makes a program known to every terminal. Says what was done, or why not. Folders: where a link may go, for tests.
@@ -64,6 +79,7 @@ bool addCommand(const std::string& program, std::string& message, std::vector<st
 // The command, set up so that it has no network and writes only inside these folders. Empty if the system cannot do that.
 std::vector<std::string> confined(std::vector<std::string> argv, const std::vector<std::string>& writable);
 bool canConfine();
+constexpr bool kPdf = kMac;  // the window can draw PDFs, which previews of LaTeX need
 std::vector<std::string> pythonPrograms(const std::string& version);  // where an interpreter of this version may be, best first
 std::string installHint(const std::string& program);  // how to get it, as a sentence, or ""
 }

@@ -74,3 +74,16 @@ PythonEnv pythonEnv(const std::string& root) {
     if (!e.version.empty()) e.interpreter = interpreterFor(e.version, root);
     return e;
 }
+std::string projectPython(const std::string& path, const std::string& workspace) {
+    PythonEnv env = pythonEnv(path.empty() ? workspace : pythonRoot(path, workspace));
+    if (endsWith(env.source, "/pyvenv.cfg")) {
+        std::string p = dirName(env.source) + (sys::kWindows ? "/Scripts/python.exe" : "/bin/python");
+        if (fileExists(p)) return p;
+    }
+    if (!env.interpreter.empty()) return env.interpreter;
+    std::string any = findProgram(sys::kWindows ? "python" : "python3");
+    // On Windows the program of that name may only open the store.
+    if (any.empty() || any.find("/WindowsApps/") != std::string::npos)
+        for (auto* v : {"3.14", "3.13", "3.12", "3.11", "3.10"}) for (auto& p : sys::pythonPrograms(v)) if (std::string f = findProgram(p); !f.empty()) return f;
+    return any;
+}
