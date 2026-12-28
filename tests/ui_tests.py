@@ -344,8 +344,8 @@ S = {
     "nibcommand": (M, [], [
         ["key", "ctrl+`"], ["wait", 700], ["text", "nib --version"], ["key", "enter"], ["until", "\\nNib ", 20000],
         ["text", "nib src/mesh.h:3"], ["key", "enter"], ["until", "\"file\": \"mesh.h\"", 8000], ["expect", "focus", "editor"], ["shot", "nib-command"],
-        ["click", 500, 700], ["expect", "focus", "terminal"], ["text", "nib --wait README.md; echo $((6*7))-closed"], ["key", "enter"], ["until", "\"file\": \"README.md\"", 8000], ["wait", 600], ["expect", "focus", "editor"],
-        ["key", "cmd+w"], ["until", "42-closed", 8000], ["until", "\"focus\": \"terminal\"", 3000],
+        ["click", 500, 700], ["expect", "focus", "terminal"], ["text", "nib --wait README.md; echo closed-$((6*7))"], ["key", "enter"], ["until", "\"file\": \"README.md\"", 8000], ["wait", 600], ["expect", "focus", "editor"],
+        ["key", "cmd+w"], ["until", "closed-42", 8000], ["until", "\"focus\": \"terminal\"", 3000],
         ["text", "nib nowhere/a.txt"], ["key", "enter"], ["until", "there is no folder", 8000],
         ["text", "nib py"], ["key", "enter"], ["until", "m.py\"", 8000]]),
     "terminalmarked": (M, [], [
