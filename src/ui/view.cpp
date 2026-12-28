@@ -736,6 +736,18 @@ void App::drawTree(Canvas& c) {
     tree_.card = b; tree_.area = area;
     c.pushClip(area);
     std::string cur = editor() ? editor()->doc->path : "";
+    auto picked = [&](int i) { return focus_ == Focus::Tree && i >= 0 && i < (int)tree_.rows.size() && (tree_.picked.empty() ? i == tree_.sel : tree_.picked.count(tree_.rows[i].path) > 0); };
+    if (focus_ == Focus::Tree) {  // rows chosen next to each other are one block
+        int i = std::min((int)(tree_.scroll / rowH), (int)tree_.rows.size());
+        while (picked(i - 1)) i--;
+        for (; i < (int)tree_.rows.size() && area.y + i * rowH - tree_.scroll < area.bottom(); i++) if (picked(i)) {
+            int from = i;
+            while (picked(i + 1)) i++;
+            Box k{b.x + 7, area.y + from * rowH - tree_.scroll, b.w - 14, (i + 1 - from) * rowH};
+            c.rect(k, t.selection, 7);
+            c.frame(k, t.accent.alpha(0.6f), 7);
+        }
+    }
     for (int i = std::max(0, int(tree_.scroll / rowH)); i < (int)tree_.rows.size(); i++) {
         float y = area.y + i * rowH - tree_.scroll;
         if (y > area.bottom()) break;
@@ -755,9 +767,7 @@ void App::drawTree(Canvas& c) {
             dnd_.items = std::move(items);
         });
         hots_.back().menu = [this, path = r.path] { fileMenu(path); };
-        bool sel = focus_ == Focus::Tree && (tree_.picked.empty() ? i == tree_.sel : tree_.picked.count(r.path) > 0);
-        if (sel) c.rect(row, t.selection, 7);
-        else if (over || r.path == cur) c.rect(row, t.currentLine, 7);
+        if ((over || r.path == cur) && !picked(i)) c.rect(row, t.currentLine, 7);
         float x = b.x + 18 + r.depth * 14, my = y + rowH / 2;
         if (r.dir) {
             Color k = t.muted;

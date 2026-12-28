@@ -237,7 +237,7 @@ S = {
         ["drag", 100, 247, 100, 299], ["wait", 100], ["expect", "tree", TREE.split()], ["answer", 0], ["grab", 100, 247], ["over", 100, 260], ["over", 100, 299], ["wait", 100], ["expect", "dropInto", "tools"], ["shot", "file-pick"], ["release", 100, 299], ["until", "\"tools/shape.h\"", 1000],
         ["expect", "tree", "lisp notes py src src/mesh.h tex tools tools/main.cpp tools/shape.h tools/steps.py compile_flags.txt README.md".split()], ["expect", "treePicks", "tools/main.cpp, tools/shape.h"], ["expect", "file", "main.cpp"],
         # A range, copied into a folder. Escape lets go of it
-        ["click", 100, 351], ["expect", "treePicks", ""], ["click", 100, 299, "shift"], ["expect", "treePicks", "compile_flags.txt, tools/shape.h, tools/steps.py"], ["key", "cmd+c"], ["click", 100, 91], ["key", "cmd+v"], ["until", "\"lisp/steps.py\"", 1000],
+        ["click", 100, 351], ["expect", "treePicks", ""], ["click", 100, 299, "shift"], ["expect", "treePicks", "compile_flags.txt, tools/shape.h, tools/steps.py"], ["click", 100, 195, "cmd"], ["move", 600, 300], ["wait", 100], ["shot", "file-blocks"], ["click", 100, 195, "cmd"], ["key", "cmd+c"], ["click", 100, 91], ["key", "cmd+v"], ["until", "\"lisp/steps.py\"", 1000],
         ["expect", "treePicks", "lisp/compile_flags.txt, lisp/shape.h, lisp/steps.py"], ["key", "escape"], ["expect", "treePicks", ""], ["expect", "focus", "tree"],
         ["click", 100, 91], ["key", "shift+down"], ["key", "shift+down"], ["expect", "treePicks", "lisp, notes, py"], ["key", "shift+up"], ["expect", "treePicks", "lisp, notes"], ["key", "down"], ["expect", "treePicks", ""], ["expect", "treeSel", "py"],
         # What lies in a chosen folder goes with it, and is not counted again
