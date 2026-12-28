@@ -94,6 +94,8 @@ FILES = {"src/main.cpp": CPP, "src/mesh.h": MESH, "tools/steps.py": PY, "lisp/sh
          "compile_flags.txt": "-std=c++20\n", "src/shape.h": "#pragma once\n#include <string>\nnamespace demo {\nclass Shape {\n    std::string name_;\n    int broken = \"x\";\n};\n}\n", "README.md": "# Demo\n\nneedle one\n", "py/.python-version": "3.9\n", "py/m.py": "match 1:\n    case 1:\n        pass\n", "tex/main.tex": TEX.replace("\\bibliography{refs}", "\\input{plots}\n\\bibliography{refs}"), "tex/plots.tex": PLOTS, "tex/refs.bib": BIB, "notes/a.txt": "a needle here\nand a Needle there\n"}
 M, P, L = "src/main.cpp", "tools/steps.py", "lisp/shapes.lisp"
 
+TREE = "lisp notes py src src/main.cpp src/mesh.h src/shape.h tex tools compile_flags.txt README.md"  # once src is open
+
 # name: (file to open, extra arguments, steps)
 S = {
     "typing": ("new.txt", [], [
@@ -209,6 +211,34 @@ S = {
         ["choose", "Copy Relative Path"], ["click", 100, 117, "right"], ["until", "\"clip\": \"notes\"", 1000],
         ["choose", "New File\u2026"], ["click", 100, 143, "right"], ["until", "New file, rel", 1000], ["text", "x.txt"], ["key", "enter"], ["until", "\"file\": \"x.txt\"", 1000], ["wait", 200], ["shot", "filemenu"],
         ["choose", "Nothing"], ["click", 100, 117, "right"], ["wait", 100], ["expect", "file", "x.txt"], ["click", 600, 300, "right"], ["expect", "file", "x.txt"]]),
+    # Rows are 26 points high, the first one, lisp, is at y = 91. Later ones move as folders open.
+    "filedrag": (M, [], [
+        ["key", "cmd+b"], ["wait", 400], ["click", 100, 169], ["wait", 200], ["expect", "tree", TREE.split()],
+        # Asks first; the answer is no, then yes
+        ["drag", 100, 221, 100, 299], ["wait", 100], ["expect", "tree", TREE.split()], ["answer", 0],
+        ["grab", 100, 221], ["over", 100, 240], ["expect", "dropInto", ""], ["over", 100, 299], ["wait", 100], ["expect", "dropInto", "tools"], ["shot", "file-drag"], ["release", 100, 299], ["until", "\"tools/mesh.h\"", 1000],
+        ["expect", "tree", "lisp notes py src src/main.cpp src/shape.h tex tools tools/mesh.h tools/steps.py compile_flags.txt README.md".split()], ["expect", "treeSel", "tools/mesh.h"], ["expect", "focus", "tree"],
+        # An open file with unsaved edits goes along, here to the top
+        ["click", 600, 300], ["key", "cmd+up"], ["text", "// x"], ["drag", 100, 195, 100, 600], ["until", "\"treeSel\": \"main.cpp\"", 1000], ["expect", "dirty", True], ["key", "cmd+s"], ["expect", "dirty", False],
+        ["expect", "tree", "lisp notes py src src/shape.h tex tools tools/mesh.h tools/steps.py compile_flags.txt main.cpp README.md".split()],
+        # With Option it is a copy. Replacing asks, and here the answer is no
+        ["drag", 100, 377, 100, 117, "alt"], ["until", "\"notes/README.md\"", 1000], ["expect", "treeSel", "notes/README.md"], ["answer", 1], ["drag", 100, 429, 100, 117], ["wait", 100],
+        ["expect", "tree", "lisp notes notes/a.txt notes/README.md py src src/shape.h tex tools tools/mesh.h tools/steps.py compile_flags.txt main.cpp README.md".split()],
+        # Never into itself, and folders do not open in panes
+        ["answer", 0], ["grab", 100, 117], ["over", 100, 130], ["over", 100, 143], ["wait", 50], ["expect", "dropInto", ""], ["release", 100, 143], ["drag", 100, 117, 900, 400], ["wait", 100], ["expect", "grid", "*main.cpp"],
+        # A closed folder opens when the mouse waits on it; Escape leaves everything as it is
+        ["grab", 100, 143], ["over", 100, 120], ["over", 100, 91], ["until", "lisp/shapes.lisp", 3000], ["key", "escape"], ["release", 100, 91], ["wait", 100], ["until", "\"notes/a.txt\"", 100],
+        # A whole folder, and a file from another program
+        ["drag", 100, 143, 100, 221], ["until", "\"py/notes/a.txt\"", 1000], ["files", "tools/steps.py", 100, 91], ["until", "\"lisp/steps.py\"", 1000], ["answer", 1], ["files", "tex", 100, 91], ["wait", 100], ["answer", 0], ["files", "tools", 100, 91], ["until", "\"lisp/tools\"", 1000], ["until", "\"tools/steps.py\"", 100], ["wait", 200], ["shot", "file-dragged"]]),
+    # Enter renames here, because keybindings.json says so
+    "filekeys": (M, [], [
+        ["key", "cmd+b"], ["wait", 400], ["click", 100, 117], ["click", 100, 143], ["expect", "file", "a.txt"], ["expect", "focus", "tree"], ["key", "f2"], ["expect", "focus", "palette"], ["text", "b"], ["key", "enter"], ["until", "\"notes/b.txt\"", 1000], ["expect", "focus", "tree"], ["expect", "treeSel", "notes/b.txt"], ["expect", "file", "b.txt"],
+        ["key", "cmd+c"], ["key", "cmd+v"], ["until", "\"notes/b copy.txt\"", 1000], ["expect", "treeSel", "notes/b copy.txt"], ["key", "cmd+v"], ["until", "\"notes/b copy 2.txt\"", 1000],
+        ["key", "cmd+x"], ["wait", 100], ["shot", "file-cut"], ["key", "down"], ["key", "down"], ["key", "down"], ["expect", "treeSel", "py"], ["key", "cmd+v"], ["until", "\"py/b copy 2.txt\"", 1000], ["key", "cmd+v"], ["until", "Copy or cut a file", 500],
+        ["key", "alt+cmd+c"], ["until", "demo/py/b copy 2.txt", 500], ["key", "shift+alt+cmd+c"], ["expect", "clip", "py/b copy 2.txt"], ["key", "cmd+down"], ["expect", "file", "b copy 2.txt"], ["expect", "focus", "editor"],
+        ["run", "workbench.view.explorer"], ["expect", "treeSel", "py/b copy 2.txt"], ["key", "enter"], ["until", "Rename b copy 2.txt", 500], ["key", "escape"], ["run", "workbench.view.explorer"], ["key", "cmd+backspace"], ["wait", 100], ["until", "\"py/b copy 2.txt\"", 100],
+        # A second click goes on to the text
+        ["click", 100, 91], ["wait", 100], ["click", 100, 117], ["expect", "focus", "tree"], ["click", 100, 117, "", 2], ["expect", "focus", "editor"], ["expect", "file", "shapes.lisp"]]),
     "latex": ("tex/main.tex", [], [
         ["until", "quotes", 100], ["until", "Use either", 9000], ["key", "ctrl+g"], ["text", "10"], ["key", "enter"], ["text", "\\subs"], ["until", "\"subsection", 9000], ["wait", 200], ["shot", "latex"], ["key", "tab"], ["until", "\\\\subsection", 500], ["expect", "line", 10],
         ["key", "cmd+a"], ["key", "right"], ["key", "ctrl+g"], ["text", "11"], ["key", "enter"], ["text", "\\ref{sec:"], ["until", "\"sec:intro", 9000], ["key", "tab"], ["until", "\\\\ref{sec:intro}", 500], ["key", "end"], ["text", " \\cite{kn"], ["until", "\"knuth", 9000], ["key", "tab"], ["until", "\\\\cite{knuth}", 500],
@@ -378,6 +408,7 @@ NEEDS = {"lisp": "sbcl", "latex": "chktex", "texpairs": "digestif", "texpreview"
 # Steps that differ, by scenario: what is there, what takes its place.
 INSTEAD = {
     "typing": [(["key", "ctrl+k"], [])],
+    "filekeys": [(["key", "cmd+down"], [["key", "ctrl+down"]]), (["key", "alt+cmd+c"], [["key", "shift+alt+c"]]), (["key", "shift+alt+cmd+c"], [["key", "ctrl+shift+alt+c"]])],
     # Ctrl+W and Ctrl+\ belong to the shell there
     "terminalgrid": [(["key", "cmd+w"], [["run", "workbench.action.closeActiveEditor"]]), (["key", "cmd+\\"], [["run", "workbench.action.splitEditor"]]), (["text", "echo $((6*7))-yes"], [["text", "echo \"$(6*7)-yes\""]]), (["text", "echo $((2+3))-pane"], [["text", "echo \"$(2+3)-pane\""]]), (["text", "echo $((3+4))-second"], [["text", "echo \"$(3+4)-second\""]])],
     "terminalfolder": [(["text", "echo $((6*7))-yes"], [["text", "echo \"$(6*7)-yes\""]]), (["text", "echo $((2+3))-again"], [["text", "echo \"$(2+3)-again\""]])],
@@ -580,6 +611,10 @@ def run(nib, name, shots):
                 subprocess.run(git + ["config", k, v], check=True)
         if name.startswith("picture"):
             pictures(proj)
+        if name == "filekeys":
+            os.makedirs(d + "/cfg")
+            with open(d + "/cfg/keybindings.json", "w") as h:
+                h.write('[{"key": "enter", "command": "renameFile", "when": "filesExplorerFocus"}]')
         if name == "noserver":
             os.makedirs(d + "/cfg")
             with open(d + "/cfg/settings.json", "w") as h:

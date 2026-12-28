@@ -549,6 +549,7 @@ void App::openBeside(const std::string& path) {
 
 // ---------------------------------------------------------------- dragging tabs and files
 
+static std::string nameOf(const std::string& p) { return p.substr(p.rfind('/') + 1); }
 void App::grab(const Mouse& m, const std::string& label, std::shared_ptr<Editor> tab, const std::string& path, std::function<void()> click) {
     dnd_ = {};
     dnd_.x = m.x; dnd_.y = m.y;
@@ -565,6 +566,22 @@ bool App::dragOver(const Mouse& m) {
 void App::dragExit() { dnd_ = {}; touch(); }
 void App::dropFiles(const std::vector<std::string>& paths, const Mouse& m) {
     dnd_ = {};
+    if (std::string dir = treeFolderAt(m.x, m.y); !dir.empty()) {
+        std::vector<std::string> from;
+        for (auto& p : paths) if (std::string f = absolutePath(p); dirName(f) != dir) from.push_back(f);
+        // Later, because the other program waits for this to return, and there may be a question.
+        platform_.after(0, [this, from, dir, a = alive()] {
+            if (a.expired()) return;
+            std::vector<std::string> take;
+            for (auto& f : from) {
+                int n = !isDir(f) ? 0 : platform_.confirm("Copy the folder " + nameOf(f) + " into " + nameOf(dir) + "?", "Or open it instead of the current one.", {"Copy", "Cancel", "Open Folder"});
+                if (n == 2) return openFolder(f);
+                if (n == 0) take.push_back(f);
+            }
+            transfer(take, dir, Transfer::Copy, false);
+        });
+        return touch();
+    }
     std::vector<std::string> files;
     for (auto& p : paths) if (isDir(p)) openFolder(p); else files.push_back(absolutePath(p));
     auto t = dropAt(m.x, m.y);
@@ -1080,7 +1097,8 @@ void App::fileMenu(const std::string& path) {
     for (size_t i = 0; i < tree_.rows.size(); i++) if (tree_.rows[i].path == path) tree_.sel = (int)i;
     touch();
     std::vector<std::pair<std::string, std::string>> items = {{"New File\u2026", "explorer.newFile"}, {"New Folder\u2026", "explorer.newFolder"}, {"", ""}};
-    if (!root) for (auto& x : {std::pair<std::string, std::string>{"Rename\u2026", "renameFile"}, {"Duplicate", "explorer.duplicate"}, {words::kMoveToTrash, "deleteFile"}, {"", ""}}) items.push_back(x);
+    if (!root) for (auto& x : {std::pair<std::string, std::string>{"Rename\u2026", "renameFile"}, {"Duplicate", "explorer.duplicate"}, {"Cut", "filesExplorer.cut"}, {"Copy", "filesExplorer.copy"}, {words::kMoveToTrash, "deleteFile"}, {"", ""}}) items.push_back(x);
+    if (!fileClip_.path.empty()) items.insert(items.end() - (root ? 1 : 2), {"Paste", "filesExplorer.paste"});
     for (auto& x : {std::pair<std::string, std::string>{"Copy Path", "copyFilePath"}, {"Copy Relative Path", "copyRelativeFilePath"}, {words::kReveal, "revealFileInOS"}}) if (!root || x.first != "Copy Relative Path") items.push_back(x);
     if (!branch_.empty() && !dirExists(path)) for (auto& x : {std::pair<std::string, std::string>{"", ""}, {"Show Changes", "git.openChange"}, {"File History\u2026", "gitlens.showQuickFileHistory"}}) items.push_back(x);
     if (!dirExists(path)) items.insert(items.begin(), {{"Open to the Side", "explorer.openToSide"}, {"", ""}});
@@ -1092,6 +1110,60 @@ void App::fileMenu(const std::string& path) {
     tree_.target = path;
     run(items[n].second);
     tree_.target.clear();
+}
+void App::selectInTree(const std::string& path) {
+    for (size_t i = 0; i < tree_.rows.size(); i++) if (tree_.rows[i].path == path) { tree_.sel = (int)i; follow_ = true; }
+}
+// "a copy.txt" gives "a copy 2.txt", not "a copy copy.txt".
+static std::string freeName(const std::string& dir, std::string name, bool folder) {
+    std::string ext, to;
+    if (size_t dot = name.rfind('.'); dot != std::string::npos && dot && !folder) { ext = name.substr(dot); name.resize(dot); }
+    if (size_t c = name.rfind(" copy"); c != std::string::npos && c && name.find_first_not_of(" 0123456789", c + 5) == std::string::npos) name.resize(c);
+    for (int i = 1; to.empty() || fileExists(to); i++) to = dir + "/" + name + " copy" + (i > 1 ? " " + std::to_string(i) : "") + ext;
+    return to;
+}
+std::string App::treeFolderAt(float x, float y) const {
+    if (root_.empty() || !tree_.open || scm_.on || !tree_.card.has(x, y)) return "";
+    int i = (int)std::floor((y - tree_.area.y + tree_.scroll) / 26);
+    if (!tree_.area.has(x, y) || i >= (int)tree_.rows.size()) return root_;
+    auto& r = tree_.rows[i];
+    return r.dir ? r.path : dirName(r.path);
+}
+bool App::canTransfer(const std::string& from, const std::string& dir, Transfer how) const {
+    return !dir.empty() && dir != from && !startsWith(dir, from + "/") && (how != Transfer::Move || dirName(from) != dir);
+}
+void App::transfer(const std::vector<std::string>& all, const std::string& dir, Transfer how, bool ask) {
+    const bool move = how == Transfer::Move;
+    std::string last;
+    for (auto& from : all) {
+        std::string name = nameOf(from), to = dir + "/" + name, err;
+        if (!canTransfer(from, dir, how)) {
+            if (!move || dirName(from) != dir) toast(name + " cannot go into itself", true);
+            continue;
+        }
+        if (!fileExists(from)) { toast(from + " was not found", true); continue; }
+        if (!move && fileExists(to) && (to == from || how == Transfer::Paste)) to = freeName(dir, name, isDir(from));
+        else if (fileExists(to)) {
+            // The one that is there may hold the other: a/b/a dragged to where a is
+            if (startsWith(from, to + "/")) { toast(name + " is inside of the one it would replace", true); continue; }
+            bool unsaved = false;
+            for (auto& d : docs()) unsaved |= d->dirty() && (d->path == to || startsWith(d->path, to + "/"));
+            if (unsaved) { toast(name + " in " + nameOf(dir) + " has unsaved changes", true); continue; }
+            if (platform_.confirm("Replace " + name + " in " + nameOf(dir) + "?", "There is already one with this name. It goes to the " + words::kTrash + ".", {"Replace", "Cancel"}) != 0) continue;
+            if (!platform_.trash(to)) { toast("Cannot move the old " + name + " to the " + words::kTrash, true); continue; }
+            closeTabsOf(to);
+        } else if (move && ask && platform_.confirm("Move " + name + " to " + nameOf(dir) + "?", "", {"Move", "Cancel"}) != 0) continue;
+        if (!(move ? sys::move(from, to, err) : sys::duplicate(from, to, err))) { toast("Cannot " + std::string(move ? "move " : "copy ") + name + ": " + err, true); continue; }
+        if (move) moved(from, to);
+        last = to;
+    }
+    if (dir != root_ && !last.empty()) tree_.expanded.insert(dir);
+    refreshTree();
+    if (last.empty()) return;
+    selectInTree(last);
+    focus_ = Focus::Tree;
+    reindex();
+    updateTitle();
 }
 void App::closeTabsOf(const std::string& p) {  // unless they hold unsaved edits
     for (int i = 0; i < (int)panes_.size(); i++)
@@ -1276,8 +1348,6 @@ bool App::listKey(const std::string& k) {
         }
         if (k == "space") { activateTree(*sel); if (!r.dir) focus_ = Focus::Tree; return true; }
         if (k == "enter") { activateTree(*sel); return true; }
-        if (k == "f2") { run("renameFile"); return true; }
-        if (k == words::kDeleteKey) { run("deleteFile"); return true; }
     }
     if (k == "tab" && focus_ == Focus::Palette && pal_.mode == PMode::Slash) {  // completes the name or the flag
         std::string to = *sel < n ? pal_.shown[*sel].fill : "";
@@ -1371,6 +1441,8 @@ bool App::press(const std::vector<std::string>& cands) {
         for (auto& c : cands) if (terminalKey(c)) return true;
         return false;
     }
+    // In the tree every key can be given another meaning, Enter for example.
+    if (focus_ == Focus::Tree) for (auto& c : cands) if (runBinding(c)) return true;
     if (focus_ != Focus::Editor && listKey(cands[0])) return true;
     for (auto& c : cands) if (runBinding(c)) return true;
     if (focus_ != Focus::Editor && cands[0] == "tab") {
@@ -1594,27 +1666,39 @@ void App::registerCommands() {
     add("explorer.duplicate", "Duplicate File", [this] {
         std::string from = fileTarget();
         if (from.empty() || from == root_) return;
-        std::string name = from.substr(from.rfind('/') + 1), ext;
-        if (size_t dot = name.rfind('.'); dot != std::string::npos && dot && !dirExists(from)) { ext = name.substr(dot); name.resize(dot); }
-        // "a copy.txt" gives "a copy 2.txt", not "a copy copy.txt".
-        if (size_t c = name.rfind(" copy"); c != std::string::npos && c && name.find_first_not_of(" 0123456789", c + 5) == std::string::npos) name.resize(c);
-        std::string to;
-        for (int i = 1; to.empty() || fileExists(to); i++) to = dirName(from) + "/" + name + " copy" + (i > 1 ? " " + std::to_string(i) : "") + ext;
+        std::string to = freeName(dirName(from), nameOf(from), dirExists(from));
         if (std::string err; !sys::duplicate(from, to, err)) return toast("Cannot duplicate: " + err, true);
         refreshTree(); reindex();
-        for (size_t i = 0; i < tree_.rows.size(); i++) if (tree_.rows[i].path == to) tree_.sel = (int)i;
+        selectInTree(to);
     });
+    add("filesExplorer.copy", "Copy File", [this] { if (auto p = fileTarget(); !p.empty() && p != root_) { fileClip_ = {p, false}; touch(); } });
+    add("filesExplorer.cut", "Cut File", [this] { if (auto p = fileTarget(); !p.empty() && p != root_) { fileClip_ = {p, true}; touch(); } });
+    add("filesExplorer.paste", "Paste File", [this, treeDir] {
+        if (fileClip_.path.empty()) return toast("Copy or cut a file in the tree first");
+        if (root_.empty()) return;
+        auto clip = fileClip_;
+        if (clip.cut) fileClip_ = {};
+        std::string dir = treeDir();
+        if (dir == clip.path) dir = dirName(dir);  // still selected after it was copied
+        transfer({clip.path}, dir, clip.cut ? Transfer::Move : Transfer::Paste, false);
+    });
+    add("filesExplorer.open", "Open Selected File", [this] { if (focus_ == Focus::Tree) activateTree(tree_.sel); });
     add("renameFile", "Rename File\u2026", [this] {
         std::string from = fileTarget();
         if (from.empty() || from == root_) return;
-        prompt("Rename " + from.substr(from.rfind('/') + 1), from.substr(from.rfind('/') + 1), [this, from](const std::string& v) {
+        const bool inTree = focus_ == Focus::Tree;
+        prompt("Rename " + nameOf(from), nameOf(from), [this, from, inTree](const std::string& v) {
+            if (inTree) focus_ = Focus::Tree;
             std::string name = sys::typed(trim(v)), to = dirName(from) + "/" + name;
             if (name.empty() || name.find('/') != std::string::npos || to == from) return;
             if (fileExists(to) && lower(to) != lower(from)) return toast(name + " already exists", true);
             if (std::string err; !sys::move(from, to, err)) return toast("Cannot rename: " + err, true);
             moved(from, to);
             refreshTree(); reindex(); updateTitle();
+            selectInTree(to);
         });
+        // The ending mostly stays
+        if (size_t dot = nameOf(from).rfind('.'); dot != std::string::npos && dot && !dirExists(from)) pal_.input->select({{0, 0}, {0, (int)dot}});
     });
     add("deleteFile", "Move File to " + words::kTrash, [this] {
         std::string p = fileTarget();
@@ -1798,7 +1882,9 @@ std::string App::debugState() const {
         auto list = [](const std::vector<GitFile>& v) { std::string s; for (auto& g : v) s += (s.empty() ? "" : ", ") + std::string(1, g.state) + " " + g.path; return s; };
         j.set("staged", list(scm_.now.staged)); j.set("open", list(scm_.now.open)); j.set("message", scm_.message->doc->text());
         j.set("sync", std::to_string(scm_.now.ahead) + "/" + std::to_string(scm_.now.behind) + " " + scm_.now.upstream); j.set("sidebar", !tree_.open ? "" : scm_.on ? "changes" : "files");
-        j.set("top", editor() ? 1 + (int)std::lround(editor()->targetY / std::max(1.f, lineH_)) : 0); j.set("treeTop", std::to_string((int)tree_.scroll)); j.set("scmSel", scm_.sel);
+        j.set("top", editor() ? 1 + (int)std::lround(editor()->targetY / std::max(1.f, lineH_)) : 0); j.set("treeTop", std::to_string((int)tree_.scroll));
+        auto rel = [&](const std::string& p) { return startsWith(p, root_ + "/") ? p.substr(root_.size() + 1) : p; };
+        j.set("treeSel", tree_.sel < (int)tree_.rows.size() ? rel(tree_.rows[tree_.sel].path) : ""); j.set("dropInto", dnd_.on ? rel(dnd_.into) : ""); j.set("scmSel", scm_.sel);
     }
     j.set("panes", (int)panes_.size());
     j.set("opened", opened_);

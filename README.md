@@ -86,7 +86,22 @@ Your own go in `~/.config/nib/keybindings.json`, in VS Code's format, with `when
 
 Tabs belong to their folder. Opening another folder puts them away, and they come back with their panes when you return. Nib asks about unsaved changes first.
 
-Right-click in the file tree for new files and folders, rename, duplicate, move to Trash, copy path and Reveal in Finder.
+### In the file tree
+
+Drag a file or folder onto another folder to move it there; hold `⌥` to copy it. A closed folder opens when you wait on it, and Escape cancels. Nib asks before it moves something (`explorer.confirmDragAndDrop`) and before it replaces a file, which then goes to the Trash. Files from the Finder are copied in. Dragged to the text, a file opens there.
+
+A click opens a file and leaves the keys with the tree; a double-click goes on to the text.
+
+| Keys | Action | Keys | Action |
+| --- | --- | --- | --- |
+| `F2` | Rename | `⌘⌫` | Move to Trash |
+| `⌘C` / `⌘X` / `⌘V` | Copy, cut, paste | `Space` / `↩` or `⌘↓` | Open and stay / go to the text |
+| `⌥⌘C` / `⇧⌥⌘C` | Copy path / relative path | `⌥⌘R` | Reveal in Finder |
+| `←` `→` | Close, open a folder | `⌃↩` | Open to the side |
+
+VS Code for Mac renames with Enter. For that, add `{ "key": "enter", "command": "renameFile", "when": "filesExplorerFocus" }` to `keybindings.json`.
+
+Right-click for the same and for new files and folders and duplicating.
 
 ## Settings
 
@@ -136,6 +151,7 @@ Right-click in the file tree for new files and folders, rename, duplicate, move 
 | `lint.sbclPath`, `lint.chktexPath` | `"sbcl"`, `"chktex"` | |
 | `git.enabled` | `true` | Everything git, change marks beside the line numbers included |
 | `git.blameLine` | `true` | Who last changed the line, as a note after it |
+| `explorer.confirmDragAndDrop` | `true` | Ask before a drag in the file tree moves something |
 | `git.blameHover` | `true` | The same on hover, with the full message |
 | `commands` | `/run`, `/lint`, `/format` | Your own commands, see below |
 | `languages` | | Per language `tabSize`, `insertSpaces`, `formatOnSave`, `servers` |

@@ -188,7 +188,7 @@ static Binding keyBinding(const std::string& keys, const std::string& cmd, const
     return b;
 }
 static std::vector<Binding> macBindings() {
-    const char *E = "editorTextFocus", *I = "inputFocus && !editorTextFocus", *T = "terminalFocus", *N = "notebookEditorFocused", *C = "notebookCommandMode";
+    const char *E = "editorTextFocus", *I = "inputFocus && !editorTextFocus", *T = "terminalFocus", *N = "notebookEditorFocused", *C = "notebookCommandMode", *X = "filesExplorerFocus";
     return {
         // General
         keyBinding("cmd+shift+p", "workbench.action.showCommands"), keyBinding("f1", "workbench.action.showCommands"),
@@ -277,6 +277,9 @@ static std::vector<Binding> macBindings() {
         keyBinding("shift+alt+f", "editor.action.formatDocument", C), keyBinding("i i", "notebook.cancelExecution", C), keyBinding("0 0", "jupyter.restartkernel", C),
         keyBinding("1", "notebook.cell.changeToHeading1", C), keyBinding("2", "notebook.cell.changeToHeading2", C), keyBinding("3", "notebook.cell.changeToHeading3", C), keyBinding("4", "notebook.cell.changeToHeading4", C), keyBinding("5", "notebook.cell.changeToHeading5", C), keyBinding("6", "notebook.cell.changeToHeading6", C),
         keyBinding("s", "workbench.action.files.save", C), keyBinding("f", "actions.find", C), keyBinding("p", "workbench.action.showCommands", C), keyBinding("space", "scrollPageDown", C), keyBinding("shift+space", "scrollPageUp", C),
+        // The file tree
+        keyBinding("f2", "renameFile", X), keyBinding("cmd+backspace", "deleteFile", X), keyBinding("delete", "deleteFile", X), keyBinding("alt+cmd+c", "copyFilePath", X), keyBinding("shift+alt+cmd+c", "copyRelativeFilePath", X), keyBinding("alt+cmd+r", "revealFileInOS", X), keyBinding("cmd+down", "filesExplorer.open", X),
+        keyBinding("cmd+c", "filesExplorer.copy", X), keyBinding("cmd+x", "filesExplorer.cut", X), keyBinding("cmd+v", "filesExplorer.paste", X), keyBinding("ctrl+enter", "explorer.openToSide", X),
         // Popups
         keyBinding("escape", "closeOverlay", "overlayVisible"),
         keyBinding("tab", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("enter", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"),
@@ -288,7 +291,7 @@ static std::vector<Binding> macBindings() {
 
 // VS Code's own shortcuts for Windows.
 static std::vector<Binding> windowsBindings() {
-    const char *E = "editorTextFocus", *I = "inputFocus && !editorTextFocus", *T = "terminalFocus", *N = "notebookEditorFocused", *C = "notebookCommandMode";
+    const char *E = "editorTextFocus", *I = "inputFocus && !editorTextFocus", *T = "terminalFocus", *N = "notebookEditorFocused", *C = "notebookCommandMode", *X = "filesExplorerFocus";
     std::vector<Binding> b = {
         // General
         keyBinding("ctrl+shift+p", "workbench.action.showCommands"), keyBinding("f1", "workbench.action.showCommands"),
@@ -368,6 +371,9 @@ static std::vector<Binding> windowsBindings() {
         keyBinding("shift+alt+f", "editor.action.formatDocument", C), keyBinding("i i", "notebook.cancelExecution", C), keyBinding("0 0", "jupyter.restartkernel", C),
         keyBinding("1", "notebook.cell.changeToHeading1", C), keyBinding("2", "notebook.cell.changeToHeading2", C), keyBinding("3", "notebook.cell.changeToHeading3", C), keyBinding("4", "notebook.cell.changeToHeading4", C), keyBinding("5", "notebook.cell.changeToHeading5", C), keyBinding("6", "notebook.cell.changeToHeading6", C),
         keyBinding("s", "workbench.action.files.save", C), keyBinding("f", "actions.find", C), keyBinding("p", "workbench.action.showCommands", C), keyBinding("space", "scrollPageDown", C), keyBinding("shift+space", "scrollPageUp", C),
+        // The file tree
+        keyBinding("f2", "renameFile", X), keyBinding("delete", "deleteFile", X), keyBinding("ctrl+shift+alt+c", "copyRelativeFilePath", X), keyBinding("shift+alt+r", "revealFileInOS", X), keyBinding("ctrl+down", "filesExplorer.open", X),
+        keyBinding("ctrl+c", "filesExplorer.copy", X), keyBinding("ctrl+x", "filesExplorer.cut", X), keyBinding("ctrl+v", "filesExplorer.paste", X), keyBinding("ctrl+enter", "explorer.openToSide", X),
         // Popups
         keyBinding("escape", "closeOverlay", "overlayVisible"),
         keyBinding("tab", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"), keyBinding("enter", "acceptSelectedSuggestion", "suggestWidgetVisible && editorTextFocus"),
@@ -583,6 +589,7 @@ struct Reader {
             else if (k == "terminal.shell") { if (allow(k)) t(k, v, s.shell); }
             else if (k == "terminal.fontFamily") t(k, v, s.terminalFontFamily);
             else if (k == "terminal.mouseReporting") b(k, v, s.terminalMouse);
+            else if (k == "explorer.confirmDragAndDrop") b(k, v, s.confirmDrop);
             else if (k == "terminal.fontSize") d(k, v, s.terminalFontSize, 6, 72);
             else if (k == "git.enabled") b(k, v, s.gitEnabled);
             else if (k == "git.blameLine") b(k, v, s.gitBlameLine);

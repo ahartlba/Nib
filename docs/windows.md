@@ -36,6 +36,8 @@ VS Code's own for Windows. The ones that are more than `Ctrl` in place of `⌘`:
 
 The menus are behind the button at the top left. `Ctrl`-click goes to the definition.
 
+In the file tree, `F2` renames, `Delete` moves to the Recycle Bin, `Ctrl+C`, `Ctrl+X` and `Ctrl+V` copy, cut and paste, `Shift+Alt+C` copies the path and `Shift+Alt+R` shows the file in Explorer. Hold `Ctrl` or `Alt` while dragging to copy.
+
 In the terminal, `Ctrl+C` copies if text is selected and interrupts the program otherwise. `Ctrl+V` pastes.
 
 ## Files and fonts

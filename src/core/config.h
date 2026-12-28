@@ -58,6 +58,7 @@ struct Settings {
     std::string sbcl = "sbcl", chktex = "chktex";
     bool texPreview = true;
     bool markdownMath = true, terminalMouse = true;
+    bool confirmDrop = true;  // before a drag in the file tree moves something
     std::string shell, notebookPython;
     bool gitEnabled = true, gitBlameLine = true, gitBlameHover = true;
     std::map<std::string, LangSettings> languages;

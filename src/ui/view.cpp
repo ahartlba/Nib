@@ -733,6 +733,7 @@ void App::drawTree(Canvas& c) {
     Box area{b.x + 1, b.y + head, b.w - 2, b.h - head - 6};
     hot(area, [this](const Mouse&) { focus_ = Focus::Tree; }, false);
     hots_.back().menu = [this] { fileMenu(root_); };
+    tree_.card = b; tree_.area = area;
     c.pushClip(area);
     std::string cur = editor() ? editor()->doc->path : "";
     for (int i = std::max(0, int(tree_.scroll / rowH)); i < (int)tree_.rows.size(); i++) {
@@ -746,7 +747,16 @@ void App::drawTree(Canvas& c) {
             focus_ = Focus::Tree;
             tree_.sel = i;
             auto r = tree_.rows[i];
-            grab(m, r.name, nullptr, r.dir ? "" : r.path, [this, path = r.path] { for (int k = 0; k < (int)tree_.rows.size(); k++) if (tree_.rows[k].path == path) return activateTree(k); });
+            grab(m, r.name, nullptr, r.dir ? "" : r.path, [this, path = r.path, twice = m.clicks > 1] {
+                for (int k = 0; k < (int)tree_.rows.size(); k++) if (tree_.rows[k].path == path) {
+                    const bool dir = tree_.rows[k].dir;
+                    activateTree(k);
+                    // The keys stay with the tree until a second click
+                    if (!dir && !twice && tree_.open) focus_ = Focus::Tree;
+                    return;
+                }
+            });
+            dnd_.item = r.path;
         });
         hots_.back().menu = [this, path = r.path] { fileMenu(path); };
         bool sel = focus_ == Focus::Tree && i == tree_.sel;
@@ -759,6 +769,7 @@ void App::drawTree(Canvas& c) {
             else { c.line(x + 1, my - 3.5f, x + 4.5f, my, k); c.line(x + 4.5f, my, x + 1, my + 3.5f, k); }
         }
         bool dirty = false, err = false;
+        const float faded = fileClip_.cut && (r.path == fileClip_.path || startsWith(r.path, fileClip_.path + "/")) ? 0.45f : 1;
         if (!r.dir) if (auto d = findDoc(r.path)) { dirty = d->dirty(); for (auto& s : d->diagnostics) for (auto& g : s.second) err |= g.severity == Severity::Error; }
         auto mark = scm_.marks.find(r.path);
         Color changed = mark == scm_.marks.end() ? t.muted : stateColor(mark->second);
@@ -766,7 +777,7 @@ void App::drawTree(Canvas& c) {
             std::string l = mark->second == '?' ? "U" : mark->second == 'U' ? "!" : std::string(1, mark->second);
             if (!dirty) c.text(fontSmall_, row.right() - 8 - c.measure(fontSmall_, l), y + (rowH + m.ascent - m.descent) / 2, l, changed);
         }
-        c.text(fontUi_, x + 14, y + (rowH + m.ascent - m.descent) / 2, fit(c, fontUi_, r.name, row.right() - x - 30), err ? t.error : mark != scm_.marks.end() ? changed : r.path == cur ? t.text : r.name[0] == '.' ? t.faint : r.dir ? t.text.alpha(0.9f) : t.muted);
+        c.text(fontUi_, x + 14, y + (rowH + m.ascent - m.descent) / 2, fit(c, fontUi_, r.name, row.right() - x - 30), (err ? t.error : mark != scm_.marks.end() ? changed : r.path == cur ? t.text : r.name[0] == '.' ? t.faint : r.dir ? t.text.alpha(0.9f) : t.muted).alpha(faded));
         if (dirty) c.rect({row.right() - 14, my - 3, 6, 6}, t.accent, 3);
     }
     c.popClip();
@@ -1543,7 +1554,7 @@ void App::mouseDrag(const Mouse& m) {
     touch();
     if (drag_ == Drag::None) return;
     if (drag_ == Drag::Item) {
-        if (!dnd_.on && std::hypot(m.x - dnd_.x, m.y - dnd_.y) > 5 && (!dnd_.path.empty() || !dnd_.tab.expired() || !dnd_.term.expired())) { dnd_.on = true; hover_.open = false; closeSuggest(); }
+        if (!dnd_.on && std::hypot(m.x - dnd_.x, m.y - dnd_.y) > 5 && (!dnd_.item.empty() || !dnd_.path.empty() || !dnd_.tab.expired() || !dnd_.term.expired())) { dnd_.on = true; hover_.open = false; closeSuggest(); }
         return;
     }
     if (drag_ == Drag::Divider) return grid_.moveDivider(divider_, [&] {
@@ -1602,6 +1613,7 @@ void App::mouseDrag(const Mouse& m) {
     float wide = e->doc->notebook ? p.cellEnd : p.box.right() - 16;
     if (m.x > wide) e->targetX += cell_ * 2; else if (m.x < p.textX) e->targetX = std::max(0.0, e->targetX - cell_ * 2);
 }
+static bool copies(const Mouse& m) { return m.alt || (sys::kWindows && m.cmd); }
 void App::mouseUp(const Mouse& m) {
     mouse_ = m;
     bool item = drag_ == Drag::Item;
@@ -1623,6 +1635,12 @@ void App::mouseUp(const Mouse& m) {
         else dropTerminal(dropAt(m.x, m.y), i, d.all);
         return;
     }
+    if (std::string dir = treeFolderAt(m.x, m.y); !dir.empty()) {
+        const Transfer how = copies(m) ? Transfer::Copy : Transfer::Move;
+        // Later, because there may be a question
+        if (!d.item.empty() && canTransfer(d.item, dir, how)) platform_.after(0, [this, from = d.item, dir, how, a = alive()] { if (!a.expired()) transfer({from}, dir, how, config_.settings.confirmDrop); });
+        return;
+    }
     std::vector<std::string> paths;
     if (!d.path.empty()) paths.push_back(d.path);
     drop(dropAt(m.x, m.y), d.tab.lock(), paths, m.alt);
@@ -1639,8 +1657,44 @@ App::Drop App::dropSpot() const {
     if (tab && tab->term && d.pane >= 0 && d.side != Side::Center && panes_[d.pane].tabs.size() == 1 && panes_[d.pane].tabs[0] == tab) d.pane = -1;
     return d;
 }
+// Where in the tree a file would go: into the folder under the mouse, or next to the file there.
+void App::drawTreeDrop(Canvas& c) {
+    auto& t = theme();
+    const float x = mouse_.x, y = mouse_.y;
+    std::string dir = dnd_.item.empty() && !dnd_.outside ? "" : treeFolderAt(x, y);
+    Box area = tree_.area;
+    if (!dir.empty() && area.has(x, y)) {  // near the ends the tree scrolls along
+        float most = std::max(0.f, tree_.rows.size() * 26.f + 8 - area.h - 6), to = tree_.scroll;
+        if (y < area.y + 22) to -= 260 * dt_; else if (y > area.bottom() - 22) to += 260 * dt_;
+        to = std::clamp(to, 0.f, most);
+        if (to != tree_.scroll) { tree_.scroll = to; moving_ = true; follow_ = false; }
+    }
+    if (!dnd_.item.empty() && !canTransfer(dnd_.item, dir, copies(mouse_) ? Transfer::Copy : Transfer::Move)) dir.clear();
+    if (dir != dnd_.into) {
+        dnd_.into = dir;
+        // A closed folder opens when the mouse stays on it.
+        if (int gen = ++dragGen_; !dir.empty() && dir != root_ && !tree_.expanded.count(dir)) platform_.after(700, [this, gen, dir, a = alive()] {
+            if (a.expired() || gen != dragGen_ || !dnd_.on || dnd_.into != dir) return;
+            tree_.expanded.insert(dir);
+            refreshTree();
+        });
+    }
+    if (dir.empty()) return;
+    Box k = area;
+    if (dir != root_) {
+        int from = -1, to = 0;
+        for (int i = 0; i < (int)tree_.rows.size(); i++) if (tree_.rows[i].path == dir || startsWith(tree_.rows[i].path, dir + "/")) { if (from < 0) from = i; to = i + 1; }
+        if (from < 0) return;
+        float y0 = std::max(area.y, area.y + from * 26 - tree_.scroll), y1 = std::min(area.bottom(), area.y + to * 26 - tree_.scroll);
+        k = {area.x + 6, y0, area.w - 12, y1 - y0};
+    } else k = {area.x + 6, area.y, area.w - 12, area.h};
+    if (k.h <= 0) return;
+    c.rect(k, t.accent.alpha(0.14f), 7);
+    c.frame(k, t.accent.alpha(0.6f), 7);
+}
 void App::drawDrag(Canvas& c) {
     if (!dnd_.on) return;
+    drawTreeDrop(c);
     auto& t = theme();
     hand_ = overText_ = false;
     auto d = dropSpot();
@@ -1655,6 +1709,7 @@ void App::drawDrag(Canvas& c) {
             d.mark = panel(to).anim > 0.5f ? panel(to).box : to == Dock::Bottom ? Box{work_.x + kGap, height_ - s - kGap, work_.w - 2 * kGap, s} : Box{to == Dock::Left ? left + kGap : width_ - s - kGap, kTitle, s, height_ - kTitle - kGap};
         }
     }
+    if (!dnd_.item.empty() && dnd_.path.empty()) d.pane = -1;  // folders do not open in panes
     // The place it would take slides from one half to the next.
     if (d.pane >= 0) {
         Box& k = dnd_.mark;
@@ -1665,7 +1720,7 @@ void App::drawDrag(Canvas& c) {
     } else dnd_.mark = {};
     if (dnd_.outside || dnd_.label.empty()) return;
     auto m = c.metrics(fontUi_);
-    std::string s = fit(c, fontUi_, dnd_.label, 240);
+    std::string s = fit(c, fontUi_, (!dnd_.into.empty() && copies(mouse_) ? "Copy " : "") + dnd_.label, 240);
     Box b{mouse_.x + 12, mouse_.y + 10, c.measure(fontUi_, s) + 24, 28};
     b.x = std::min(b.x, width_ - b.w - 6); b.y = std::min(b.y, height_ - b.h - 6);
     c.shadow({b.x, b.y + 2, b.w, b.h}, t.shadow.alpha(0.5f), 8, 10);
