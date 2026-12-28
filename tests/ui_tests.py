@@ -327,8 +327,9 @@ S = {
         ["key", "cmd+f"], ["text", "twice"], ["expect", "find", 3], ["key", "enter"], ["wait", 250], ["shot", "find"], ["key", "escape"], ["key", "alt+cmd+f"], ["text", "twice"], ["key", "tab"], ["text", "thrice"], ["key", "cmd+enter"], ["until", "Replaced 3", 500], ["until", "thrice(21)", 500],
         ["key", "escape"], ["key", "cmd+shift+f"], ["wait", 500], ["text", "needle"], ["until", "\"hits\": 3", 5000], ["wait", 200], ["shot", "search"], ["key", "alt+cmd+c"], ["until", "\"hits\": 2", 5000], ["key", "down"], ["key", "enter"], ["expect", "file", "a.txt"], ["expect", "line", 1], ["expect", "col", 9]]),
     "terminal": (M, [], [
-        ["key", "ctrl+`"], ["expect", "focus", "terminal"], ["wait", 700], ["text", "echo $((6*7))-yes; ls"], ["key", "enter"], ["until", "42-yes", 8000], ["until", "README.md", 3000], ["text", "printf '\\033[32mgreen\\033[0m \\033[1;34mblue\\033[0m\\n'"], ["key", "enter"], ["wait", 400], ["shot", "terminal"],
-        ["key", "ctrl+c"], ["key", "ctrl+`"], ["expect", "focus", "editor"], ["key", "ctrl+`"], ["text", "exit"], ["key", "enter"], ["until", "\"focus\": \"editor\"", 5000]]),
+        ["key", "ctrl+`"], ["expect", "focus", "terminal"], ["wait", 700], ["text", "echo $((6*7))-yes; ls"], ["key", "enter"], ["until", "42-yes", 8000], ["until", "README.md", 3000], ["text", "printf '\\033[32mgreen\\033[0m \\033[1;34mblue\\033[0m\\n'"], ["key", "enter"], ["until", "\\ngreen", 8000], ["wait", 400], ["shot", "terminal"],
+        # Windows drops what is typed while it still handles Ctrl+C
+        ["key", "ctrl+c"], ["key", "ctrl+`"], ["expect", "focus", "editor"], ["key", "ctrl+`"], ["wait", 1000], ["text", "exit"], ["key", "enter"], ["until", "\"focus\": \"editor\"", 5000]]),
     # A program that asks for the mouse gets it; Shift selects text all the same, and so does the shell afterwards
     "terminalmouse": (M, [], [
         ["key", "ctrl+`"], ["wait", 700], ["text", "python3 mouse.py"], ["key", "enter"], ["until", "ready", 8000], ["wait", 200],
