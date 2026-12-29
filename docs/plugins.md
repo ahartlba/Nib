@@ -82,6 +82,7 @@ What else can be there:
 | Mark places: colours, lines, signs, dots, notes, buttons | `nib_marks` | `NIB_TOUCH` |
 | Ask and tell | `nib_pick`, `nib_menu`, `nib_ask`, `nib_prompt`, `nib_toast`, `nib_status`, `nib_copy` | `NIB_PICK` |
 | Show a panel, a card on hover, a page, formatted Markdown, colours in the file tree | `nib_panel`, `nib_field`, `nib_card`, `nib_page`, `nib_markdown`, `nib_files` | `NIB_PANEL`, `NIB_HOVER`, `NIB_CARD`, `NIB_PAGE` |
+| Show a graph of points and lines with a bar and details, or two sides to choose from above a file | `nib_graph`, `nib_about`, `nib_sides` | `NIB_GRAPH`, `NIB_SIDES` |
 | Take over the keys | `nib_keys`, `nib_again`, `nib_caret` | `NIB_KEY` |
 | Run programs | `nib_run` for one that ends, `nib_start`, `nib_send` and `nib_end` for one to talk with | `NIB_RAN`, `NIB_OUTPUT` |
 | Remember things | `nib_store`, `nib_stored`, `nib_setting`, `nib_set` | `NIB_SETTINGS` |

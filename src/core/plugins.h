@@ -39,7 +39,6 @@ struct PluginInfo {
     static bool parse(const Json& j, PluginInfo& out, std::string& error, bool ours = false);  // ours: may use any name for commands
 };
 struct PluginMark { int line, from, to; int kind, colour; std::string text = {}; };
-struct PluginPart { int id, kind, colour; unsigned flags; std::string text, detail, tag, file; };
 struct PluginItem { std::string label, detail, tag; };
 struct PluginFile { std::string path, tag; int colour; };
 
@@ -64,6 +63,9 @@ public:
         std::function<void(const std::string& plugin, const std::string& text)> field, status;
         std::function<void(const std::string& plugin, int ticket, std::vector<PluginPart> parts)> card;
         std::function<void(std::shared_ptr<Page> page, const std::string& title, const std::string& text, int at)> page;  // without rows: only go there
+        std::function<void(std::shared_ptr<Page> page, const std::string& title, const std::string& text, bool open, int go)> graph;
+        std::function<void(const std::string& plugin, int where, std::vector<PluginPart> parts)> about;
+        std::function<void(Document&, std::shared_ptr<Sides>)> sides;  // null: gone
         std::function<void(const std::string& plugin, std::vector<PluginFile> files)> files;
         std::function<void(const std::string& name, bool on)> context;
         std::function<void(const std::string& plugin)> gone;  // it stopped, and with it all of the above

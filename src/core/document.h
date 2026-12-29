@@ -64,6 +64,7 @@ public:
 
     std::string path;  // empty when untitled
     std::string untitled;
+    std::shared_ptr<struct Sides> sides;  // shown above it by a plugin
     std::string notice;  // something to say when it is opened
     std::string name() const;
     std::string text() const;

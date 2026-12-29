@@ -1,7 +1,7 @@
 {
   "name": "git",
   "title": "Git",
-  "description": "Changes, who wrote a line, history, branches, commits, push and pull",
+  "description": "Changes, who wrote a line, the graph of all commits, branches, merging, push and pull",
   "version": "1.0.0",
   "api": 1,
   "start": ["always"],
@@ -19,7 +19,7 @@
     { "id": "git.branch", "title": "Git: Create Branch…" },
     { "id": "git.merge", "title": "Git: Merge Branch…" },
     { "id": "git.deleteBranch", "title": "Git: Delete Branch…" },
-    { "id": "git.mergeAbort", "title": "Git: Give Up the Merge…" },
+    { "id": "git.mergeAbort", "title": "Git: Give Up the Merge or Rebase…" },
     { "id": "git.push", "title": "Git: Push" },
     { "id": "git.pull", "title": "Git: Pull" },
     { "id": "git.fetch", "title": "Git: Fetch" },
@@ -38,10 +38,16 @@
     { "id": "merge-conflict.accept.both", "title": "Conflict: Keep Both" },
     { "id": "merge-conflict.next", "title": "Conflict: Go to the Next One" },
     { "id": "workbench.action.editor.nextChange", "title": "Next Git Change" },
-    { "id": "workbench.action.editor.previousChange", "title": "Previous Git Change" }
+    { "id": "workbench.action.editor.previousChange", "title": "Previous Git Change" },
+    { "id": "git.graph", "title": "Git: Show Commit Graph" },
+    { "id": "git.rebase", "title": "Git: Rebase onto a Branch…" },
+    { "id": "git.stash", "title": "Git: Stash Changes" },
+    { "id": "git.stashPop", "title": "Git: Bring Back the Last Stash" },
+    { "id": "git.openMergeEditor", "title": "Git: Open in Merge Editor" }
   ],
   "keybindings": [
     { "key": "ctrl+shift+g", "command": "workbench.view.scm" },
+    { "key": "alt+cmd+g", "windows": "ctrl+alt+g", "command": "git.graph" },
     { "key": "alt+f5", "command": "workbench.action.editor.nextChange", "when": "editorTextFocus" },
     { "key": "shift+alt+f5", "command": "workbench.action.editor.previousChange", "when": "editorTextFocus" },
     { "key": "cmd+k cmd+r", "windows": "ctrl+k ctrl+r", "command": "git.revertSelectedRanges", "when": "editorTextFocus" },

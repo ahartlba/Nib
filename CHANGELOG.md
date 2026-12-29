@@ -9,6 +9,9 @@
 - Code folding
 - Quick fixes with `⌘.`, parameter hints, symbols of the whole project with `⌘T`, and snippets with your own in VS Code's format; on Windows and Linux with `Ctrl`
 - Git: switch, create, merge and delete branches, buttons for conflicts, and staging of single lines. Git is a plugin now and can be turned off
+- Commit graph with `⌥⌘G`, on Windows and Linux `Ctrl+Alt+G`: all branches, tags and stashes as coloured lines. Check out, merge, rebase, cherry-pick, revert, reset, push and more from its menus, or drag one branch onto another
+- Merge editor: both sides next to each other and the result below, with a switch for each conflict
+- Rebase, cherry-pick and revert can be continued, skipped or given up, and changes can be stashed
 - Linux version, as an AppImage
 - Search patterns such as `[\]x]` find what they should on macOS
 - Word wrap with `⌥Z`, on Windows `Alt+Z`, and `editor.wordWrap`; Markdown wraps from the start

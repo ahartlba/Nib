@@ -5,6 +5,7 @@
 #include <vector>
 #include "document.h"
 #include "fold.h"
+#include "page.h"
 #include "snippet.h"
 #include "wrap.h"
 #include "system.h"
@@ -65,7 +66,7 @@ public:
     std::shared_ptr<Terminal> term;  // a tab that shows a terminal; its document stays empty
     Wrap wrap;                    // which rows its lines take, set when it is drawn
     std::optional<bool> wrapped;  // turned on or off for this view, whatever the settings say
-    bool wraps() const { return wrapped.value_or(opt.wrap); }
+    bool wraps() const { return wrapped.value_or(opt.wrap) && !(doc->view && doc->view->graph); }
     int reveal = 0;               // the caret is shown once the rows are known: 1 at the edge, 2 in the middle
     double scrollX = 0, scrollY = 0, targetX = 0, targetY = 0;
 

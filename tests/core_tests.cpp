@@ -17,6 +17,7 @@
 #include "snippet.h"
 #include "formula.h"
 #include "git.h"
+#include "graph.h"
 #include "grid.h"
 #include "plugins.h"
 #include "project.h"
@@ -38,6 +39,8 @@ template <class A, class B> void eq(const A& a, const B& b, int line) {
     printf("line %d FAILED\n  got:  [%s]\n  want: [%s]\n", line, std::string(a).c_str(), std::string(b).c_str());
 }
 #define EQ(a, b) eq(std::string(a), std::string(b), __LINE__)
+static void same(long long a, long long b, int line) { checks++; if (a != b) { fails++; printf("line %d FAILED: got %lld, want %lld\n", line, a, b); } }
+#define SAME(a, b) same((long long)(a), (long long)(b), __LINE__)
 
 static std::mutex qm;
 static std::deque<std::function<void()>> queue;
@@ -246,12 +249,13 @@ static void testGrid() {
     g.split(1, Side::Right); g.split(2, Side::Down); EQ(g.describe(n), "a / (b | (c / d))");
     g.remove(1); EQ(g.describe(n), "a / b / c");  // the inner stack joins the outer one
     // Whatever happens, the panes cover the area once.
-    srand(3);
-    for (int k = 0; k < 4000; k++) {
+    std::mt19937 rng(3);  // the same on every system
+    auto any = [&](int n) { return (int)(rng() % n); };
+    for (int k = 0; k < 20000; k++) {
         int c = g.count();
-        if (c < 12 && rand() % 2) { Side s = (Side)(1 + rand() % 4); int at = rand() % c, i = g.splitWithin(at, s, {0, 0, 1200, 900}, 20, 20); CHECK(i < 0 ? g.count() == c : i == at + (s == Side::Right || s == Side::Down) && g.count() == c + 1); }
-        else { g.remove(rand() % c); CHECK(g.count() == std::max(1, c - 1)); }
-        g.moveDivider(rand() % 6, (float)(rand() % 1200), {0, 0, 1200, 900}, 20, 20);
+        if (c < 12 && any(2)) { Side s = (Side)(1 + any(4)); int at = any(c), i = g.splitWithin(at, s, {0, 0, 1200, 900}, 20, 20); CHECK(i < 0 ? g.count() == c : i == at + (s == Side::Right || s == Side::Down) && g.count() == c + 1); }
+        else { g.remove(any(c)); CHECK(g.count() == std::max(1, c - 1)); }
+        g.moveDivider(any(6), (float)(any(1200)), {0, 0, 1200, 900}, 20, 20);
         double area = 0;
         for (auto& b : g.place({0, 0, 1200, 900})) { area += b.w * b.h; CHECK(b.w >= 19 && b.h >= 19); }
         CHECK(std::fabs(area - 1200 * 900) < 1);
@@ -874,7 +878,7 @@ static void testShell(const std::string& dir) {
     CHECK(t != nullptr);
     if (!t) { printf("%s\n", err.c_str()); return; }
     t->write(sys::kWindows ? "\"$(40+2)-ok\"; $s = $Host.UI.RawUI.WindowSize; \"$($s.Height) $($s.Width)\"; $PWD.Path\r" : "echo $((40+2))-ok; stty size\n");
-    auto has = [&](const std::string& w) { for (int i = 0; i < t->screen.lineTotal(); i++) if (rowText(t->screen.lineAt(i)) == w) return true; return false; };
+    auto has = [&](const std::string& w) { for (int i = 0; i < t->screen.lineTotal(); i++) if (endsWith(rowText(t->screen.lineAt(i)), w)) return true; return false; };  // the prompt may come late
     bool ok = pump([&] { return has("42-ok") && has("24 80"); }, sys::kWindows ? 40000 : 5000);
     if (!ok) for (int i = 0; i < t->screen.lineTotal(); i++) if (auto r = rowText(t->screen.lineAt(i)); !r.empty()) printf("| %s\n", r.c_str());
     CHECK(ok);
@@ -1106,6 +1110,145 @@ static void testPatterns() {
     CHECK(found("[a", "a")[0] == '!');
 }
 // Programs behind launcher scripts, as npm installs them. Nothing from the current folder may start instead.
+// Draws the lanes with letters, so that a test can compare them
+static std::string lanesText(const std::vector<std::pair<std::string, std::string>>& commits, bool more = false) {
+    std::vector<GraphCommit> all;
+    for (auto& [name, parents] : commits) {
+        GraphCommit c;
+        c.hash = name;
+        for (auto& p : split(parents, ' ')) if (!p.empty()) c.parents.push_back(p);
+        all.push_back(c);
+    }
+    auto l = layLanes(all, more);
+    std::string r;
+    for (size_t i = 0, k = 0; i < all.size(); i++) {
+        r += all[i].hash + std::to_string(l.lane[i]);
+        for (; k < l.lines.size() && l.lines[k].row == (int)i; k++) r += " " + std::to_string(l.lines[k].from) + ">" + std::to_string(l.lines[k].to);
+        r += "\n";
+        CHECK(l.lane[i] < l.count);
+    }
+    return r;
+}
+static void testGraph() {
+    EQ(lanesText({{"c", "b"}, {"b", "a"}, {"a", ""}}), "c0 0>0\nb0 0>0\na0\n");
+    // A branch that was merged, and one that was not
+    EQ(lanesText({{"m", "b x"}, {"x", "a"}, {"b", "a"}, {"a", ""}}), "m0 0>0 0>1\nx1 0>0 1>1\nb0 1>0 0>0\na0\n");
+    EQ(lanesText({{"b", "a"}, {"x", "a"}, {"a", ""}}), "b0 0>0\nx1 0>0 1>0\na0\n");
+    // Merging what another line already leads to
+    EQ(lanesText({{"x", "a"}, {"m", "b a"}, {"b", "a"}, {"a", ""}}), "x0 0>0\nm1 0>0 1>1 1>0\nb1 0>0 1>0\na0\n");
+    // Commits that are not in the list
+    EQ(lanesText({{"b", "a"}}), "b0\n");
+    EQ(lanesText({{"b", "a"}}, true), "b0 0>0\n");
+    EQ(lanesText({{"a", ""}, {"b", "a"}}), "a0\nb0\n");
+    std::string h(40, 'a'), p(40, 'b');
+    auto g = parseGraph("\x1e" + h + "\x1f" + p + " " + h + "\x1f" "Ada\x1f" "ada@example.com\x1f" "12\x1f" "Say: hello\x1f\n\x1e" "bad\x1f\x1f\x1f\x1f\x1f\x1f\n");
+    CHECK(g.size() == 1 && g[0].parents.size() == 2 && g[0].subject == "Say: hello" && g[0].time == 12);
+    // Whatever the history looks like, every line has to end where the next one begins.
+    std::mt19937 rng(5);
+    for (int k = 0; k < 300; k++) {
+        std::vector<GraphCommit> all(1 + rng() % 60);
+        for (size_t i = 0; i < all.size(); i++) {
+            all[i].hash = std::to_string(i);
+            for (int n = rng() % 3; n > 0 && i + 1 < all.size(); n--) {
+                std::string to = std::to_string(i + 1 + rng() % std::min<size_t>(12, all.size() - i - 1));
+                if (std::find(all[i].parents.begin(), all[i].parents.end(), to) == all[i].parents.end()) all[i].parents.push_back(to);
+            }
+        }
+        auto l = layLanes(all, false);
+        std::vector<std::set<int>> in(all.size() + 1), out(all.size());
+        for (auto& x : l.lines) { out[x.row].insert(x.from); in[x.row + 1].insert(x.to); }
+        for (size_t i = 0; i < all.size(); i++) {
+            auto on = in[i];
+            on.erase(l.lane[i]);
+            auto off = out[i];
+            SAME(off.erase(l.lane[i]) > 0, !all[i].parents.empty());
+            CHECK(on == off);
+            bool child = false;
+            for (size_t c = 0; c < i; c++) child |= std::find(all[c].parents.begin(), all[c].parents.end(), all[i].hash) != all[c].parents.end();
+            SAME(in[i].count(l.lane[i]) > 0, child);
+        }
+    }
+}
+static void testMerge() {
+    using L = std::vector<std::string>;
+    const L base = {"top", "one", "x", "two", "end"}, ours = {"top", "fresh", "one", "ours", "two", "end"}, theirs = {"top", "one", "theirs", "more", "two", "last", "end"};
+    L now = {"top", "fresh", "one", "<<<<<<< HEAD", "ours", "||||||| base", "x", "=======", "theirs", "more", ">>>>>>> other", "two", "last", "end"};
+    auto all = findConflicts(now);
+    CHECK(all.size() == 1 && all[0].ours == L{"ours"} && all[0].theirs == (L{"theirs", "more"}) && all[0].ourName == "HEAD" && all[0].theirName == "other");
+    Merge m(now);
+    std::string rows;
+    for (auto& r : mergeRows(ours, theirs, base, now, m)) rows += (r.left < 0 ? "-" : ours[r.left] + (r.leftNew ? "*" : "")) + "|" + (r.right < 0 ? "-" : theirs[r.right] + (r.rightNew ? "*" : "")) + (r.part < 0 ? "" : " #" + std::to_string(r.part)) + "\n";
+    EQ(rows, "top|top\nfresh*|-\none|one\nours*|theirs* #0\n-|more* #0\ntwo|two\n-|last*\nend|end\n");
+    // Edits like the editor reports them: whole lines, one more than needed
+    auto edit = [&](int a, int b, L put) {
+        put.push_back(now[b]);
+        m.changed(now, a, b - a + 1, put);
+        now.erase(now.begin() + a, now.begin() + b + 1);
+        now.insert(now.begin() + a, put.begin(), put.end());
+        m.settle(now);
+    };
+    auto take = [&](bool right) { edit(m.parts[0].start, m.parts[0].end, m.chosen(0, right)); return m.parts[0].state; };
+    SAME(m.parts[0].state, (unsigned)Merge::Open);
+    SAME(take(false), (unsigned)Merge::Left); SAME(m.open(), 0);
+    SAME(take(true), (unsigned)(Merge::Left | Merge::Right));
+    CHECK(now == (L{"top", "fresh", "one", "ours", "theirs", "more", "two", "last", "end"}));
+    SAME(take(false), (unsigned)Merge::Right);
+    SAME(take(false), (unsigned)(Merge::Left | Merge::Right | Merge::Swapped));
+    SAME(take(true), (unsigned)Merge::Left);
+    edit(4, 4, {"theirs", "more"});  // as redo does it
+    SAME(m.parts[0].state, (unsigned)(Merge::Left | Merge::Right));
+    edit(0, 0, {"above"}); edit(1, 2, {});
+    CHECK(m.parts[0].start == 3 && m.parts[0].end == 6 && m.parts[0].state == (Merge::Left | Merge::Right));
+    edit(3, 3, {"beside"});
+    CHECK(m.parts[0].start == 4 && m.parts[0].state == (Merge::Left | Merge::Right));
+    edit(5, 6, {"by hand"});
+    SAME(m.parts[0].state, (unsigned)Merge::Edited);
+    SAME(take(true), (unsigned)Merge::Right);
+    SAME(take(true), (unsigned)Merge::Open); SAME(m.open(), 1);
+    // A side that says nothing
+    now = {"a", "<<<<<<< HEAD", "=======", "b", ">>>>>>> x", "c"};
+    m = Merge(now);
+    SAME(take(false), (unsigned)Merge::Left); CHECK(now == (L{"a", "c"}));
+    edit(1, 1, {"<<<<<<< HEAD", "=======", "b", ">>>>>>> x"});  // undo
+    SAME(m.parts[0].state, (unsigned)Merge::Open); SAME(m.parts[0].end, 5);
+    SAME(take(true), (unsigned)Merge::Right); CHECK(now == (L{"a", "b", "c"}));
+    // Many edits: the lines of the parts stay in order, and taking a side always works.
+    std::mt19937 rng(9);
+    for (int k = 0; k < 400; k++) {
+        now = {"s"};
+        for (int i = 0, n = 1 + rng() % 4; i < n; i++) {
+            for (int j = rng() % 3; j > 0; j--) now.push_back("c" + std::to_string(rng() % 3));
+            now.push_back("<<<<<<< a"); for (int j = rng() % 3; j > 0; j--) now.push_back("o" + std::to_string(rng() % 3));
+            now.push_back("======="); for (int j = rng() % 3; j > 0; j--) now.push_back("t" + std::to_string(rng() % 3));
+            now.push_back(">>>>>>> b"); now.push_back("k" + std::to_string(i));
+        }
+        now.push_back("e");
+        m = Merge(now);
+        for (int step = 0; step < 12; step++) {
+            if (rng() % 3 == 0) {
+                int a = rng() % now.size(), b = std::min<int>(a + rng() % 3, now.size() - 1);
+                L put; for (int j = rng() % 3; j > 0; j--) put.push_back("n");
+                edit(a, b, put);
+            } else {
+                int i = rng() % m.parts.size();
+                const bool right = rng() % 2;
+                const L want = m.chosen(i, right);
+                const int at = m.parts[i].start;
+                if (m.parts[i].end >= (int)now.size()) continue;
+                edit(at, m.parts[i].end, want);
+                CHECK(std::equal(want.begin(), want.end(), now.begin() + at));
+            }
+            int low = 0;
+            for (auto& p : m.parts) { CHECK(p.start >= low && p.end >= p.start && p.end <= (int)now.size()); low = p.end; }
+            L a, b;
+            for (int j = rng() % 9; j > 0; j--) a.push_back("c" + std::to_string(rng() % 3));
+            for (int j = rng() % 9; j > 0; j--) b.push_back("c" + std::to_string(rng() % 3));
+            int x = 0, y = 0;
+            for (auto& r : mergeRows(a, b, now, now, m)) { if (r.left >= 0) SAME(r.left, x++); if (r.right >= 0) SAME(r.right, y++); }
+            SAME(x, (int)a.size()); SAME(y, (int)b.size());
+        }
+    }
+}
 static void testPrograms(const std::string& dir) {
     if (!sys::kWindows) return;
     std::string tools = dir + "/to ols", project = dir + "/pro ject", out;
@@ -1258,8 +1401,9 @@ static void testFolding() {
     // Whatever is edited, the rows fit the lines and hide just what is folded, broken lines too
     std::mt19937 rng(11);
     for (int round = 0; round < 60; round++) {
+        static const char* const some[] = {"a {", "}", "bb(", ") c", "word word word word word word", "", "// x"};
         std::string text;
-        for (int i = rng() % 40; i >= 0; i--) text += std::string(rng() % 4 * 2, ' ') + (const char*[]){"a {", "}", "bb(", ") c", "word word word word word word", "", "// x"}[rng() % 7] + "\n";
+        for (int i = rng() % 40; i >= 0; i--) text += std::string(rng() % 4 * 2, ' ') + some[rng() % 7] + "\n";
         auto x = Document::fromText("/a.cpp", text);
         Editor f(x);
         const int columns = round % 2 ? 16 : 0;
@@ -1522,8 +1666,8 @@ static void testGuests(const std::string& tmp) {
     writeTextFile(dir + "/root/in.txt", "inside");
     writeTextFile(dir + "/out.txt", "outside");
     std::string manifest = R"({"name": "guest", "title": "Guest", "api": 1, "code": "guest.wasm", "start": ["command"], "settings": {"guest.size": 5}, "permissions": {"files": "read", "edit": true, "commands": ["nib.allowed"]}, "commands": [)";
-    const char* ids[] = {"read", "change", "hang", "outside", "crooked", "flood", "memory", "trap", "deep", "wild", "timers", "keep"};
-    for (int i = 0; i < 12; i++) manifest += std::string(i ? ", " : "") + "{\"id\": \"guest." + ids[i] + "\", \"title\": \"x\"}";
+    const char* ids[] = {"read", "change", "hang", "outside", "crooked", "flood", "memory", "trap", "deep", "wild", "timers", "keep", "draw"};
+    for (int i = 0; i < 13; i++) manifest += std::string(i ? ", " : "") + "{\"id\": \"guest." + ids[i] + "\", \"title\": \"x\"}";
     PluginInfo info;
     std::string error;
     CHECK(PluginInfo::parse(Json::parse(manifest + "]}"), info, error));
@@ -1544,6 +1688,14 @@ static void testGuests(const std::string& tmp) {
     w.pick = [&](const std::string& t, const std::vector<PluginItem>& items, std::function<void(int)> f) { picks.push_back(t); for (auto& i : items) picks.push_back(i.label + "/" + i.detail); chosen = f; };
     Range selected;
     w.select = [&](Document&, Range r) { selected = r; };
+    std::shared_ptr<Graph> graph;
+    std::shared_ptr<Sides> sides;
+    std::vector<PluginPart> parts;
+    std::string drawn;
+    int go = -1;
+    w.graph = [&](std::shared_ptr<Page> p, const std::string& t, const std::string&, bool, int g) { graph = p->graph; drawn = t; go = g; };
+    w.about = [&](const std::string&, int, std::vector<PluginPart> p) { parts = std::move(p); };
+    w.sides = [&](Document&, std::shared_ptr<Sides> s) { sides = s; };
     PluginHost::Confined c{WASMTIME, settings, 400};
     std::unique_ptr<PluginHost> host;
     auto heard = [&](const std::string& what) { return pump([&] { return std::any_of(said.begin(), said.end(), [&](auto& s) { return s.find(what) != std::string::npos; }); }, 6000); };
@@ -1581,6 +1733,18 @@ static void testGuests(const std::string& tmp) {
     CHECK(d->text() == "N\xef\xbf\xbd" "e!nt a;\n// two\nthree");
     CHECK(ran == (std::vector<std::string>{"nib.allowed", "guest.read"}) && opened.empty());
     CHECK(host->option(*d, NIB_OPT_TAB_SIZE) == 7 && selected == (Range{{1, 0}, {1, 2}}));
+    host->command("guest.draw");
+    CHECK(pump([&] { return graph && parts.size() == 1 && sides; }, 3000));
+    if (graph && sides) {
+        CHECK(drawn == "Guest: Tree" || drawn == "Tree");
+        CHECK(graph->points.size() == 2 && graph->lines.size() == 1 && graph->names.size() == 1 && graph->names[0].text == "main" && go == 1);
+        CHECK(parts[0].id == 5 && parts[0].text == "one");
+        CHECK(sides->leftTitle == "Mine" && sides->rows.size() == 2 && sides->rows[0].block == 0 && sides->rows[1].block == -1 && sides->blocks[0].line == 0);
+        graph->tell(NIB_GRAPH_NAME_DO, 3, "one");
+        CHECK(heard("graph=" + std::to_string(NIB_GRAPH_NAME_DO) + " part=3 one"));
+        sides->tell(NIB_SIDES_LEFT, 0);
+        CHECK(heard("sides=" + std::to_string(NIB_SIDES_LEFT) + " part=0"));
+    }
     said.clear();
     host->command("guest.memory");
     CHECK(heard("MB=2"));
@@ -1877,7 +2041,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> groups(argv + 1, argv + argc);
     if (groups.empty()) groups = {"unit", "git", "shell", "lisp", "tex", "clangd", "pyright-langserver", "ruff", "bench"};
     for (auto& g : groups) {
-        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testFStrings(); testRandomEdits(); testWrap(); testDiff(); testNotebook(dir); testTabOut(); testFolding(); testSnippets(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); testPatterns(); testInbox(dir); testUnsaved(dir); testReplaceInFiles(dir + "/replace"); testPlugins(dir); testVim(dir); testGuests(dir); }
+        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testFStrings(); testRandomEdits(); testWrap(); testDiff(); testNotebook(dir); testTabOut(); testFolding(); testSnippets(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); testPatterns(); testGraph(); testMerge(); testInbox(dir); testUnsaved(dir); testReplaceInFiles(dir + "/replace"); testPlugins(dir); testVim(dir); testGuests(dir); }
         else if (g == "git") testGit(dir);
         else if (g == "shell") testShell(dir);
         else if (g == "lisp") testLisp();

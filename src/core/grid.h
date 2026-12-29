@@ -16,10 +16,10 @@ public:
     int split(int pane, Side side);  // returns the position of the new pane
     int splitWithin(int pane, Side side, Rect all, float minW, float minH);  // -1 when there is no room
     void remove(int pane);           // the last one stays
-    bool fits(Rect all, float minW, float minH) const;
+    bool fits(Rect all, float minW, float minH, float slack = 0) const;
     void even() { even(root_); }
     void row(int n);                 // n equal columns
-    std::vector<Rect> place(Rect all, std::vector<Divider>* dividers = nullptr) const;
+    std::vector<Rect> place(Rect all, std::vector<Divider>* dividers = nullptr, bool exact = false) const;  // exact: not on whole points
     void moveDivider(int divider, float to, Rect all, float minW, float minH);
     std::string describe(const std::vector<std::string>& names) const;  // "a | (b / c)"
     Json save() const { return save(root_); }
@@ -33,6 +33,6 @@ private:
     static bool remove(Node& n, int& pane);
     static Json save(const Node& n);
     static bool load(const Json& j, Node& n, int depth);
-    template <class F, class G> static void walk(Node& n, Rect r, F& leaf, G& line);
+    template <class F, class G> static void walk(Node& n, Rect r, bool exact, F& leaf, G& line);
     Node root_;
 };

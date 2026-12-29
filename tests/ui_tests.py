@@ -179,7 +179,7 @@ S = {
         ["key", "cmd+s"], ["until", "\"dirty\": false", 2000], ["key", "ctrl+shift+g"], ["wait", 900], ["shot", "notebook-scm"], ["key", "ctrl+shift+g"], ["key", "cmd+1"], ["key", "cmd+z"], ["until", "import json\\nundefined_name\\nx\"", 500]]),
     "notebookmouse": ("nb/small.ipynb", [], [
         # Run by the button, edit with a click, add with a button, then drag over the text
-        ["wait", 300], ["click", 200, 415], ["expect", "cell", 5], ["expect", "mode", "text"], ["text", "added"], ["wait", 100], ["click", 200, 132], ["expect", "cell", 1], ["expect", "mode", "cells"], ["wait", 100], ["click", 118, 201], ["until", "=> hi", 20000], ["expect", "cell", 2],
+        ["wait", 300], ["click", 225, 415], ["expect", "cell", 5], ["expect", "mode", "text"], ["text", "added"], ["wait", 100], ["click", 200, 132], ["expect", "cell", 1], ["expect", "mode", "cells"], ["wait", 100], ["click", 118, 201], ["until", "=> hi", 20000], ["expect", "cell", 2],
         ["wait", 100], ["drag", 151, 222, 189, 222], ["expect", "mode", "text"], ["wait", 100], ["text", "p"], ["key", "escape"], ["until", "x = 20\\np('hi')", 500], ["click", 200, 132, "", 2], ["expect", "mode", "text"], ["expect", "cell", 1], ["wait", 100], ["shot", "notebook-mouse"]]),
     # Text in outputs and formatted cells can be selected and copied, and the buttons above the cells work
     "notebookcopy": ("nb/small.ipynb", [], [
@@ -372,6 +372,38 @@ S = {
         ["key", "ctrl+shift+g"], ["key", "ctrl+shift+g"], ["key", "cmd+enter"], ["until", "has a conflict", 1000], ["answer", 1], ["run", "git.stage"], ["wait", 300], ["until", "Changes: ! src/main.cpp", 100],
         ["run", "merge-conflict.next"], ["run", "merge-conflict.accept.both"], ["until", "return value * 2;\\n    return value * 3;", 2000], ["expect", "after", ""], ["key", "cmd+z"], ["until", "Keep This Side", 1000], ["run", "merge-conflict.next"], ["run", "merge-conflict.accept.incoming"], ["expect", "after", ""], ["until", "return value * 3;", 100], ["key", "cmd+s"],
         ["run", "git.stage"], ["until", "Staged Changes: M src/main.cpp", 5000], ["until", "Commit 1 Staged File", 100], ["run", "git.commit"], ["until", "Committed the merge", 5000], ["until", "\"panel\": \"No changes:\"", 4000], ["run", "gitlens.showQuickRepoHistory"], ["until", "Merge branch 'other'", 3000]]),
+    "gitgraph": (M, [], [
+        ["until", "\"status\": \"main\"", 5000], ["key", "alt+cmd+g"], ["until", "[*main \u21911] Newest on main", 5000], ["until", ">", 100], ["until", "[origin/main] Merge branch 'done'", 100], ["until", "[feature] More", 100], ["until", "[v1] init", 100], ["until", "[stash] ", 100], ["until", "Fetch | Pull | Push \u21911 | New Branch", 1000],
+        ["until", "M main.txt", 2000], ["wait", 300], ["shot", "graph"], ["key", "cmd+down"], ["until", "Ada Lovelace", 2000], ["until", "A README.md | A", 2000], ["key", "enter"], ["until", "\"tabs\": 3", 2000], ["key", "cmd+w"],
+        ["key", "cmd+f"], ["text", "More feature"], ["key", "enter"], ["key", "escape"], ["until", "M side.txt", 2000], ["wait", 200], ["shot", "graph-found"],
+        # what a branch would lose, and nothing happens without a yes
+        ["choose", "Delete feature\u2026"], ["answer", 1], ["named", "feature", "right"], ["until", "Delete the branch feature and lose 2 commits? They are on no other branch", 4000], ["wait", 300], ["until", "[feature] More", 100],
+        # check out, merge by dragging, branches and tags from the menu
+        ["named", "feature", "", 2], ["until", "\"status\": \"feature\"", 5000], ["until", "[*feature]", 4000], ["named", "main \u21911", "", 2], ["until", "\"status\": \"main\"", 5000], ["until", "[*main", 4000],
+        ["choose", "Merge feature into main"], ["onto", "feature", "main \u21911"], ["until", "Merged feature", 5000], ["until", "[*main \u21914] Merge branch 'feature'", 5000], ["wait", 300], ["shot", "graph-merged"],
+        ["choose", "Create Branch Here\u2026"], ["named", "origin/main"], ["key", "down"], ["run", "git.graph"], ["wait", 100], ["choose", "Rename\u2026"], ["named", "done", "right"], ["until", "New name for done", 2000], ["key", "cmd+a"], ["text", "ready"], ["key", "enter"], ["until", "[ready] Finished work", 5000],
+        ["choose", "Delete ready\u2026"], ["answer", 0], ["named", "ready", "right"], ["until", "Deleted ready", 5000], ["until", "2 Finished work", 5000],
+        ["choose", "Bring Back and Delete the Stash"], ["named", "stash", "right"], ["until", "Uncommitted changes in 1 file", 5000], ["until", "\"status\": \"main*\"", 100],
+        # the remote, which is a folder here
+        ["choose", "Push main"], ["named", "main \u21914", "right"], ["until", "[*main] [origin/main] Merge branch 'feature'", 6000]]),
+    "gitrebase": (M, [], [
+        ["until", "\"status\": \"main\"", 5000], ["key", "alt+cmd+g"], ["until", "[*main \u21911] Newest on main", 5000], ["until", "M main.txt", 2000],
+        ["answer", 1], ["choose", "Rebase main onto feature"], ["onto", "main \u21911", "feature"], ["until", "3 commits of main are at the remote already. Rebase anyway?", 4000], ["wait", 300], ["until", "[*main \u21911] Newest on main", 100],
+        ["choose", "Rebase feature onto main"], ["onto", "feature", "main \u21911"], ["until", "The rebase has conflicts", 6000], ["until", "A rebase is not finished | Continue | Give Up\u2026", 4000], ["until", "Continue the Rebase, Skip This Commit, Give Up\u2026", 1000],
+        ["wait", 300], ["shot", "graph-rebase"], ["key", "cmd+enter"], ["until", "main.txt has a conflict", 2000],
+        ["open", "main.txt"], ["run", "git.openMergeEditor"], ["until", "| >open", 5000], ["run", "merge-conflict.accept.both"], ["until", ">left+right", 2000], ["key", "cmd+s"], ["run", "git.stage"], ["until", "Staged Changes: M main.txt", 5000], ["run", "git.commit"],
+        ["until", "The rebase is done", 6000], ["until", "\"status\": \"feature\"", 5000], ["key", "alt+cmd+g"], ["until", "0 [*feature] More feature work\\n", 5000], ["until", "0 [main \u21911] Newest on main\\n", 100],
+        # moving a branch says what is lost
+        ["answer", 1], ["choose", "Move feature Here, Discard the Changes\u2026"], ["write", "main.txt", "typed\n"], ["until", "\"status\": \"feature*\"", 5000], ["until", "Uncommitted changes in 1 file", 4000], ["click", 820, 189, "right"], ["until", "Your uncommitted changes in 1 file are lost", 4000], ["until", "2 commits are on no other branch", 100], ["wait", 300], ["until", "[*feature] More feature work", 100], ["answer", 0], ["click", 820, 189, "right"], ["until", "feature is at", 5000], ["until", "[*feature] [origin/main]", 5000]]),
+    # The sides are 21 points a row; a switch is at the right end of a conflict
+    "gitmerge": (M, [], [
+        ["until", "\"status\": \"main\"", 5000], ["run", "git.merge"], ["until", "Merge into main", 3000], ["key", "enter"], ["until", "The merge has conflicts", 5000], ["until", "! src/main.cpp", 4000], ["run", "git.openMergeEditor"],
+        ["until", "This side: main | The other side: other | >open open", 5000], ["wait", 400], ["shot", "merge"],
+        ["click", 690, 157], ["until", ">left open", 2000], ["wait", 100], ["click", 1140, 157], ["until", ">left+right open", 2000], ["until", "value * 2;\\n    return value * 3;", 100], ["wait", 100], ["click", 690, 157], ["until", ">right open", 2000], ["key", "cmd+z"], ["until", ">left+right open", 2000],
+        ["wait", 200], ["shot", "merge-both"], ["key", "cmd+z"], ["key", "cmd+z"], ["until", ">open open", 2000], ["key", "cmd+shift+z"], ["until", ">left open", 2000],
+        ["click", 1100, 421], ["until", "1 conflict is left", 2000], ["click", 1040, 421], ["until", "left >open", 2000], ["wait", 400], ["click", 1140, 304], ["until", "left >right", 2000], ["wait", 200], ["shot", "merge-done"],
+        ["key", "home"], ["text", "    // By hand"], ["key", "enter"], ["until", "left >edited", 1000], ["click", 1100, 421], ["until", "main.cpp is solved. Commit to finish the merge", 5000], ["until", "Staged Changes: M src/main.cpp", 5000], ["expect", "dirty", False],
+        ["run", "git.commit"], ["until", "Committed the merge", 5000], ["until", "By hand", 100]]),
     "gittree": (M, ["--light"], [["key", "cmd+b"], ["write", "notes/fresh.txt", "x"], ["until", "U notes/fresh.txt", 6000], ["wait", 300], ["shot", "git-tree"], ["key", "ctrl+shift+g"], ["wait", 300], ["shot", "scm-light"]]),
     "treescroll": (M, [], [["run", "workbench.view.explorer"], ["wait", 300]] + [["key", "down"]] * 50 + [["wait", 100], ["until", "\"treeTop\": \"7", 500], ["shot", "treescroll"]]),
     "gitrevert": (M, ["--light"], [
@@ -827,6 +859,41 @@ def run(nib, name, shots):
                     subprocess.run(git + ["switch", "-q", branch], check=True)
                 with open(path, "w", newline="\n") as h:
                     h.write(text.replace("2 * value", value))
+                subprocess.run(git + ["commit", "-qam", "Use " + value], check=True)
+        if name.startswith(("gitgraph", "gitrebase")):
+            # A branch that was merged, one that was not, a tag, a stash and a remote that is one commit behind
+            clock = [0]
+            def commit(file, line, message):
+                clock[0] += 60  # a minute apart, so that their order is certain
+                date = "@%d +0000" % (1750000000 + clock[0])
+                with open(os.path.join(proj, file), "a", newline="\n") as h:
+                    h.write(line + "\n")
+                subprocess.run(git + ["add", "-A"], check=True)
+                subprocess.run(git + ["commit", "-qm", message], check=True, env=dict(os.environ, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date))
+            for args in (["checkout", "-q", "--", "."], ["tag", "v1", "HEAD~1"], ["switch", "-qc", "done"]):
+                subprocess.run(git + args, check=True)
+            commit("done.txt", "one", "Finished work")
+            subprocess.run(git + ["switch", "-qc", "feature", "main"], check=True)
+            commit("side.txt", "one", "Feature work")
+            commit("side.txt" if name.startswith("gitgraph") else "main.txt", "two" if name.startswith("gitgraph") else "three", "More feature work")
+            subprocess.run(git + ["switch", "-q", "main"], check=True)
+            commit("main.txt", "one", "Work on main")
+            subprocess.run(["git", "init", "-q", "--bare", d + "/remote"], check=True)
+            for args in (["merge", "-q", "--no-edit", "--no-ff", "done"], ["remote", "add", "origin", d + "/remote"], ["push", "-q", "-u", "origin", "main"]):
+                subprocess.run(git + args, check=True)
+            commit("main.txt", "two", "Newest on main")
+            with open(proj + "/main.txt", "a") as h:
+                h.write("put away\n")
+            subprocess.run(git + ["stash", "push", "-q"], check=True)
+        if name.startswith("gitmerge"):
+            # Two conflicts, and one change on each side that git merges by itself
+            subprocess.run(git + ["checkout", "-q", "--", "."], check=True)
+            with open(path) as h:
+                text = h.read()
+            for branch, value, more in (("other", "value * 3", ("    // Report success\n", "    // Report how it went\n")), ("main", "value * 2", ("    // Report success\n", "    // Say that all is well\n"))):
+                subprocess.run(git + (["switch", "-qc", branch] if branch == "other" else ["switch", "-q", branch]), check=True)
+                with open(path, "w", newline="\n") as h:
+                    h.write(("// Made on " + branch + "\n" if branch == "main" else "") + text.replace("2 * value", value).replace(*more) + ("// The end\n" if branch == "other" else ""))
                 subprocess.run(git + ["commit", "-qam", "Use " + value], check=True)
         if name == "vim":
             os.makedirs(d + "/cfg")

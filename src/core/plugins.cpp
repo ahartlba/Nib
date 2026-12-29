@@ -13,7 +13,7 @@
 #include "text.h"
 #include "wasm.h"
 
-static_assert(sizeof(NibEvent) == 44 && sizeof(NibMark) == 28 && sizeof(NibEdit) == 24 && sizeof(NibToken) == 16 && sizeof(NibItem) == 24 && sizeof(NibPart) == 44 && sizeof(NibRow) == 28 && sizeof(NibFile) == 16, "the same in every build");
+static_assert(sizeof(NibEvent) == 44 && sizeof(NibMark) == 28 && sizeof(NibEdit) == 24 && sizeof(NibToken) == 16 && sizeof(NibItem) == 24 && sizeof(NibPart) == 44 && sizeof(NibRow) == 28 && sizeof(NibFile) == 16 && sizeof(NibPoint) == 48 && sizeof(NibLine) == 16 && sizeof(NibName) == 24 && sizeof(NibSide) == 32 && sizeof(NibBlock) == 8, "the same in every build");
 static bool whole(int kind) { return kind >= NIB_MARK_GUTTER; }  // marks that belong to a line, not to a part of it
 static_assert((int)Tok::Count == NIB_TOK_BUILTIN + 1 && (int)Tok::Comment == NIB_TOK_COMMENT && (int)Tok::Bracket == NIB_TOK_BRACKET);
 
@@ -483,6 +483,79 @@ struct PluginCalls {
             if (h.window_.page) h.window_.page(p, title, all, at);
         }, (size_t)size + 200 * n);
     }
+    static std::string line(NibText t, const char* text, uint32_t size, size_t most) {
+        std::string s = part(t, text, size, most);
+        for (char& c : s) if (c == '\n' || c == '\r') c = ' ';
+        return s;
+    }
+    static void graph(std::string title, const NibPoint* points, uint32_t n, const NibLine* lines, uint32_t ln, const NibName* names, uint32_t nn, const char* text, uint32_t size, int flags) {
+        auto& s = shared();
+        auto p = std::make_shared<Page>();
+        auto g = p->graph = std::make_shared<Graph>();
+        p->key = s.plugins[s.current].info.name + ":graph";
+        std::string all;
+        int go = -1;
+        n = std::min(n, 500000u);
+        std::vector<std::string> named(n);
+        for (uint32_t i = 0, last = 0; i < std::min(nn, 100000u); i++) {
+            auto& x = names[i];
+            if (x.row < (int)last || x.row >= (int)n || x.kind >= NIB_NAME_KINDS) continue;
+            last = x.row;
+            g->names.push_back({x.row, x.kind, x.here != 0, line(x.id, text, size, 2000), line(x.text, text, size, 300)});
+            named[x.row] += "  " + g->names.back().text;
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            auto& x = points[i];
+            if (x.flags & NIB_POINT_GO) go = (int)i;
+            g->points.push_back({line(x.id, text, size, 200), line(x.text, text, size, 1000), line(x.detail, text, size, 200), line(x.tag, text, size, 100), std::clamp(x.lane, 0, 1000), x.colour, x.flags});
+            auto& q = g->points.back();
+            std::string find = line(x.find, text, size, 300);
+            all += (i ? "\n" : "") + q.text + named[i] + "  " + q.detail + (find.empty() ? "" : "  " + find);
+        }
+        for (uint32_t i = 0, last = 0; i < std::min(ln, 5000000u); i++) {
+            auto& x = lines[i];
+            if (x.row < (int)last || x.row >= (int)n || x.from < 0 || x.to < 0 || std::min(x.from, x.to) > 60) continue;
+            last = x.row;
+            g->lines.push_back({x.row, x.from, x.to, std::max(0, x.colour)});
+        }
+        g->index();
+        g->more = flags & NIB_GRAPH_MORE;
+        title = clean(title, 200);
+        show([=, all = std::move(all)](Host& h, int, const PluginInfo& i) {
+            g->tell = [s = std::weak_ptr<Host::Shared>(h.shared_), name = i.name](int what, int a, const std::string& said) { if (auto x = s.lock(); x && x->host) x->host->tell(name, NIB_GRAPH, what, a, said); };
+            p->opened = [g = std::weak_ptr<Graph>(g)](int row) {
+                auto x = g.lock();
+                if (!x) return;
+                if (row < 0) x->tell(NIB_GRAPH_CLOSED, 0, ""); else if (row < (int)x->points.size()) x->tell(NIB_GRAPH_DO, 0, x->points[row].id);
+            };
+            if (h.window_.graph) h.window_.graph(p, title, all, flags & NIB_GRAPH_OPEN, go);
+        }, (size_t)size + 100 * n + 16 * ln);
+    }
+    static void about(int where, const NibPart* p, uint32_t n, const char* text, uint32_t size) {
+        show([where, v = parts(p, n, text, size)](Host& h, int, const PluginInfo& i) mutable { if (h.window_.about) h.window_.about(i.name, where, std::move(v)); }, 100 * n + size);
+    }
+    static void sides(NibDoc doc, std::string titles, const NibSide* rows, uint32_t n, const NibBlock* blocks, uint32_t bn, const char* text, uint32_t size) {
+        std::shared_ptr<Sides> v;
+        if (n || bn) {
+            v = std::make_shared<Sides>();
+            auto t = ::split(titles, '\n');
+            t.resize(std::max<size_t>(t.size(), 2));
+            v->leftTitle = clean(t[0], 200); v->rightTitle = clean(t[1], 200);
+            for (uint32_t i = 0; i < std::min(bn, 100000u); i++) v->blocks.push_back({std::max(0, blocks[i].line), blocks[i].flags});
+            for (uint32_t i = 0; i < std::min(n, 500000u); i++) {
+                auto& r = rows[i];
+                const int b = r.block >= 0 && r.block < (int)v->blocks.size() ? r.block : -1;
+                v->rows.push_back({std::max(0, r.left), std::max(0, r.right), b, r.fresh, line(r.left_text, text, size, 1 << 20), line(r.right_text, text, size, 1 << 20), {}, {}});
+                if (b < 0) continue;
+                if (!v->blocks[b].count++) v->blocks[b].row = (int)i;
+            }
+        }
+        withDoc(doc, [=](Host& h, Host::Open& o, Document& d, int plugin) {
+            if (!mayChange(h, d, plugin)) return;
+            if (v) v->tell = [s = std::weak_ptr<Host::Shared>(h.shared_), name = h.plugins_[plugin]->info.name, d = o.doc](int what, int block) { auto x = s.lock(); auto l = d.lock(); if (x && x->host && l) x->host->tell(name, NIB_SIDES, what, block, "", l.get()); };
+            if (h.window_.sides) h.window_.sides(d, v);
+        }, (size_t)size + 200 * n);
+    }
     static std::vector<std::string> words(std::string_view args) {
         std::vector<std::string> v;
         for (size_t i = 0; i < args.size();) { size_t e = std::min(args.find('\0', i), args.size()); v.push_back(std::string(args.substr(i, e - i))); i = e + 1; }
@@ -682,6 +755,9 @@ void nib_panel(const char* title, uint32_t ts, const NibPart* p, uint32_t n, con
 void nib_field(const char* text, uint32_t size) { PluginCalls::field({text, size}); }
 void nib_card(int32_t id, const NibPart* p, uint32_t n, const char* text, uint32_t size) { PluginCalls::card(id, p, n, text, size); }
 void nib_page(const char* key, uint32_t ks, const char* title, uint32_t ts, const NibRow* rows, uint32_t n, const char* text, uint32_t size, int32_t at) { PluginCalls::page({key, ks}, {title, ts}, rows, n, text, size, at); }
+void nib_graph(const char* title, uint32_t ts, const NibPoint* p, uint32_t n, const NibLine* l, uint32_t ln, const NibName* names, uint32_t nn, const char* text, uint32_t size, int32_t flags) { PluginCalls::graph({title, ts}, p, n, l, ln, names, nn, text, size, flags); }
+void nib_about(int32_t where, const NibPart* p, uint32_t n, const char* text, uint32_t size) { PluginCalls::about(where, p, n, text, size); }
+void nib_sides(NibDoc d, const char* titles, uint32_t ts, const NibSide* r, uint32_t n, const NibBlock* b, uint32_t bn, const char* text, uint32_t size) { PluginCalls::sides(d, {titles, ts}, r, n, b, bn, text, size); }
 void nib_files(const NibFile* f, uint32_t n, const char* text, uint32_t size) { PluginCalls::files(f, n, text, size); }
 void nib_status(const char* text, uint32_t size) { PluginCalls::status({text, size}); }
 void nib_context(const char* name, uint32_t size, int32_t on) { PluginCalls::context({name, size}, on); }

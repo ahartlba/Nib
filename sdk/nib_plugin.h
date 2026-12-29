@@ -47,7 +47,9 @@ enum {
     NIB_TOUCH,       // doc, range: the line, id: the kind of mark that was clicked, a: which button
     NIB_ACTIVE,      // a: 1 if Nib is in front, and 2 if the sidebar shows
     NIB_KEY,         // for nib_keys. nib_said: the name of a key, or the text that was typed if a is 1. range: where the selection began and, as its end, the caret
-    NIB_OUTPUT       // id: from nib_start. nib_said: what the program wrote since then. NIB_RAN tells its end
+    NIB_OUTPUT,      // id: from nib_start. nib_said: what the program wrote since then. NIB_RAN tells its end
+    NIB_GRAPH,       // id: what was done, see NIB_GRAPH_, a: the part. nib_said: the id of the point or name
+    NIB_SIDES        // doc, id: what was done, see NIB_SIDES_, a: the block
 };
 typedef struct {
     int32_t kind, id, a, revision;
@@ -152,7 +154,8 @@ enum {
     NIB_PART_BUTTON,
     NIB_PART_FIELD,    // for a line of text, one in a panel. detail: what it is for, as long as it is empty
     NIB_PART_HEADING,  // above items
-    NIB_PART_ITEM      // of a list. detail: smaller, after the text. tag: at the right
+    NIB_PART_ITEM,     // of a list. detail: smaller, after the text. tag: at the right
+    NIB_PART_SIGN      // a sign beside the title of a panel. text: which one, "graph" or "branch"
 };
 enum {
     NIB_PART_STRONG = 1,      // the button to press
@@ -203,6 +206,40 @@ enum {
     NIB_SHOW_KEEP = 8     // the text is still the same, and not given
 };
 NIB_IMPORT(markdown) void nib_markdown(const char* key, uint32_t key_size, const char* title, uint32_t title_size, const char* folder, uint32_t folder_size, const char* text, uint32_t size, int32_t at, int32_t flags);
+
+// A page with points on lanes, such as the commits of a repository. A plugin has one. Each point is a row, and lines lead
+// from the middle of a row to the middle of the next one. Names are labels in front of the text, and can be dragged
+// onto each other. What was chosen stays chosen as long as its id is there.
+enum { NIB_POINT_HOLLOW = 1, NIB_POINT_SMALL = 2, NIB_POINT_HERE = 4, NIB_POINT_GO = 8 };  // HERE: where the person is. GO: choose this one
+typedef struct { NibText id, text, detail, tag, find; int32_t lane; uint16_t colour, flags; } NibPoint;  // colour: any number, there are eight. find: more to look for than what is shown
+typedef struct { int32_t row, from, to, colour; } NibLine;  // sorted by row
+enum { NIB_NAME_BRANCH, NIB_NAME_REMOTE, NIB_NAME_TAG, NIB_NAME_STASH, NIB_NAME_KINDS };
+typedef struct { int32_t row; uint16_t kind, here; NibText id, text; } NibName;  // sorted by row
+enum { NIB_GRAPH_OPEN = 1, NIB_GRAPH_MORE = 2 };  // OPEN: opens the page or goes there. MORE: there are more points than these
+NIB_IMPORT(graph) void nib_graph(const char* title, uint32_t title_size, const NibPoint* points, uint32_t count, const NibLine* lines, uint32_t line_count, const NibName* names, uint32_t name_count, const char* text, uint32_t size, int32_t flags);
+// The buttons and notes above the points (0), or what is said about the chosen one beside them (1): notes, buttons, headings and items
+NIB_IMPORT(about) void nib_about(int32_t where, const NibPart* parts, uint32_t count, const char* text, uint32_t size);
+enum {
+    NIB_GRAPH_CHOSEN,     // a point
+    NIB_GRAPH_DO,         // a double click or Enter on it
+    NIB_GRAPH_MENU,       // a right click
+    NIB_GRAPH_NAME_DO,    // the same for a name
+    NIB_GRAPH_NAME_MENU,
+    NIB_GRAPH_DROP,       // nib_said: the id of the name that was dragged, \n, and that of the one it was dropped on
+    NIB_GRAPH_LOAD,       // the end is near, or something is looked for
+    NIB_GRAPH_PART,       // a: a button or item of nib_about
+    NIB_GRAPH_PART_MENU,
+    NIB_GRAPH_CLOSED
+};
+
+// Shows two texts side by side above a file, such as the two sides of a merge, with the file as the result below. In a block
+// either side can be switched on and off. Nib tells the plugin with NIB_SIDES, and the plugin changes the file and sends
+// the blocks again. Without rows: only the blocks are new. Without rows and blocks: the file is alone again. Needs "edit".
+typedef struct { int32_t left, right, block; uint32_t fresh; NibText left_text, right_text; } NibSide;  // left, right: line numbers from 1, 0: none. block: or -1. fresh: 1 left, 2 right
+enum { NIB_BLOCK_LEFT = 1, NIB_BLOCK_RIGHT = 2, NIB_BLOCK_SWAPPED = 4, NIB_BLOCK_OPEN = 8, NIB_BLOCK_EDITED = 16, NIB_BLOCK_GO = 32 };  // GO: scroll there
+typedef struct { int32_t line; uint32_t flags; } NibBlock;  // line: in the file
+NIB_IMPORT(sides) void nib_sides(NibDoc doc, const char* titles, uint32_t titles_size, const NibSide* rows, uint32_t count, const NibBlock* blocks, uint32_t block_count, const char* text, uint32_t size);  // titles: divided by \n
+enum { NIB_SIDES_LEFT, NIB_SIDES_RIGHT, NIB_SIDES_ALL_LEFT, NIB_SIDES_ALL_RIGHT, NIB_SIDES_NEXT, NIB_SIDES_PREVIOUS, NIB_SIDES_DONE, NIB_SIDES_CLOSED };
 
 typedef struct { NibText path; uint16_t colour, reserved; char tag[4]; } NibFile;
 NIB_IMPORT(files) void nib_files(const NibFile* files, uint32_t count, const char* text, uint32_t size);  // colours them in the tree, and the folders they are in

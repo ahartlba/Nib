@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opens Nib's real window on Linux and uses it with real key presses and clicks. Run it with xvfb-run; needs xdotool, xclip, openbox and imagemagick.
+"""Opens Nib's real window on Linux and uses it with real key presses and clicks. Run it with xvfb-run; needs xdotool, xprop, xclip, openbox and imagemagick.
 
 Usage: window_linux.py path/to/Nib [--shots DIR]
 """
@@ -53,15 +53,17 @@ manager = subprocess.Popen(["openbox"], stdout=subprocess.DEVNULL, stderr=subpro
 time.sleep(1)
 app = subprocess.Popen([nib, d + "/demo", d + "/demo/a.txt"], env=env)
 try:
-    check("the window opens", until(lambda: x("search", "--onlyvisible", "--name", "a.txt"), 20))
-    w = x("search", "--onlyvisible", "--name", "a.txt").split("\n")[0]
+    check("the window opens", until(lambda: x("search", "--onlyvisible", "--class", "dev.nib.editor"), 20))
+    w = x("search", "--onlyvisible", "--class", "dev.nib.editor").split("\n")[0]
+    title = lambda: subprocess.run(["xprop", "-id", w, "_NET_WM_NAME"], capture_output=True, text=True).stdout
+    check("its title", until(lambda: "a.txt" in title()))
     x("windowactivate", "--sync", w)
     x("windowmove", "--sync", w, 60, 40)
     time.sleep(1)
     x("type", "--delay", 30, "Hello (World) @")
     x("key", "ctrl+s")
     check("typing and saving", until(lambda: read(d + "/demo/a.txt") == "Hello (World) @one\n"))
-    x("key", "ctrl+z")
+    x("key", "--repeat", 9, "ctrl+z")  # typing comes back in parts
     x("key", "ctrl+s")
     check("undo", until(lambda: read(d + "/demo/a.txt") == "one\n"))
     x("key", "ctrl+a")
@@ -91,9 +93,9 @@ try:
     check("the window stays", app.poll() is None)
     # The command and a second start use the window that is there
     subprocess.run([os.path.dirname(nib) + "/bin/nib", d + "/demo/b.txt"], env=env, timeout=20)
-    check("the command opens a file here", until(lambda: "b.txt" in x("getwindowname", w)))
+    check("the command opens a file here", until(lambda: "b.txt" in title()))
     again = subprocess.run([nib, d + "/demo/a.txt"], env=env, timeout=20)
-    check("a second start opens a file here", again.returncode == 0 and until(lambda: "a.txt" in x("getwindowname", w)))
+    check("a second start opens a file here", again.returncode == 0 and until(lambda: "a.txt" in title()))
     x("mousemove", "--window", w, int(size["WIDTH"]) - 23, 16)
     x("click", 1)
     time.sleep(0.7)

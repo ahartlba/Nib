@@ -217,6 +217,7 @@ void App::placePanes() {
         p.box = {r[i].x, r[i].y, r[i].w, r[i].h};
         float top = kTitle + (p.current() && p.current()->doc->notebook ? kNoteBar : 0);
         p.code = {p.box.x, p.box.y + top, p.box.w, std::max(0.f, p.box.h - top)};
+        placeExtra(p);
         if (p.textX < p.box.x || p.textX > p.box.right()) p.textX = p.box.x + 60;  // until drawn
     }
 }
@@ -229,6 +230,7 @@ bool App::frame(Canvas& c, double now) {
     resize_ = 0;
     layer_ = 0;
     hots_.clear();
+    nameBoxes_.clear();
     settleFocus();
     layout(c);
     updateFind(false);
@@ -377,6 +379,16 @@ void App::drawWelcome(Canvas& c, Box b) {
     }
 }
 static const std::string kCarets[] = {"", "line", "block", "underline"};
+void App::glide(Editor& e, double maxY) {
+    const bool smooth = config_.settings.smoothScrolling && !platform_.reduceMotion();
+    e.targetY = std::clamp(e.targetY, 0.0, maxY);
+    // Far jumps land close by and glide the last bit.
+    if (!smooth) e.scrollY = e.targetY;
+    else if (std::fabs(e.targetY - e.scrollY) > 40 * lineH_) e.scrollY = e.targetY + (e.scrollY > e.targetY ? 1 : -1) * 4 * lineH_;
+    auto step = [&](double v, double g) { if (std::fabs(g - v) < 0.3) return g; moving_ = true; return v + (g - v) * (1 - std::exp(-24.0 * dt_)); };
+    e.scrollY = std::max(0.0, step(e.scrollY, e.targetY));
+    e.scrollX = std::max(0.0, step(e.scrollX, e.targetX));
+}
 void App::drawPane(Canvas& c, int pi) {
     auto& p = panes_[pi];
     auto& t = theme();
@@ -403,6 +415,8 @@ void App::drawPane(Canvas& c, int pi) {
     if (!e) { drawWelcome(c, p.code); drawTabs(c, pi); return; }
     if (e->pic.on) { drawPicture(c, pi); drawTabs(c, pi); return; }
     if (e->note.page) { drawPreview(c, pi); drawTabs(c, pi); return; }
+    if (e->doc->view && e->doc->view->graph) { drawGraph(c, pi); drawTabs(c, pi); return; }
+    if (e->doc->sides) drawSides(c, pi);
     Document& d = *e->doc;
     int lines = d.lineCount(), tab = e->opt.tabSize;
 
@@ -421,7 +435,7 @@ void App::drawPane(Canvas& c, int pi) {
     if (columnCell_ <= 0) columnCell_ = cell_;
     float resting = gutter - (s.lineNumbers == "off" || note ? 0 : (d.view ? 2 * digits + 1 : digits * 0.92f) * (cell_ - columnCell_));
     float full = resting + s.centeredColumns * columnCell_;
-    float left = s.centered && p.box.w >= work_.w - 1 && p.box.w > full ? (p.box.w - full) / 2 : 6;
+    float left = s.centered && !d.sides && p.box.w >= work_.w - 1 && p.box.w > full ? (p.box.w - full) / 2 : 6;
     left = std::max(2.f, left + resting - gutter);  // larger line numbers grow to the left
     p.textX = std::round(p.box.x + left + gutter);
     float right = p.box.right() - 12;
@@ -463,16 +477,8 @@ void App::drawPane(Canvas& c, int pi) {
         if (Notebook::marker(d.line(e->main().head.line))) e->normalize();  // the text was replaced
         layoutCells(c, p, *e);
     }
-    double maxY = mostScroll(*e, p.code.h);
-    e->targetY = std::clamp(e->targetY, 0.0, maxY);
-    if (!s.smoothScrolling || platform_.reduceMotion() || std::fabs(e->targetY - e->scrollY) > 40 * lineH_) {
-        // Far jumps land close by and glide the last bit.
-        if (s.smoothScrolling && !platform_.reduceMotion()) e->scrollY = e->targetY + (e->scrollY > e->targetY ? 1 : -1) * 4 * lineH_;
-        else e->scrollY = e->targetY;
-    }
-    auto glide = [&](double v, double g) { if (std::fabs(g - v) < 0.3) return g; moving_ = true; return v + (g - v) * (1 - std::exp(-24.0 * dt_)); };
-    e->scrollY = std::max(0.0, glide(e->scrollY, e->targetY));
-    e->scrollX = std::max(0.0, glide(e->scrollX, e->targetX));
+    const double maxY = mostScroll(*e, p.code.h);
+    glide(*e, maxY);
     double sy = std::round(e->scrollY * c.scale) / c.scale, sx = std::round(e->scrollX * c.scale) / c.scale;
 
     auto [first, firstRow] = rowAtY(*e, sy);
@@ -1259,7 +1265,7 @@ void App::drawPill(Canvas& c) {
     int sel = 0;
     if (e->cursors.size() == 1 && e->main().hasSelection() && e->main().hi().line - e->main().lo().line < 5000) { std::string s = e->doc->slice(e->main().range()); for (size_t i = 0; i < s.size(); i = nextGrapheme(s, i)) sel++; }
     Pos h = e->main().head;
-    if (!e->drawn()) parts.push_back({e->cursors.size() > 1 ? std::to_string(e->cursors.size()) + " cursors" : e->doc->notebook ? "Cell " + std::to_string(cellIndex(*e) + 1) + " of " + std::to_string(e->doc->cells().size()) : std::to_string(h.line + 1) + ":" + std::to_string(visualColumn(e->doc->line(h.line), h.col, e->opt.tabSize) + 1) + (sel ? " (" + std::to_string(sel) + ")" : ""), t.text, "workbench.action.gotoLine"});
+    if (!e->drawn()) parts.push_back({e->cursors.size() > 1 ? std::to_string(e->cursors.size()) + " cursors" : e->doc->view && e->doc->view->graph ? std::to_string(h.line + 1) + " of " + std::to_string(e->doc->lineCount()) + (e->doc->view->graph->more ? "+" : "") : e->doc->notebook ? "Cell " + std::to_string(cellIndex(*e) + 1) + " of " + std::to_string(e->doc->cells().size()) : std::to_string(h.line + 1) + ":" + std::to_string(visualColumn(e->doc->line(h.line), h.col, e->opt.tabSize) + 1) + (sel ? " (" + std::to_string(sel) + ")" : ""), t.text, "workbench.action.gotoLine"});
     float w = 16;
     for (auto& p : parts) w += c.measure(fontSmall_, p.text) + 16;
     float bh = 28;
@@ -1755,7 +1761,7 @@ void App::mouseDrag(const Mouse& m) {
     touch();
     if (drag_ == Drag::None) return;
     if (drag_ == Drag::Item) {
-        if (!dnd_.on && std::hypot(m.x - dnd_.x, m.y - dnd_.y) > 5 && (!dnd_.items.empty() || !dnd_.path.empty() || !dnd_.tab.expired() || !dnd_.term.expired())) { dnd_.on = true; hover_.open = false; closeSuggest(); }
+        if (!dnd_.on && std::hypot(m.x - dnd_.x, m.y - dnd_.y) > 5 && (!dnd_.items.empty() || !dnd_.path.empty() || !dnd_.name.empty() || !dnd_.tab.expired() || !dnd_.term.expired())) { dnd_.on = true; hover_.open = false; closeSuggest(); }
         return;
     }
     if (drag_ == Drag::Divider) return grid_.moveDivider(divider_, [&] {
@@ -1829,6 +1835,10 @@ void App::mouseUp(const Mouse& m) {
     touch();
     if (!item) return;
     if (!d.on) { if (d.click) d.click(); return; }
+    if (!d.name.empty()) {
+        if (auto* to = nameAt(m.x, m.y); to && to->id != d.name) if (auto g = to->graph.lock()) g->tell(NIB_GRAPH_DROP, 0, d.name + "\n" + to->id);
+        return;
+    }
     if (auto shell = d.term.lock()) {
         int i = terminalIndex(shell.get());
         if (Dock to = dockAt(m.x, m.y); to != Dock::None) moveTerminal(i, to, d.all);
@@ -1911,7 +1921,7 @@ void App::drawDrag(Canvas& c) {
             d.mark = panel(to).anim > 0.5f ? panel(to).box : to == Dock::Bottom ? Box{work_.x + kGap, height_ - s - kGap, work_.w - 2 * kGap, s} : Box{to == Dock::Left ? left + kGap : width_ - s - kGap, kTitle, s, height_ - kTitle - kGap};
         }
     }
-    if (!dnd_.items.empty() && dnd_.path.empty()) d.pane = -1;  // folders do not open in panes
+    if ((!dnd_.items.empty() && dnd_.path.empty()) || !dnd_.name.empty()) d.pane = -1;  // folders do not open in panes
     // The place it would take slides from one half to the next.
     if (d.pane >= 0) {
         Box& k = dnd_.mark;
@@ -1922,7 +1932,8 @@ void App::drawDrag(Canvas& c) {
     } else dnd_.mark = {};
     if (dnd_.outside || dnd_.label.empty()) return;
     auto m = c.metrics(fontUi_);
-    std::string s = fit(c, fontUi_, (!dnd_.into.empty() && copies(mouse_) ? "Copy " : "") + dnd_.label, 240);
+    auto* onto = dnd_.name.empty() ? nullptr : nameAt(mouse_.x, mouse_.y);
+    std::string s = fit(c, fontUi_, (!dnd_.into.empty() && copies(mouse_) ? "Copy " : "") + dnd_.label + (onto ? " \u2192 " + onto->text : ""), onto ? 420 : 240);
     Box b{mouse_.x + 12, mouse_.y + 10, c.measure(fontUi_, s) + 24, 28};
     b.x = std::min(b.x, width_ - b.w - 6); b.y = std::min(b.y, height_ - b.h - 6);
     c.shadow({b.x, b.y + 2, b.w, b.h}, t.shadow.alpha(0.5f), 8, 10);

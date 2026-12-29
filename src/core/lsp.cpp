@@ -181,6 +181,8 @@ void LspClient::receive(const Json& m) {
         const Json& v = p["version"];
         // Results for an older text would sit in the wrong place; newer ones are on their way.
         if (v.isNumber() && v.integer() != it->second.version) return;
+        tellsVersion_ |= v.isNumber();
+        checked_[path] = it->second.version;
         onDiagnostics(path, it->second.version, p["diagnostics"].a);
     }
 }

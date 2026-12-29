@@ -3,6 +3,7 @@
 // neither comparing a long file nor a slow repository holds up typing. Reading git's output is in core/git.cpp.
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <functional>
@@ -10,6 +11,7 @@
 #include <memory>
 #include <set>
 #include "../core/git.h"
+#include "../core/graph.h"
 #include "../core/json.h"
 #include "../core/notebook.h"
 #include "../core/project.h"
@@ -53,12 +55,12 @@ std::string reason(const std::string& out) {
 }
 int dirState(const std::string& dir) {
     unsigned r = 0;
-    for (auto* f : {"/HEAD", "/logs/HEAD", "/index", "/FETCH_HEAD", "/MERGE_HEAD"}) { std::string p = dir + f; r = r * 31 + (unsigned)nib_stamp(p.data(), (uint32_t)p.size()); }
+    for (auto* f : {"/HEAD", "/logs/HEAD", "/index", "/FETCH_HEAD", "/MERGE_HEAD", "/CHERRY_PICK_HEAD", "/REVERT_HEAD", "/rebase-merge/msgnum", "/refs/stash", "/packed-refs"}) { std::string p = dir + f; r = r * 31 + (unsigned)nib_stamp(p.data(), (uint32_t)p.size()); }
     return (int)r;
 }
 
 // Fixed parts of the panel; files are numbered from 1000
-enum { kStaged = 1, kOpen, kMessage, kCommit, kPull, kPush, kInit, kAbort, kNote, kFiles = 1000 };
+enum { kStaged = 1, kOpen, kMessage, kCommit, kPull, kPush, kInit, kAbort, kNote, kSkip, kGraph, kFetch, kBranch, kStash, kPop, kAll, kFiles = 1000 };
 // Buttons of a card
 enum { kRevert = 1, kStagePart, kShowChanges, kShowCommit, kHistory, kCopyHash };
 enum { kBars, kNotes, kConflicts };  // layers of marks
@@ -73,7 +75,6 @@ struct Doc {
     bool conflicts = false;
     const Lang* cells() const { return notebook ? langById("python") : nullptr; }
 };
-struct Conflict { int start, base, middle, end; };  // lines with the signs; base is -1 if there is none
 
 struct Git {
     std::map<NibDoc, Doc> docs;
@@ -88,7 +89,8 @@ struct Git {
 
     // The repository in the sidebar
     struct Row { bool title, staged; GitFile file; };
-    bool known = false, repo = false, looking = false, again = false, merging = false;
+    bool known = false, repo = false, looking = false, again = false;
+    std::string doing;  // merge, rebase, cherry-pick or revert, while one waits for a person
     double next = 0;
     std::string top, gitDir, raw, busy;
     GitChanges now;
@@ -549,24 +551,11 @@ struct Git {
 
     // ------------------------------------------------------------ conflicts
 
-    static std::vector<Conflict> conflicts(const Lines& l) {
-        std::vector<Conflict> r;
-        Conflict c{-1, -1, -1, -1};
-        for (int i = 0; i < (int)l.size(); i++) {
-            if (l[i].size() < 7 || !strchr("<|=>", l[i][0])) continue;
-            if (startsWith(l[i], "<<<<<<< ")) c = {i, -1, -1, -1};
-            else if (c.start < 0) continue;
-            else if (startsWith(l[i], "|||||||") && c.middle < 0) c.base = i;
-            else if (l[i] == "=======" && c.middle < 0) c.middle = i;
-            else if (startsWith(l[i], ">>>>>>> ") && c.middle >= 0) { c.end = i; r.push_back(c); c = {-1, -1, -1, -1}; }
-        }
-        return r;
-    }
     void markConflicts(NibDoc id, Doc& d) {
-        auto all = conflicts(d.c.now);
+        auto all = findConflicts(d.c.now);
         if (all.empty() && !d.conflicts) return;
         d.conflicts = !all.empty();
-        const std::string names = "Keep This Side\tKeep the Other Side\tKeep Both";
+        const std::string names = "Keep This Side\tKeep the Other Side\tKeep Both\tMerge Editor";
         std::vector<NibMark> m;
         for (auto& c : all) {
             m.push_back({{{c.start, 0}, {c.start, 0}}, NIB_MARK_BUTTONS, NIB_ACCENT, {0, (uint32_t)names.size()}});
@@ -577,8 +566,9 @@ struct Git {
     void solve(NibDoc id, int line, int which) {
         auto it = docs.find(id);
         if (it == docs.end()) return;
+        if (which == 3) return openMerge(it->second.path);
         auto& l = it->second.c.now;
-        for (auto& c : conflicts(l)) {
+        for (auto& c : findConflicts(l)) {
             if (line < c.start || line > c.end) continue;
             std::string text;
             auto put = [&](int a, int b) { for (int i = a; i < b; i++) text += l[i] + "\n"; };
@@ -595,7 +585,7 @@ struct Git {
     void nextConflict() {
         auto it = docs.find(caret.doc);
         if (it == docs.end()) return;
-        auto all = conflicts(it->second.c.now);
+        auto all = findConflicts(it->second.c.now);
         if (all.empty()) return toast("This file has no conflicts");
         int line = all[0].start;
         for (auto& c : all) if (c.start > caret.line) { line = c.start; break; }
@@ -606,7 +596,7 @@ struct Git {
 
     void clear(bool noRepo) {
         if (repo || known != noRepo || !raw.empty()) {
-            repo = merging = false; known = noRepo;
+            repo = false; doing.clear(); known = noRepo;
             now = {}; raw.clear(); top.clear(); gitDir.clear();
             nib_files(nullptr, 0, "", 0);
             nib_status("", 0);
@@ -647,10 +637,10 @@ struct Git {
     static int colourOf(char s) { return s == '?' || s == 'A' ? NIB_ADDED : s == 'D' ? NIB_REMOVED : s == 'U' ? NIB_ERROR : NIB_CHANGED; }
     static std::string tagOf(char s) { return s == '?' ? "U" : s == 'U' ? "!" : std::string(1, s); }
     void take(const std::string& where, const std::string& out) {
-        bool merge = exists(gitDir + "/MERGE_HEAD");
-        if (!repo || top != where || raw != out || merge != merging) {
+        const std::string busyWith = exists(gitDir + "/rebase-merge") || exists(gitDir + "/rebase-apply") ? "rebase" : exists(gitDir + "/MERGE_HEAD") ? "merge" : exists(gitDir + "/CHERRY_PICK_HEAD") ? "cherry-pick" : exists(gitDir + "/REVERT_HEAD") ? "revert" : "";
+        if (!repo || top != where || raw != out || busyWith != doing) {
             repo = known = true;
-            merging = merge;
+            doing = busyWith;
             top = where; raw = out;
             now = parseChanges(out);
             Block text;
@@ -666,6 +656,12 @@ struct Git {
             nib_context("git.repository", 14, 1);
             panel();
         }
+        for (auto i = sided.begin(); i != sided.end();) {  // solved, or given up
+            if (std::any_of(now.open.begin(), now.open.end(), [&](auto& g) { return g.state == 'U' && top + "/" + g.path == i->second.path; })) { ++i; continue; }
+            nib_sides(i->first, "", 0, nullptr, 0, nullptr, 0, "", 0);
+            i = sided.erase(i);
+        }
+        if (graph.open) loadGraph(false);
         // Pages that compare with the staged version follow what happened to it.
         Lines keys;
         for (auto& [k, v] : pages) if (v.root == top && (startsWith(k, "index:") || startsWith(k, "open:"))) keys.push_back(k);
@@ -718,14 +714,17 @@ struct Git {
                 if (enabled && !folder().empty()) p.add(NIB_PART_BUTTON, kInit, busy.empty() ? "Initialize Repository" : busy + "\u2026", busy.empty() ? NIB_PART_STRONG : NIB_PART_OFF);
             }
         } else {
-            std::string hint = merging ? "Message (optional)" : std::string("Message") + (!sys::kMac ? " (Ctrl+Enter commits)" : " (\u2318\u21a9 commits)");
+            p.add(NIB_PART_SIGN, kGraph, "graph");
+            const bool merging = doing == "merge", other = !doing.empty() && !merging;
+            std::string hint = merging ? "Message (optional)" : other ? "Each commit keeps its message" : std::string("Message") + (!sys::kMac ? " (Ctrl+Enter commits)" : " (\u2318\u21a9 commits)");
             auto& f = p.add(NIB_PART_FIELD, kMessage, "");
             f.detail = p.text.add(hint);
             size_t staged = now.staged.size(), open = now.open.size();
             unsigned off = busy.empty() ? 0 : NIB_PART_OFF;
-            p.add(NIB_PART_BUTTON, kCommit, !busy.empty() ? busy + "\u2026" : staged ? "Commit " + plural(staged, "Staged File") : open ? "Commit All (" + plural(open, "File") + ")" : merging ? "Commit the Merge" : "Nothing to Commit",
-                  staged + open == 0 && !merging ? NIB_PART_OFF : off | NIB_PART_STRONG | (merging ? 0 : NIB_PART_WANTS_TEXT));
-            if (merging) p.add(NIB_PART_BUTTON, kAbort, "Give Up the Merge\u2026", off);
+            p.add(NIB_PART_BUTTON, kCommit, !busy.empty() ? busy + "\u2026" : other ? "Continue the " + title1(doing) : staged ? "Commit " + plural(staged, "Staged File") : open ? "Commit All (" + plural(open, "File") + ")" : merging ? "Commit the Merge" : "Nothing to Commit",
+                  staged + open == 0 && doing.empty() ? NIB_PART_OFF : off | NIB_PART_STRONG | (!doing.empty() ? 0 : NIB_PART_WANTS_TEXT));
+            if (other && doing != "revert") p.add(NIB_PART_BUTTON, kSkip, "Skip This Commit", off | NIB_PART_JOINED);
+            if (!doing.empty()) p.add(NIB_PART_BUTTON, kAbort, other && doing != "revert" ? "Give Up\u2026" : "Give Up the " + title1(doing) + "\u2026", off);
             if (now.behind) p.add(NIB_PART_BUTTON, kPull, "Pull \u2193" + std::to_string(now.behind), off | (now.ahead ? NIB_PART_JOINED : 0));
             if (now.ahead) p.add(NIB_PART_BUTTON, kPush, "Push \u2191" + std::to_string(now.ahead), off);
             for (bool st : {true, false}) {
@@ -747,7 +746,8 @@ struct Git {
             }
             if (!staged && !open) p.add(NIB_PART_HEADING, kNote, "No changes", 0, NIB_FAINT);
         }
-        nib_panel(title.data(), (uint32_t)title.size(), p.v.data(), (uint32_t)p.v.size(), p.text.s.data(), (uint32_t)p.text.s.size());
+        showPanel(p, title);
+        if (graph.open) graphBar();
     }
     std::vector<GitFile> filesOf(const Row& r) const { return !r.title ? std::vector<GitFile>{r.file} : r.staged ? now.staged : now.open; }
     void panelEvent(int id, int what) {
@@ -759,6 +759,8 @@ struct Git {
         if (id == kPush) return push();
         if (id == kInit) return init();
         if (id == kAbort) return abortMerge();
+        if (id == kSkip) return resume(true);
+        if (id == kGraph) return showGraph();
         auto it = rows.find(id);
         if (it == rows.end()) return;
         Row r = it->second;
@@ -775,6 +777,7 @@ struct Git {
         if (isFolder(r.file) || isDir(abs)) return toast(baseName(r.file.path.substr(0, r.file.path.size() - isFolder(r.file))) + " is a repository of its own. Open it as a folder to see its changes");
         if (isPicture(abs)) return showChanges(abs);  // there are no lines to compare
         if (r.staged) return sidePage(r.file, true, true);
+        if (r.file.state == 'U' && exists(abs)) return openMerge(abs);
         if (r.file.state == '?' || r.file.state == 'U' || r.file.state == 'A') { if (exists(abs)) openFile(abs); else toast(baseName(abs) + " no longer exists"); return; }
         for (auto& g : now.staged) if (g.path == r.file.path) return sidePage(r.file, false, true);
         showChanges(abs, r.file.from);  // follows the typing
@@ -785,6 +788,11 @@ struct Git {
         if (!r.title) {
             if (r.file.state != '?') m.push_back({"Show Changes", "", "", [=, this] { openChanges(r); }});
             if (exists(abs)) m.push_back({"Open File", "", "", [=, this] { openFile(abs); }});
+            m.push_back({});
+        }
+        if (!r.title && r.file.state == 'U') {
+            m.push_back({"Use This Side for the Whole File\u2026", "", "", [=, this] { takeSide(r.file, false); }});
+            m.push_back({"Use the Other Side for the Whole File\u2026", "", "", [=, this] { takeSide(r.file, true); }});
             m.push_back({});
         }
         if (r.staged) m.push_back({r.title ? "Unstage All" : "Unstage", "", "", [=, this] { stage(files, false); }});
@@ -822,7 +830,7 @@ struct Git {
             else write("Unstaging", {"reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"}, pathList(files), then);
         };
         std::string open;
-        if (on) for (auto& g : files) if (g.state == 'U') if (auto t = readFile(top + "/" + g.path); t && !conflicts(contentLines(*t)).empty()) open += (open.empty() ? "" : ", ") + baseName(g.path);
+        if (on) for (auto& g : files) if (g.state == 'U') if (auto t = readFile(top + "/" + g.path); t && !findConflicts(contentLines(*t)).empty()) open += (open.empty() ? "" : ", ") + baseName(g.path);
         if (open.empty()) return go();
         ask(open + " still " + (open.find(',') == std::string::npos ? "has" : "have") + " conflict markers. Stage anyway?", "Staging tells git that the conflict is solved.", "Stage Anyway", go);
     }
@@ -857,8 +865,10 @@ struct Git {
     void commit() {
         if (!repo) return toast("This folder is not in a git repository");
         std::string text = trim(message);
-        if (now.staged.empty() && now.open.empty() && !merging) return toast("There is nothing to commit");
+        const bool merging = doing == "merge";
+        if (now.staged.empty() && now.open.empty() && doing.empty()) return toast("There is nothing to commit");
         for (auto& g : now.open) if (g.state == 'U') return toast(baseName(g.path) + " has a conflict. Solve it and stage the file first", true);
+        if (!doing.empty() && !merging) return resume(false);
         if (text.empty() && !merging) { nib_command("workbench.view.scm.show", 23); return toast("Write a message for the commit first"); }
         auto run = [=, this] {
             Lines args = {"commit", "-F", "-"};
@@ -924,49 +934,635 @@ struct Git {
     void createBranch() {
         if (!repo) return toast("This folder is not in a git repository");
         const std::string title = "Name of the new branch, from " + (now.branch.empty() ? "here" : now.branch);
-        nib_prompt(waitFor([this](int, std::string name) {
+        askName(title, "", [this](std::string name) { write("Creating the branch", {"switch", "-c", name}, "", [=] { toast("On the new branch " + name); }, false); });
+    }
+    static std::string title1(const std::string& s) { return s == "merge" ? "Merge" : s == "rebase" ? "Rebase" : s == "revert" ? "Revert" : "Cherry-Pick"; }
+    // For commands that stop where two sides changed the same lines
+    std::function<bool(std::string)> stopped(const std::string& what) {
+        return [=, this](std::string out) {
+            if (what == "cherry-pick" && out.find("is now empty") != std::string::npos) {
+                start(gitWriteArgs({"cherry-pick", "--skip"}, false), top, "", [this](int, std::string) { refresh(); }, 60000, true);
+                toast("This branch already has these changes");
+                return true;
+            }
+            if (out.find("CONFLICT") == std::string::npos && out.find("needs merge") == std::string::npos && !(what == "merge" && exists(gitDir + "/MERGE_HEAD"))) return false;
+            nib_reload(0);
+            command("workbench.view.scm.show");
+            toast("The " + what + " has conflicts. Solve them in the files marked with !, stage these and " + (what == "merge" ? "commit" : what == "stash" ? "drop the stash" : "continue"), true);
+            return true;
+        };
+    }
+    static void command(const std::string& id) { kit::command(id); }
+    bool free() {
+        if (!repo) toast("This folder is not in a git repository");
+        else if (!doing.empty()) toast("A " + doing + " is not finished yet. " + (doing == "merge" ? "Commit" : "Continue") + " it or give it up first");
+        return repo && doing.empty();
+    }
+    // Commands that change the files on the disk
+    void act(const std::string& label, Lines args, const std::string& say, const std::string& what = "") {
+        auto go = [=, this] { write(label, args, "", [=] { nib_reload(0); toast(say); }, false, what.empty() ? nullptr : stopped(what)); };
+        if (auto u = unsaved(); !u.empty()) return ask(u + " unsaved edits", "Save them first if they should not get into the way.", "Continue", go);
+        go();
+    }
+    void merge(const std::string& name) { if (free()) act("Merging", {"merge", "--no-edit", name}, "Merged " + name, "merge"); }
+    void mergeBranch() {
+        if (!free()) return;
+        pickOther("Merge into " + here(), [this](const Branch& b) { merge(b.name); });
+    }
+    void rebaseBranch() {
+        if (!free()) return;
+        pickOther("Put the commits of " + here() + " on top of", [this](const Branch& b) { rebase("", b.name); });
+    }
+    std::string here() const { return now.branch.empty() ? "the current commit" : now.branch; }
+    void pickOther(const std::string& title, std::function<void(const Branch&)> f) {
+        branches([=, this](std::vector<Branch> all) {
+            std::vector<Choice> list;
+            for (auto& b : all) if (!b.current) list.push_back({b.name, b.detail, b.remote ? "remote" : "", [=] { f(b); }});
+            if (list.empty()) return toast("There is no other branch");
+            choose(title, std::move(list));
+        });
+    }
+    void count(Lines revisions, std::function<void(int)> f) {  // -1: git does not know
+        revisions.insert(revisions.begin(), {"rev-list", "--count"});
+        git(top, revisions, [f](int st, std::string out) { f(st ? -1 : atoi(out.c_str())); });
+    }
+    // branch "" is the current one. Commits that others may have get new numbers, so that is asked about.
+    void rebase(const std::string& branch, const std::string& onto) {
+        if (!free()) return;
+        const std::string from = branch.empty() ? "HEAD" : branch, name = branch.empty() ? here() : branch;
+        auto go = [=, this] {
+            Lines args = {"rebase", onto};
+            if (!branch.empty()) args.push_back(branch);
+            act("Rebasing", args, name + " is on top of " + onto, "rebase");
+        };
+        count({onto + ".." + from}, [=, this](int all) {
+            if (all < 0) return toast("git cannot compare " + name + " with " + onto, true);
+            count({from, "--not", onto, "--remotes"}, [=, this](int own) {
+                if (all <= own) return go();
+                ask(plural(all - own, "commit") + " of " + name + (all - own == 1 ? " is" : " are") + " at the remote already. Rebase anyway?", "They are written anew and get new numbers. You then have to push with force, and everybody who works on this branch has to deal with it.", "Rebase", go);
+            });
+        });
+    }
+    void resume(bool skip) {
+        if (doing.empty()) return toast("There is nothing to continue");
+        if (doing == "merge") return commit();
+        if (!skip) for (auto& g : now.open) if (g.state == 'U') return toast(baseName(g.path) + " has a conflict. Solve it and stage the file first", true);
+        const std::string what = doing;
+        auto go = [=, this] { write(skip ? "Skipping" : "Continuing", {what, skip ? "--skip" : "--continue"}, "", [=] { nib_reload(0); toast("The " + what + " is done"); }, false, stopped(what)); };
+        if (skip) return ask("Skip this commit?", "Its changes are left out. What you solved for it is lost.", "Skip", go);
+        go();
+    }
+    void abortMerge() {
+        if (doing.empty()) return toast("There is no merge to give up");
+        const std::string what = doing;
+        ask("Give up the " + what + "?", "The files go back to how they were before it. What you solved so far is lost.", "Give Up the " + title1(what), [=, this] { write("Giving up the " + what, {what, "--abort"}, "", [=] { nib_reload(0); toast("The " + what + " was given up"); }, false); });
+    }
+    void askName(const std::string& title, const std::string& old, std::function<void(std::string)> f) {
+        nib_prompt(waitFor([=](int, std::string name) {
             name = trim(name);
             std::replace(name.begin(), name.end(), ' ', '-');
-            if (name.empty()) return;
-            if (name[0] == '-') return toast("A branch cannot begin with -");
-            write("Creating the branch", {"switch", "-c", name}, "", [=] { toast("On the new branch " + name); }, false);
-        }), title.data(), (uint32_t)title.size(), "", 0);
-    }
-    void mergeBranch() {
-        if (merging) return toast("A merge is not finished yet. Commit it or give it up first");
-        branches([this](std::vector<Branch> all) {
-            std::vector<Choice> list;
-            for (auto& b : all) if (!b.current) list.push_back({b.name, b.detail, b.remote ? "remote" : "", [=, this] {
-                auto go = [=, this] {
-                    write("Merging", {"merge", "--no-edit", b.name}, "", [=] { nib_reload(0); toast("Merged " + b.name); }, false, [=, this](std::string out) {
-                        if (out.find("CONFLICT") == std::string::npos && !exists(gitDir + "/MERGE_HEAD")) return false;
-                        nib_reload(0);
-                        nib_command("workbench.view.scm.show", 23);
-                        toast("The merge has conflicts. Solve them in the files marked with !, stage these and commit", true);
-                        return true;
-                    });
-                };
-                if (auto u = unsaved(); !u.empty()) return ask(u + " unsaved edits", "Save them first if they should not get into the way of the merge.", "Merge Anyway", go);
-                go();
-            }});
-            if (list.empty()) return toast("There is no other branch");
-            choose("Merge into " + (now.branch.empty() ? "the current commit" : now.branch), std::move(list));
-        });
+            if (name.empty() || name == old) return;
+            if (name[0] == '-') return toast("A name cannot begin with -");
+            f(name);
+        }), title.data(), (uint32_t)title.size(), old.data(), (uint32_t)old.size());
     }
     void deleteBranch() {
         branches([this](std::vector<Branch> all) {
             std::vector<Choice> list;
-            for (auto& b : all) if (!b.current && !b.remote) list.push_back({b.name, b.detail, "", [=, this] {
-                // -d refuses while there are commits that would be lost.
-                ask("Delete the branch " + b.name + "?", "Only here, not at the remote. git refuses if it has commits that are nowhere else.", "Delete Branch", [=, this] { write("Deleting the branch", {"branch", "-d", b.name}, "", [=] { toast("Deleted " + b.name); }, false); });
-            }});
+            for (auto& b : all) if (!b.current && !b.remote) list.push_back({b.name, b.detail, "", [=, this] { deleteBranch(b.name); }});
             if (list.empty()) return toast("There is no other branch here");
             choose("Delete a branch", std::move(list));
         });
     }
-    void abortMerge() {
-        if (!merging) return toast("There is no merge to give up");
-        ask("Give up the merge?", "The files go back to how they were before it. What you solved so far is lost.", "Give Up the Merge", [this] { write("Giving up the merge", {"merge", "--abort"}, "", [] { nib_reload(0); toast("The merge was given up"); }, false); });
+    void deleteBranch(const std::string& name) {
+        count({"refs/heads/" + name, "--not", "HEAD", "--exclude=" + name, "--branches", "--remotes", "--tags"}, [=, this](int lost) {
+            if (lost < 0) return toast("git cannot look at " + name, true);
+            ask(lost ? "Delete the branch " + name + " and lose " + plural(lost, "commit") + "?" : "Delete the branch " + name + "?",
+                lost ? (lost == 1 ? std::string("It is") : "They are") + " on no other branch and at no remote. Afterwards git only finds " + (lost == 1 ? "it" : "them") + " by number, and for some weeks." : "Only here, not at the remote. All of its commits are on other branches as well.",
+                lost ? "Delete and Lose " + plural(lost, "Commit") : "Delete Branch", [=, this] { write("Deleting the branch", {"branch", "-D", name}, "", [=] { toast("Deleted " + name); }, false); });
+        });
+    }
+    void reset(const std::string& hash, bool hard) {
+        if (!free()) return;
+        if (now.branch.empty()) return toast("Check out a branch first");
+        count({"HEAD", "--not", hash, "--exclude=" + now.branch, "--branches", "--remotes", "--tags"}, [=, this](int lost) {
+            size_t files = now.staged.size();
+            for (auto& g : now.open) files += g.state != '?';
+            std::string say = hard ? "The files become what they were at this commit." : "The files stay as they are. What came after this commit shows up as changes.";
+            if (hard && files) say += " Your uncommitted changes in " + plural(files, "file") + " are lost and cannot be brought back.";
+            if (lost > 0) say += " " + plural(lost, "commit") + (lost == 1 ? " is" : " are") + " on no other branch and at no remote. Afterwards git only finds " + (lost == 1 ? "it" : "them") + " by number, and for some weeks.";
+            ask("Move " + now.branch + " to " + hash.substr(0, 8) + (hard ? " and discard the changes?" : "?"), say, hard ? "Discard and Move" : "Move the Branch", [=, this] {
+                write("Resetting", {"reset", hard ? "--hard" : "--mixed", "-q", hash}, "", [=, this] { nib_reload(0); toast(now.branch + " is at " + hash.substr(0, 8)); }, false);
+            });
+        });
+    }
+    void stash() {
+        if (!free()) return;
+        if (now.staged.empty() && now.open.empty()) return toast("There are no changes to put away");
+        act("Stashing", {"stash", "push", "-u", "-q"}, "Put the changes away");
+    }
+    // Stashes are counted from the newest one, so where it is now is looked up. hash "": the newest one
+    void stashDo(const std::string& hash, const std::string& what) {
+        if (!free()) return;
+        git(top, {"stash", "list", "--format=%H"}, [=, this](int, std::string out) {
+            auto all = ::split(trim(out), '\n');
+            auto it = hash.empty() ? all.begin() : std::find(all.begin(), all.end(), hash);
+            if (it == all.end() || it->empty()) return toast("There is no stash");
+            const std::string name = "stash@{" + std::to_string(it - all.begin()) + "}";
+            if (what == "drop") return ask("Delete this stash?", "The changes in it are lost.", "Delete Stash", [=, this] { write("Deleting the stash", {"stash", "drop", "-q", name}, "", [] { toast("Deleted the stash"); }, false); });
+            act("Bringing back", {"stash", what, "-q", name}, "The changes are back", "stash");
+        });
+    }
+
+    // ------------------------------------------------------------ the merge editor
+
+    struct Sided {
+        Merge m{Lines{}};
+        std::string path, titles;
+        Lines ours, theirs, base;
+        int at = 0;
+        bool shown = false, finish = false;
+    };
+    std::map<NibDoc, Sided> sided;
+    std::string wantMerge;
+    void openMerge(const std::string& path) {
+        auto* d = byPath(path);
+        if (isNotebook(path) || (d && !sided.count(idOf(*d)) && findConflicts(d->c.now).empty())) {
+            openFile(path);
+            if (auto t = d && !isNotebook(path) ? readFile(path) : std::nullopt; t && info(idOf(*d), NIB_INFO_UNSAVED) != "1" && !findConflicts(contentLines(*t)).empty()) {
+                wantMerge = path;  // git has just written it, and the editor reads it again
+                return nib_reload(idOf(*d));
+            }
+            return toast(isNotebook(path) ? "Solve the conflicts of a notebook in its text, or choose one side for the whole file" : baseName(path) + " has no conflicts");
+        }
+        wantMerge = d ? "" : path;
+        openFile(path);
+        if (d) startMerge(idOf(*d));
+    }
+    void startMerge(NibDoc id) {
+        if (auto s = sided.find(id); s != sided.end()) { s->second.shown = true; return sendSides(id, s->second, true, s->second.at); }
+        std::string path = docs[id].path;
+        if (!repo || !startsWith(path, top + "/")) return toast(baseName(path) + " is not in the open repository");
+        if (findConflicts(docs[id].c.now).empty()) return toast(baseName(path) + " has no conflicts in its text. Choose a side for the whole file from its menu in Source Control");
+        const std::string rel = path.substr(top.size() + 1);
+        auto texts = std::make_shared<Lines>();
+        auto next = std::make_shared<std::function<void()>>();
+        *next = [=, this, weak = std::weak_ptr(next)] {
+            if (texts->size() < 3) return git(top, {"show", "--no-textconv", "--no-ext-diff", ":" + std::to_string(texts->size() + 1) + ":" + rel}, [=, keep = weak.lock()](int st, std::string out) { texts->push_back(st ? "" : out); (*keep)(); });
+            auto d = docs.find(id);
+            if (d == docs.end()) return;
+            auto signs = findConflicts(d->second.c.now);
+            if (signs.empty()) return;
+            Sided s;
+            s.m = Merge(d->second.c.now);
+            s.path = path;
+            if (!(*texts)[0].empty()) s.base = contentLines((*texts)[0]);
+            s.ours = contentLines((*texts)[1]); s.theirs = contentLines((*texts)[2]);
+            const std::string own = signs[0].ourName == "HEAD" && !now.branch.empty() ? now.branch : signs[0].ourName;
+            s.titles = "This side: " + own + "\nThe other side: " + signs[0].theirName;
+            s.shown = true;
+            sided[id] = std::move(s);
+            sendSides(id, sided[id], true, 0);
+        };
+        (*next)();
+    }
+    void sendSides(NibDoc id, const Sided& s, bool rows, int go = -1) {
+        if (!s.shown) return;
+        std::vector<NibSide> v;
+        Block text;
+        if (rows) for (auto& r : mergeRows(s.ours, s.theirs, s.base, docs[id].c.now, s.m)) v.push_back({r.left + 1, r.right + 1, r.part, (uint32_t)(r.leftNew | r.rightNew << 1), r.left < 0 ? NibText{} : text.add(s.ours[r.left]), r.right < 0 ? NibText{} : text.add(s.theirs[r.right])});
+        std::vector<NibBlock> b;
+        for (auto& p : s.m.parts) b.push_back({p.start, p.state | ((int)b.size() == go ? NIB_BLOCK_GO : 0)});
+        nib_sides(id, s.titles.data(), (uint32_t)s.titles.size(), v.data(), (uint32_t)v.size(), b.data(), (uint32_t)b.size(), text.s.data(), (uint32_t)text.s.size());
+    }
+    void sidesEvent(NibDoc id, int what, int block) {
+        auto i = sided.find(id);
+        auto d = docs.find(id);
+        if (i == sided.end() || d == docs.end()) return;
+        auto& s = i->second;
+        const int n = (int)s.m.parts.size();
+        auto put = [&](int from, int to, bool all) {  // sides for these parts, as one step
+            std::vector<NibEdit> edits;
+            Block text;
+            const Lines& l = d->second.c.now;
+            for (int k = from; k < to; k++) {
+                auto& p = s.m.parts[k];
+                const Lines want = !all ? s.m.chosen(k, what == NIB_SIDES_RIGHT) : what == NIB_SIDES_ALL_RIGHT ? p.theirs : p.ours;
+                std::string t;
+                for (auto& x : want) t += x + "\n";
+                NibRange r{{p.start, 0}, {p.end, 0}};
+                if (p.end >= (int)l.size()) {  // up to the very end, where no line break follows
+                    r.end = {(int)l.size() - 1, (int)l.back().size()};
+                    if (p.start >= (int)l.size()) { r.start = r.end; t = "\n" + t; }
+                    if (!t.empty() && !want.empty()) t.pop_back();
+                }
+                edits.push_back({r, text.add(t)});
+            }
+            nib_edit(id, nib_revision(id), edits.data(), (uint32_t)edits.size(), text.s.data(), (uint32_t)text.s.size());
+        };
+        if ((what == NIB_SIDES_LEFT || what == NIB_SIDES_RIGHT) && block >= 0 && block < n) { s.at = block; put(block, block + 1, false); }
+        else if (what == NIB_SIDES_ALL_LEFT || what == NIB_SIDES_ALL_RIGHT) put(0, n, true);
+        else if (what == NIB_SIDES_NEXT || what == NIB_SIDES_PREVIOUS) {
+            const int step = what == NIB_SIDES_NEXT ? 1 : n - 1;
+            int to = (s.at + step) % n;
+            if (s.m.open()) while (!(s.m.parts[to].state & Merge::Open)) to = (to + step) % n;  // the solved ones only once all are
+            s.at = to;
+            sendSides(id, s, false, to);
+        } else if (what == NIB_SIDES_DONE) {
+            if (int open = s.m.open()) return toast(plural(open, "conflict") + (open == 1 ? " is" : " are") + " left");
+            if (info(id, NIB_INFO_UNSAVED) != "1") return finished(s);
+            s.finish = true;
+            command("workbench.action.files.save");
+        } else if (what == NIB_SIDES_CLOSED) { s.shown = false; nib_sides(id, "", 0, nullptr, 0, nullptr, 0, "", 0); }
+    }
+    void finished(Sided& s) {
+        s.finish = false;
+        const std::string path = s.path;
+        std::vector<GitFile> file;
+        size_t others = 0;
+        for (auto& g : now.open) if (g.state == 'U') { if (top + "/" + g.path == path) file.push_back(g); else others++; }
+        if (file.empty()) return toast(baseName(path) + " has no conflict any more");
+        stage(file, true, [=, this] { toast(baseName(path) + " is solved. " + (others ? plural(others, "more file") + (others == 1 ? " has" : " have") + " conflicts" : doing == "merge" ? "Commit to finish the merge" : "Continue the " + doing + " in Source Control")); });
+    }
+    void takeSide(const GitFile& g, bool other) {
+        ask(std::string("Use ") + (other ? "the other side" : "this side") + " for all of " + baseName(g.path) + "?", "What you solved in it so far is lost, and what the " + std::string(other ? "first" : "other") + " side changed is left out.", "Use It", [=, this] {
+            auto done = [=, this] {
+                if (auto* d = byPath(top + "/" + g.path); d && exists(d->path)) nib_reload(idOf(*d)); else nib_reload(0);
+                toast(baseName(g.path) + " is solved");
+            };
+            write("Solving", {"checkout", other ? "--theirs" : "--ours", "--", g.path}, "", [=, this] { write("Staging", {"add", "--", g.path}, "", done); }, true, [=, this](std::string out) {
+                if (out.find("does not have") == std::string::npos) return false;
+                write("Solving", {"rm", "-q", "--", g.path}, "", done);  // that side deleted it
+                return true;
+            });
+        });
+    }
+
+    // ------------------------------------------------------------ the graph
+
+    struct Ref { int kind; std::string id, name, hash, upstream; int ahead = 0, behind = 0; bool here = false, gone = false; };
+    struct {
+        bool open = false, loading = false, again = false, show = false, more = false;
+        int most = 3000, seq = 0;
+        std::string known, chosen, head;  // known: what is shown was made from this
+        std::vector<GraphCommit> commits;
+        std::vector<Ref> refs;
+        Lines files;  // of the chosen commit
+        std::vector<Row> work;
+    } graph;
+    const Ref* ref(const std::string& id) const { for (auto& r : graph.refs) if (r.id == id) return &r; return nullptr; }
+    const GraphCommit* commitOf(const std::string& hash) const { for (auto& c : graph.commits) if (c.hash == hash) return &c; return nullptr; }
+    static std::pair<std::string, std::string> remoteOf(const std::string& name) { size_t i = name.find('/'); return {name.substr(0, i), i == std::string::npos ? "" : name.substr(i + 1)}; }
+    void showGraph() {
+        if (!repo) return toast("This folder is not in a git repository");
+        graph.open = true;
+        loadGraph(true);
+    }
+    void loadGraph(bool show) {
+        graph.show |= show;
+        if (graph.loading) { graph.again = true; return; }
+        graph.loading = true;
+        const std::string where = top;
+        git(where, {"for-each-ref", "--format=%(refname)%1f%(refname:short)%1f%(objectname)%1f%(*objectname)%1f%(HEAD)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(symref)", "refs/heads", "refs/remotes", "refs/tags"}, [=, this](int, std::string refs) {
+            git(where, {"stash", "list", "--format=%H%x1f%P%x1f%gs"}, [=, this](int st, std::string stashes) {
+                if (st) stashes.clear();
+                git(where, {"rev-parse", "--verify", "-q", "HEAD"}, [=, this](int st, std::string head) {
+                    head = st ? "" : trim(head);
+                    const std::string known = where + refs + stashes + head + std::to_string(graph.most) + "/" + std::to_string(now.staged.size() + now.open.size());
+                    auto end = [this] { graph.loading = false; if (graph.again) { graph.again = false; loadGraph(false); } };
+                    if (where != top) { graph.again = true; return end(); }
+                    if (known == graph.known && !graph.show) return end();
+                    const int most = graph.most;
+                    Lines args = {"log", "--date-order", "-n", std::to_string(most + 1), kGraphFormat, "--branches", "--remotes", "--tags"};
+                    if (!head.empty()) args.push_back("HEAD");
+                    for (auto& l : ::split(stashes, '\n')) if (l.size() > 40) args.push_back(l.substr(0, l.find('\x1f')));
+                    args.push_back("--");
+                    git(where, args, [=, this](int st, std::string out) {
+                        if (where != top) graph.again = true;
+                        else if (st && !head.empty()) toast("git cannot list the commits", true);
+                        else { graph.known = known; graph.head = head; readGraph(refs, stashes, parseGraph(out), most); }
+                        end();
+                    });
+                });
+            });
+        });
+    }
+    void readGraph(const std::string& refs, const std::string& stashes, std::vector<GraphCommit> commits, int most) {
+        graph.refs.clear();
+        for (auto& l : ::split(refs, '\n')) {
+            auto x = ::split(l, '\x1f');
+            if (x.size() < 8 || !x[7].empty()) continue;
+            Ref r;
+            r.kind = startsWith(x[0], "refs/heads/") ? NIB_NAME_BRANCH : startsWith(x[0], "refs/remotes/") ? NIB_NAME_REMOTE : NIB_NAME_TAG;
+            r.id = x[0]; r.name = x[0].substr(r.kind == NIB_NAME_BRANCH ? 11 : r.kind == NIB_NAME_REMOTE ? 13 : 10);
+            r.hash = x[3].empty() ? x[2] : x[3]; r.here = x[4] == "*"; r.upstream = x[5];
+            if (size_t i = x[6].find("ahead "); i != std::string::npos) r.ahead = atoi(x[6].c_str() + i + 6);
+            if (size_t i = x[6].find("behind "); i != std::string::npos) r.behind = atoi(x[6].c_str() + i + 7);
+            r.gone = x[6] == "gone";
+            graph.refs.push_back(std::move(r));
+        }
+        // The current branch first, then branches, remotes and tags
+        std::stable_sort(graph.refs.begin(), graph.refs.end(), [](auto& a, auto& b) { return a.here != b.here ? a.here : a.kind < b.kind; });
+        graph.more = (int)commits.size() > most;
+        if (graph.more) commits.resize(most);
+        // git keeps a stash as a commit with one more for the index and one for new files. Those two would only confuse.
+        std::set<std::string> hidden, stashed;
+        std::map<std::string, std::string> said;
+        for (auto& l : ::split(stashes, '\n')) {
+            auto x = ::split(l, '\x1f');
+            if (x.size() < 3) continue;
+            stashed.insert(x[0]);
+            said[x[0]] = x[2];
+            auto p = ::split(x[1], ' ');
+            for (size_t i = 1; i < p.size(); i++) hidden.insert(p[i]);
+            graph.refs.push_back({NIB_NAME_STASH, "stash:" + x[0], "stash", x[0], ""});
+        }
+        std::erase_if(commits, [&](auto& c) { return hidden.count(c.hash) > 0; });
+        for (auto& c : commits) if (stashed.count(c.hash)) { c.parents.resize(std::min<size_t>(1, c.parents.size())); c.subject = said[c.hash]; }
+        if (size_t n = now.staged.size() + now.open.size()) {
+            GraphCommit c;
+            c.hash = "work"; c.subject = "Uncommitted changes in " + plural(n, "file");
+            if (!graph.head.empty()) c.parents = {graph.head};
+            commits.insert(commits.begin(), std::move(c));
+        }
+        graph.commits = std::move(commits);
+
+        auto lanes = layLanes(graph.commits, graph.more);
+        std::vector<NibPoint> points;
+        std::vector<NibLine> lines;
+        std::vector<NibName> names;
+        Block text;
+        std::map<std::string, std::vector<const Ref*>> at;
+        for (auto& r : graph.refs) at[r.hash].push_back(&r);
+        const long long t = time(nullptr);
+        const std::string go = !graph.show || !graph.chosen.empty() || graph.commits.empty() ? "" : graph.commits[0].hash == "work" ? "work" : graph.head;  // where to begin
+        for (int i = 0; i < (int)graph.commits.size(); i++) {
+            auto& c = graph.commits[i];
+            const bool work = c.hash == "work", here = c.hash == graph.head, stash = stashed.count(c.hash);
+            points.push_back({text.add(c.hash), text.add(c.subject.empty() ? "(no message)" : c.subject), text.add(c.author), text.add(work ? "" : timeAgo(c.time, t)), text.add(work ? "" : c.hash + " " + c.mail), lanes.lane[i], (uint16_t)lanes.colour[i],
+                (uint16_t)((work || stash ? NIB_POINT_HOLLOW : 0) | (c.parents.size() > 1 ? NIB_POINT_SMALL : 0) | (here ? NIB_POINT_HERE : 0) | (go == c.hash ? NIB_POINT_GO : 0))});
+            if (auto f = at.find(c.hash); f != at.end()) for (auto* r : f->second)
+                names.push_back({i, (uint16_t)r->kind, r->here, text.add(r->id), text.add(r->name + (r->ahead ? " \u2191" + std::to_string(r->ahead) : "") + (r->behind ? " \u2193" + std::to_string(r->behind) : ""))});
+        }
+        for (auto& l : lanes.lines) lines.push_back({l.row, l.from, l.to, l.colour});
+        const std::string title = "Commit Graph";
+        nib_graph(title.data(), (uint32_t)title.size(), points.data(), (uint32_t)points.size(), lines.data(), (uint32_t)lines.size(), names.data(), (uint32_t)names.size(), text.s.data(), (uint32_t)text.s.size(), (graph.show ? NIB_GRAPH_OPEN : 0) | (graph.more ? NIB_GRAPH_MORE : 0));
+        graph.show = false;
+        graphBar();
+        if (graph.chosen == "work" || (!graph.chosen.empty() && !commitOf(graph.chosen))) about(graph.chosen);
+    }
+    static void sendParts(int where, const Parts& p) { nib_about(where, p.v.data(), (uint32_t)p.v.size(), p.text.s.data(), (uint32_t)p.text.s.size()); }
+    void graphBar() {
+        Parts p;
+        unsigned off = busy.empty() ? 0 : NIB_PART_OFF;
+        if (!busy.empty()) p.add(NIB_PART_NOTE, 0, busy + "\u2026", 0, NIB_ACCENT);
+        else if (!doing.empty()) {
+            p.add(NIB_PART_NOTE, 0, "A " + doing + " is not finished", 0, NIB_WARNING);
+            p.add(NIB_PART_BUTTON, kCommit, doing == "merge" ? "Commit the Merge" : "Continue", NIB_PART_STRONG);
+            p.add(NIB_PART_BUTTON, kAbort, "Give Up\u2026");
+        }
+        p.add(NIB_PART_BUTTON, kFetch, "Fetch", off);
+        if (!doing.empty()) off = NIB_PART_OFF;  // first things first
+        p.add(NIB_PART_BUTTON, kPull, "Pull" + (now.behind ? " \u2193" + std::to_string(now.behind) : ""), off | (now.behind ? NIB_PART_STRONG : 0));
+        p.add(NIB_PART_BUTTON, kPush, "Push" + (now.ahead ? " \u2191" + std::to_string(now.ahead) : ""), off | (now.ahead ? NIB_PART_STRONG : 0));
+        p.add(NIB_PART_BUTTON, kBranch, "New Branch", off);
+        p.add(NIB_PART_BUTTON, kStash, "Stash", off | (now.staged.empty() && now.open.empty() ? NIB_PART_OFF : 0));
+        const bool any = std::any_of(graph.refs.begin(), graph.refs.end(), [](auto& r) { return r.kind == NIB_NAME_STASH; });
+        p.add(NIB_PART_BUTTON, kPop, "Bring Back", off | (any ? 0 : NIB_PART_OFF));
+        sendParts(0, p);
+    }
+    // What stands beside the graph
+    void about(const std::string& hash) {
+        graph.chosen = hash;
+        const int seq = ++graph.seq;
+        if (hash == "work") {
+            Parts p;
+            graph.work.clear();
+            p.add(NIB_PART_NOTE, 0, "Uncommitted changes", NIB_PART_STRONG);
+            p.add(NIB_PART_BUTTON, kCommit, "Commit\u2026", NIB_PART_STRONG);
+            for (bool st : {true, false}) {
+                auto& files = st ? now.staged : now.open;
+                if (files.empty()) continue;
+                p.add(NIB_PART_HEADING, 0, st ? "Staged Changes" : "Changes");
+                for (auto& g : files) {
+                    auto& r = p.add(NIB_PART_ITEM, kFiles + (int)graph.work.size(), baseName(isFolder(g) ? g.path.substr(0, g.path.size() - 1) : g.path), NIB_PART_MENU | (g.state == 'D' ? NIB_PART_STRUCK : 0), colourOf(g.state));
+                    r.detail = p.text.add(g.path.find('/') == std::string::npos || isFolder(g) ? "" : dirName(g.path));
+                    r.tag = p.text.add(tagOf(g.state));
+                    graph.work.push_back({false, st, g});
+                }
+            }
+            return sendParts(1, p);
+        }
+        auto* c = commitOf(hash);
+        if (!c) return sendParts(1, {});
+        git(top, {"show", "--no-notes", "-m", "--first-parent", "--no-ext-diff", "--name-status", "-M", "-z", "--format=%B%x1e", hash, "--"}, [=, this, c = *c](int st, std::string out) {
+            if (seq != graph.seq || st) return;
+            const size_t cut = out.find('\x1e');
+            std::string body = trim(out.substr(0, cut)), subject = body.substr(0, body.find('\n'));
+            body = subject.size() < body.size() ? trim(body.substr(subject.size())) : "";
+            Parts p;
+            const std::string kind = c.parents.size() > 1 ? "Merge of " + c.parents[1].substr(0, 8) + kDot : "";
+            p.add(NIB_PART_NOTE, 0, subject.empty() ? "(no message)" : subject, NIB_PART_STRONG);
+            if (!body.empty()) p.add(NIB_PART_NOTE, 0, body, 0, NIB_MUTED);
+            p.add(NIB_PART_NOTE, 0, c.author + kDot + timeAgo(c.time, time(nullptr)), 0, NIB_MUTED);
+            p.add(NIB_PART_NOTE, 0, kind + timeText(c.time) + kDot + hash.substr(0, 10), 0, NIB_FAINT);
+            p.add(NIB_PART_BUTTON, kAll, "Show All Changes");
+            graph.files.clear();
+            auto f = cut == std::string::npos ? Lines{} : ::split(out.substr(cut + 1), '\0');
+            std::vector<std::pair<char, std::string>> files;
+            for (size_t i = 0; i < f.size(); i++) {
+                std::string s = trim(f[i]);
+                if (s.empty() || i + 1 >= f.size()) continue;
+                const bool two = s[0] == 'R' || s[0] == 'C';
+                i += two ? 2 : 1;
+                if (i < f.size()) files.push_back({s[0] == 'T' ? 'M' : s[0], f[i]});
+            }
+            if (files.empty()) p.add(NIB_PART_NOTE, 0, "No files changed", 0, NIB_MUTED);
+            else {
+                auto& h = p.add(NIB_PART_HEADING, 0, files.size() == 1 ? "File" : "Files");
+                h.tag = p.text.add(std::to_string(files.size()));
+            }
+            for (auto& [s, path] : files) {
+                auto& r = p.add(NIB_PART_ITEM, kFiles + (int)graph.files.size(), baseName(path), NIB_PART_MENU | (s == 'D' ? NIB_PART_STRUCK : 0), colourOf(s));
+                r.detail = p.text.add(path.find('/') == std::string::npos ? "" : dirName(path));
+                r.tag = p.text.add(std::string(1, s));
+                graph.files.push_back(path);
+                if (graph.files.size() >= 5000) break;
+            }
+            sendParts(1, p);
+        });
+    }
+    void newBranch(const std::string& hash) {
+        askName("Name of the new branch at " + hash.substr(0, 8), "", [=, this](std::string name) { change("Creating the branch", {"switch", "-c", name, hash}, "On the new branch " + name); });
+    }
+    void newTag(const std::string& hash) {
+        askName("Name of the new tag at " + hash.substr(0, 8), "", [=, this](std::string name) { write("Creating the tag", {"tag", name, hash}, "", [=] { toast("Created the tag " + name); }, false); });
+    }
+    void checkOut(const Ref& r) {
+        if (r.kind != NIB_NAME_STASH && !free()) return;
+        if (r.here) return toast("You are on " + r.name + " already");
+        if (r.kind == NIB_NAME_BRANCH) return change("Switching", {"switch", r.name}, "On branch " + r.name);
+        if (r.kind == NIB_NAME_REMOTE) {
+            const std::string own = remoteOf(r.name).second;
+            if (ref("refs/heads/" + own)) return change("Switching", {"switch", own}, "On branch " + own);
+            return change("Switching", {"switch", "--track", r.name}, "On branch " + own);
+        }
+        if (r.kind == NIB_NAME_TAG) detach(r.hash, r.name);
+        else showCommit(top, r.hash, "", 0);
+    }
+    void detach(const std::string& hash, const std::string& name) {
+        if (free()) change("Checking out", {"switch", "--detach", hash}, "At " + name + ", on no branch. Create one before you commit");
+    }
+    void pushTo(const std::string& branch, const std::string& to, bool track) {  // to: remote/branch
+        auto [remote, name] = remoteOf(to);
+        Lines args = {"push"};
+        if (track) args.push_back("-u");
+        args.insert(args.end(), {remote, "refs/heads/" + branch + ":refs/heads/" + name});
+        write("Pushing", args, "", [=] { toast("Pushed " + branch); }, false);
+    }
+    std::string someRemote() const { for (auto& r : graph.refs) if (r.kind == NIB_NAME_REMOTE && startsWith(r.name, "origin/")) return "origin"; for (auto& r : graph.refs) if (r.kind == NIB_NAME_REMOTE) return remoteOf(r.name).first; return "origin"; }
+    void nameMenu(const std::string& id) {
+        auto* found = ref(id);
+        if (!found) return;
+        const Ref r = *found;
+        std::vector<Choice> m;
+        const std::string cur = here();
+        auto add = [&](const std::string& label, std::function<void()> f) { m.push_back({label, "", "", std::move(f)}); };
+        auto copy = [&] { add("Copy Name", [=] { nib_copy(r.name.data(), (uint32_t)r.name.size()); }); };
+        if (r.kind == NIB_NAME_STASH) {
+            add("Bring Back and Delete the Stash", [=, this] { stashDo(r.hash, "pop"); });
+            add("Bring Back and Keep the Stash", [=, this] { stashDo(r.hash, "apply"); });
+            add("Show Changes", [=, this] { showCommit(top, r.hash, "", 0); });
+            m.push_back({});
+            add("Delete Stash\u2026", [=, this] { stashDo(r.hash, "drop"); });
+            return choose("", std::move(m), true);
+        }
+        if (!r.here) {
+            add("Check Out " + r.name, [=, this] { checkOut(r); });
+            m.push_back({});
+            add("Merge into " + cur, [=, this] { merge(r.name); });
+            add("Rebase " + cur + " onto " + r.name, [=, this] { rebase("", r.name); });
+            m.push_back({});
+        }
+        if (r.kind == NIB_NAME_BRANCH) {
+            const bool up = !r.upstream.empty() && !r.gone;
+            if (r.here) add("Pull", [=, this] { pull(); });
+            else if (up && r.behind && !r.ahead) add("Pull " + r.name, [=, this] { auto [remote, name] = remoteOf(r.upstream); write("Pulling", {"fetch", remote, "refs/heads/" + name + ":refs/heads/" + r.name}, "", [=] { toast(r.name + " is up to date with the remote"); }, false); });
+            add("Push " + r.name, [=, this] { pushTo(r.name, up ? r.upstream : someRemote() + "/" + r.name, !up); });
+            if (up && r.ahead && r.behind) add("Push with Force\u2026", [=, this] {
+                ask("Replace " + r.upstream + " with your " + r.name + "?", plural(r.behind, "commit") + " there " + (r.behind == 1 ? "is" : "are") + " not in yours and will be gone from the remote. git refuses if somebody pushed since you last fetched.", "Push with Force", [=, this] {
+                    auto [remote, name] = remoteOf(r.upstream);
+                    write("Pushing", {"push", "--force-with-lease", remote, "refs/heads/" + r.name + ":refs/heads/" + name}, "", [=] { toast("Pushed " + r.name); }, false);
+                });
+            });
+            m.push_back({});
+            add("Rename\u2026", [=, this] { askName("New name for " + r.name, r.name, [=, this](std::string name) { write("Renaming", {"branch", "-m", r.name, name}, "", [=] { toast(r.name + " is now " + name); }, false); }); });
+            if (!r.here) add("Delete " + r.name + "\u2026", [=, this] { deleteBranch(r.name); });
+        } else if (r.kind == NIB_NAME_REMOTE) {
+            add("Delete at the Remote\u2026", [=, this] {
+                auto [remote, name] = remoteOf(r.name);
+                ask("Delete " + name + " at " + remote + "?", "It is gone for everybody who uses this remote. Branches on this computer stay.", "Delete at the Remote", [=, this] { write("Deleting the branch", {"push", remote, "--delete", "refs/heads/" + name}, "", [=] { toast("Deleted " + r.name); }, false); });
+            });
+        } else {
+            add("Push Tag to " + someRemote(), [=, this] { write("Pushing", {"push", someRemote(), "refs/tags/" + r.name}, "", [=] { toast("Pushed " + r.name); }, false); });
+            add("Delete Tag\u2026", [=, this] { ask("Delete the tag " + r.name + "?", "Only here, not at the remote.", "Delete Tag", [=, this] { write("Deleting the tag", {"tag", "-d", r.name}, "", [=] { toast("Deleted " + r.name); }, false); }); });
+        }
+        m.push_back({});
+        copy();
+        choose("", std::move(m), true);
+    }
+    void commitMenu(const std::string& hash) {
+        std::vector<Choice> m;
+        auto add = [&](const std::string& label, std::function<void()> f) { m.push_back({label, "", "", std::move(f)}); };
+        if (hash == "work") {
+            add("Commit\u2026", [] { command("workbench.view.scm.show"); });
+            add("Stash Changes", [this] { stash(); });
+            add("Show All Changes", [this] { showAllChanges(); });
+            return choose("", std::move(m), true);
+        }
+        auto* found = commitOf(hash);
+        if (!found) return;
+        const GraphCommit c = *found;
+        for (auto& r : graph.refs) if (r.kind == NIB_NAME_STASH && r.hash == hash) return nameMenu(r.id);
+        const std::string cur = here(), brief = hash.substr(0, 8);
+        const Lines first = c.parents.size() > 1 ? Lines{"-m", "1"} : Lines{};  // of a merge: against the branch it went into
+        auto with = [&](Lines a) { a.insert(a.end(), first.begin(), first.end()); a.push_back(hash); return a; };
+        add("Show All Changes", [=, this] { showCommit(top, hash, "", 0); });
+        m.push_back({});
+        if (hash != graph.head) add("Check Out This Commit", [=, this] { detach(hash, brief); });
+        add("Create Branch Here\u2026", [=, this] { newBranch(hash); });
+        add("Create Tag Here\u2026", [=, this] { newTag(hash); });
+        m.push_back({});
+        if (hash != graph.head) {
+            add("Merge into " + cur, [=, this] { merge(hash); });
+            add("Rebase " + cur + " onto This", [=, this] { rebase("", hash); });
+            add("Cherry-Pick onto " + cur, [=, this, a = with({"cherry-pick"})] { if (free()) act("Cherry-picking", a, "Copied " + brief + " onto " + here(), "cherry-pick"); });
+        }
+        add("Revert on " + cur, [=, this, a = with({"revert", "--no-edit"})] { if (free()) act("Reverting", a, "Reverted " + brief, "revert"); });
+        if (!now.branch.empty() && hash != graph.head) {
+            m.push_back({});
+            add("Move " + cur + " Here, Keep the Changes\u2026", [=, this] { reset(hash, false); });
+            add("Move " + cur + " Here, Discard the Changes\u2026", [=, this] { reset(hash, true); });
+        }
+        m.push_back({});
+        add("Copy Commit Number", [=] { nib_copy(hash.data(), (uint32_t)hash.size()); });
+        add("Copy Message", [=] { nib_copy(c.subject.data(), (uint32_t)c.subject.size()); });
+        choose("", std::move(m), true);
+    }
+    void dropped(const std::string& from, const std::string& to) {
+        auto *x = ref(from), *y = ref(to);
+        if (!x || !y || !free()) return;
+        const Ref a = *x, b = *y;
+        if (a.kind == NIB_NAME_STASH || b.kind == NIB_NAME_STASH || b.kind == NIB_NAME_TAG) return toast("A " + std::string(a.kind == NIB_NAME_STASH ? "stash" : "branch") + " can only be dropped on a branch, and not on a tag or stash");
+        std::vector<Choice> m;
+        if (b.kind == NIB_NAME_BRANCH) m.push_back({"Merge " + a.name + " into " + b.name, "", "", [=, this] {
+            if (b.here) return merge(a.name);
+            auto go = [=, this] { write("Switching", {"switch", b.name}, "", [=, this] { nib_reload(0); act("Merging", {"merge", "--no-edit", a.name}, "Merged " + a.name + " into " + b.name, "merge"); }, false); };
+            if (auto u = unsaved(); !u.empty()) return ask(u + " unsaved edits", "They stay in the editor, on top of the files of the other branch.", "Continue", go);
+            go();
+        }});
+        if (a.kind == NIB_NAME_BRANCH) {
+            m.push_back({"Rebase " + a.name + " onto " + b.name, "", "", [=, this] { rebase(a.here ? "" : a.name, b.name); }});
+            if (b.kind == NIB_NAME_REMOTE) m.push_back({"Push " + a.name + " to " + b.name, "", "", [=, this] { pushTo(a.name, b.name, false); }});
+        }
+        if (m.empty()) return toast(a.name + " cannot be put onto " + b.name + ". Check it out first");
+        choose("", std::move(m), true);
+    }
+    void graphEvent(int what, int part, const std::string& id) {
+        if (what == NIB_GRAPH_CHOSEN) return about(id);
+        if (what == NIB_GRAPH_CLOSED) { graph.open = false; graph.known.clear(); graph.chosen.clear(); graph.most = 3000; graph.seq++; return; }
+        if (what == NIB_GRAPH_LOAD) { if (graph.more && graph.most < 400000) { graph.most *= 4; loadGraph(false); } return; }
+        if (what == NIB_GRAPH_DO) { if (id == "work") showAllChanges(); else showCommit(top, id, "", 0); return; }
+        if (what == NIB_GRAPH_MENU) return commitMenu(id);
+        if (what == NIB_GRAPH_NAME_MENU) return nameMenu(id);
+        if (what == NIB_GRAPH_NAME_DO) { if (auto* r = ref(id)) { const Ref copy = *r; checkOut(copy); } return; }
+        if (what == NIB_GRAPH_DROP) { size_t i = id.find('\n'); if (i != std::string::npos) dropped(id.substr(0, i), id.substr(i + 1)); return; }
+        // Buttons above and beside it, and the files of the chosen commit
+        if (part >= kFiles) {
+            const size_t i = part - kFiles;
+            if (graph.chosen == "work") {
+                if (i >= graph.work.size()) return;
+                const Row r = graph.work[i];
+                if (what == NIB_GRAPH_PART_MENU) menu(r, {r.file}); else openChanges(r);
+                return;
+            }
+            if (i >= graph.files.size()) return;
+            const std::string path = graph.files[i], abs = top + "/" + path, hash = graph.chosen;
+            if (what != NIB_GRAPH_PART_MENU) return showCommit(top, hash, path, 0);
+            std::vector<Choice> m = {{"Show Changes", "", "", [=, this] { showCommit(top, hash, path, 0); }}};
+            if (exists(abs)) { m.push_back({"Open File", "", "", [=, this] { openFile(abs); }}); m.push_back({"File History\u2026", "", "", [=, this] { history(abs); }}); }
+            return choose("", std::move(m), true);
+        }
+        if (what != NIB_GRAPH_PART) return;
+        if (part == kAll) showCommit(top, graph.chosen, "", 0);
+        else if (part == kCommit) { if (doing.empty()) command("workbench.view.scm.show"); else resume(false); }
+        else if (part == kAbort) abortMerge();
+        else if (part == kFetch) write("Fetching", {"fetch", "--all"}, "", [] { toast("Fetched"); }, false);
+        else if (part == kPull) pull();
+        else if (part == kPush) push();
+        else if (part == kBranch) createBranch();
+        else if (part == kStash) stash();
+        else if (part == kPop) stashDo("", "pop");
     }
 
     // ------------------------------------------------------------ events
@@ -997,6 +1593,11 @@ struct Git {
         else if (id == "git.merge") mergeBranch();
         else if (id == "git.deleteBranch") deleteBranch();
         else if (id == "git.mergeAbort") abortMerge();
+        else if (id == "git.graph") showGraph();
+        else if (id == "git.rebase") rebaseBranch();
+        else if (id == "git.stash") stash();
+        else if (id == "git.stashPop") stashDo("", "pop");
+        else if (id == "git.openMergeEditor") { if (needsFile()) openMerge(path); }
         else if (id == "git.push") push();
         else if (id == "git.pull") pull();
         else if (id == "git.fetch") write("Fetching", {"fetch"}, "", [] { toast("Fetched"); }, false);
@@ -1044,6 +1645,8 @@ struct Git {
             case NIB_FOLDER:
                 root = info(0, NIB_INFO_FOLDER);
                 ids.clear();
+                sided.clear();
+                graph.known.clear();
                 clear(false);
                 refresh();
                 break;
@@ -1056,22 +1659,32 @@ struct Git {
                 if (d.hasBase) compare(e.doc, d);
                 markConflicts(e.doc, d);
                 update(e.doc);
+                if (!path.empty() && path == wantMerge) { wantMerge.clear(); startMerge(e.doc); }
                 break;
             }
-            case NIB_DOC_CLOSE: docs.erase(e.doc); break;
+            case NIB_DOC_CLOSE: docs.erase(e.doc); sided.erase(e.doc); break;
             case NIB_DOC_CHANGE: {
                 if (it == docs.end()) break;
                 auto& d = it->second;
                 int at = e.range.start.line, n = e.range.end.line - at;
                 Lines fresh = n > 0 ? ::split(filled([&](char* o, uint32_t r) { return nib_text(e.doc, at, n, o, r); }), '\n') : Lines{};
                 if (at + e.a > (int)d.c.now.size()) break;
+                auto m = sided.find(e.doc);
+                if (m != sided.end()) m->second.m.changed(d.c.now, at, e.a, fresh);
                 d.c.now.erase(d.c.now.begin() + at, d.c.now.begin() + at + e.a);
                 d.c.now.insert(d.c.now.begin() + at, std::make_move_iterator(fresh.begin()), std::make_move_iterator(fresh.end()));
+                if (m != sided.end()) { m->second.m.settle(d.c.now); sendSides(e.doc, m->second, false); }
+                else if (!d.path.empty() && d.path == wantMerge && !findConflicts(d.c.now).empty()) { wantMerge.clear(); startMerge(e.doc); }
                 if (d.hasBase) compare(e.doc, d);
                 markConflicts(e.doc, d);
                 break;
             }
-            case NIB_DOC_SAVED: if (it != docs.end()) update(e.doc); break;
+            case NIB_DOC_SAVED:
+                if (it != docs.end()) update(e.doc);
+                if (auto m = sided.find(e.doc); m != sided.end() && m->second.finish) finished(m->second);
+                break;
+            case NIB_GRAPH: graphEvent(e.id, e.a, said()); break;
+            case NIB_SIDES: sidesEvent(e.doc, e.id, e.a); break;
             case NIB_VIEW:
                 if (it == docs.end()) break;
                 it->second.first = e.range.start.line; it->second.last = e.range.end.line;
@@ -1119,7 +1732,8 @@ std::unique_ptr<Git> git;
 const char* gitCommand(int i) {
     static const char* const all[] = {"git.commit", "git.stageAll", "git.unstageAll", "git.stage", "git.unstage", "git.stageSelectedRanges", "git.unstageSelectedRanges", "git.clean", "git.checkout", "git.branch", "git.merge", "git.deleteBranch", "git.mergeAbort",
         "git.push", "git.pull", "git.fetch", "git.init", "git.changedFiles", "git.openChange", "git.openAllChanges", "gitlens.showQuickFileHistory", "gitlens.showQuickRepoHistory", "gitlens.showQuickCommitDetails", "git.revertSelectedRanges", "gitlens.toggleFileBlame",
-        "gitlens.toggleLineBlame", "merge-conflict.accept.current", "merge-conflict.accept.incoming", "merge-conflict.accept.both", "merge-conflict.next", "workbench.action.editor.nextChange", "workbench.action.editor.previousChange"};
+        "gitlens.toggleLineBlame", "merge-conflict.accept.current", "merge-conflict.accept.incoming", "merge-conflict.accept.both", "merge-conflict.next", "workbench.action.editor.nextChange", "workbench.action.editor.previousChange",
+        "git.graph", "git.rebase", "git.stash", "git.stashPop", "git.openMergeEditor"};
     return i >= 0 && i < (int)std::size(all) ? all[i] : "";
 }
 extern "C" NIB_PLUGIN(git) {

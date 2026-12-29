@@ -21,11 +21,13 @@ void App::connectSides(PluginHost::Window& w) {
             s->shown = title;
             s->top.clear();
             s->rows.clear();
+            s->signs.clear();
             s->field = 0;
             for (auto& p : parts) {
                 bool list = p.kind == NIB_PART_HEADING || p.kind == NIB_PART_ITEM;
                 if (p.kind == NIB_PART_FIELD) { if (s->field) continue; s->field = p.id; }
-                (list || !s->rows.empty() ? s->rows : s->top).push_back(std::move(p));
+                if (p.kind == NIB_PART_SIGN) s->signs.push_back(std::move(p));
+                else (list || !s->rows.empty() ? s->rows : s->top).push_back(std::move(p));
             }
             for (int i = 0; i < (int)s->rows.size(); i++) if (was && s->rows[i].id == was) s->sel = i;
             s->sel = std::clamp(s->sel, 0, std::max(0, (int)s->rows.size() - 1));
@@ -37,7 +39,7 @@ void App::connectSides(PluginHost::Window& w) {
     w.files = [this](const std::string& plugin, std::vector<PluginFile> files) { fileMarks_[plugin] = std::move(files); markFiles(); };
     w.context = [this](const std::string& name, bool on) { if (on) pluginContexts_.insert(name); else pluginContexts_.erase(name); };
     w.gone = [this](const std::string& plugin) {
-        for (auto& s : sides_) if (s->plugin == plugin) { s->top.clear(); s->rows.clear(); s->field = 0; s->shown.clear(); }
+        for (auto& s : sides_) if (s->plugin == plugin) { s->top.clear(); s->rows.clear(); s->signs.clear(); s->field = 0; s->shown.clear(); }
         statuses_.erase(plugin);
         fileMarks_.erase(plugin);
         std::erase_if(pluginContexts_, [&](auto& c) { return startsWith(c, plugin + "."); });
@@ -53,6 +55,7 @@ void App::connectSides(PluginHost::Window& w) {
         touch();
     };
     w.page = [this](std::shared_ptr<Page> p, const std::string& title, const std::string& text, int at) { showPage(std::move(p), title, text, at); };
+    connectGraphs(w);
     w.caret = [this](const std::string& plugin, int style) { caretOf_ = plugin; pluginCaret_ = style; touch(); };
     w.keyAgain = [this] { if (auto* h = keyReader()) if (auto* x = editor()) h->key("", false, *x->doc, x->main().anchor, x->main().head); };
     w.keyDone = [this] { nextKeys(); };
@@ -81,6 +84,7 @@ void App::connectSides(PluginHost::Window& w) {
     };
     w.ask = [this](const std::string& question, const std::string& detail, const std::vector<std::string>& buttons, std::function<void(int)> chosen) {
         auto life = alive();
+        asked_ = question + " " + detail;
         int n = platform_.confirm(question, detail, buttons);
         if (!life.expired()) chosen(n);
     };
@@ -235,6 +239,11 @@ void App::sideIcon(Canvas& c, const std::string& icon, Box b, Color col) {
         c.line(x - 2.5f, y, x - 0.5f, y + 2, col); c.line(x - 0.5f, y + 2, x + 2.5f, y - 2, col);
     } else if (icon == "debug") {
         c.line(x - 3.5f, y - 5, x - 3.5f, y + 5, col); c.line(x - 3.5f, y - 5, x + 4.5f, y, col); c.line(x + 4.5f, y, x - 3.5f, y + 5, col);
+    } else if (icon == "graph") {
+        c.line(x - 4, y - 5, x - 4, y + 5, col);
+        c.line(x - 4, y - 2, x + 1, y + 1, col); c.line(x + 1, y + 1, x + 1, y + 5, col);
+        for (auto [dx, dy] : {std::pair<float, float>{-4, -5}, {-4, 4}, {1, 2}}) c.rect({x + dx - 2, y + dy - 2, 4, 4}, col, 2);
+        for (int i : {-4, 3}) c.line(x + 4, y + i, x + 6.5f, y + i, col);
     } else if (icon == "branch") {
         c.line(x - 3.5f, y - 3, x - 3.5f, y + 3, col);
         c.line(x + 3.5f, y - 2, x + 3.5f, y - 0.5f, col);
@@ -259,6 +268,89 @@ float App::sideIcons(Canvas& c, float right, float y, bool files) {
     }
     return right;
 }
+// The rows of a panel. find: where it is by the time of a click
+void App::drawList(Canvas& c, Box area, Panel& s, bool keys, std::function<Panel*()> find, std::function<void(int id, int what)> tell) {
+    auto& t = theme();
+    const Box b{area.x - 1, area.y, area.w + 2, area.h};
+    auto m = c.metrics(fontUi_), sm = c.metrics(fontSmall_);
+    auto base = [](Box r, auto& f) { return r.y + (r.h + f.ascent - f.descent) / 2; };
+    if (keys && focus_ == Focus::Side && follow_) {
+        float at = s.sel * kRow;
+        if (at < s.scroll) s.scroll = at; else if (at + kRow + 8 > s.scroll + area.h) s.scroll = at + kRow + 8 - area.h;
+    }
+    s.scroll = std::clamp(s.scroll, 0.f, std::max(0.f, s.rows.size() * kRow + 8 - area.h));
+    if (keys) hot(area, [this](const Mouse&) { focus_ = Focus::Side; }, false);
+    c.pushClip(area);
+    for (int i = std::max(0, int(s.scroll / kRow)); i < (int)s.rows.size(); i++) {
+        float y = area.y + i * kRow - s.scroll;
+        if (y > area.bottom()) break;
+        auto& r = s.rows[i];
+        const bool heading = r.kind == NIB_PART_HEADING, plain = r.kind == NIB_PART_NOTE;
+        Box row{b.x + 7, y, b.w - 14, kRow};
+        auto clip = [&](Box q) { float a = std::max(q.y, area.y); return Box{q.x, a, q.w, std::max(0.f, std::min(q.bottom(), area.bottom()) - a)}; };
+        if (r.kind == NIB_PART_BUTTON) {
+            Box q{b.x + 13, y + 1, b.w - 26, kRow - 3};
+            const bool off = r.flags & NIB_PART_OFF, strong = r.flags & NIB_PART_STRONG;
+            const bool on = !off && hot(clip(q), [tell, id = r.id](const Mouse&) { tell(id, NIB_DO_OPEN); });
+            c.rect(q, strong ? t.accent.alpha(on ? 0.28f : 0.18f) : on ? t.selection : t.currentLine, 7);
+            std::string l = fit(c, fontSmall_, r.text, q.w - 12);
+            c.text(fontSmall_, q.x + (q.w - c.measure(fontSmall_, l)) / 2, base(q, sm), l, strong ? t.accent : off ? t.muted : t.text);
+            continue;
+        }
+        bool over = hot(clip(row), [this, i, r, keys, find, tell](const Mouse& m) {
+            auto* s = find();
+            if (!s || i >= (int)s->rows.size()) return;
+            if (keys) focus_ = Focus::Side;
+            s->sel = i;
+            if (r.kind != NIB_PART_ITEM) return;
+            // Opens on release, because the press may start a drag.
+            grab(m, r.text, nullptr, fileExists(r.file) ? r.file : "", [tell, id = r.id] { tell(id, NIB_DO_OPEN); });
+        }, !heading && !plain);
+        if (r.flags & NIB_PART_MENU) hots_.back().menu = [this, i, id = r.id, keys, find, tell] {
+            auto* s = find();
+            if (!s || i >= (int)s->rows.size() || s->rows[i].id != id) return;
+            s->sel = i;
+            if (keys) focus_ = Focus::Side;
+            touch();
+            tell(id, NIB_DO_MENU);
+        };
+        bool sel = keys && focus_ == Focus::Side && i == s.sel;
+        if (sel) c.rect(row, t.selection, 7); else if (over && !heading && !plain) c.rect(row, t.currentLine, 7);
+        float right = row.right() - 8, by = base(row, m);
+        Color col = plugColour(r.colour);
+        if (!r.tag.empty()) {
+            float tw = c.measure(fontSmall_, r.tag);
+            c.text(fontSmall_, right - tw, by, r.tag, heading ? t.muted : col);
+            right -= std::max(tw, 10.f) + 6;
+        }
+        if (over || sel) {
+            auto icon = [&](int what, auto draw) {
+                Box q{right - 20, y + 3, 20, 20};
+                bool on = hot(clip(q), [tell, what, id = r.id](const Mouse&) { tell(id, what); });
+                if (on) c.rect(q, t.border, 5);
+                draw(q.x + 10, q.y + 10, on ? t.text : t.muted);
+                right -= 22;
+            };
+            if (r.flags & NIB_PART_ADD) icon(NIB_DO_ADD, [&](float cx, float cy, Color k) { c.line(cx - 4, cy, cx + 4, cy, k); c.line(cx, cy - 4, cx, cy + 4, k); });
+            if (r.flags & NIB_PART_REMOVE) icon(NIB_DO_REMOVE, [&](float cx, float cy, Color k) { c.line(cx - 4, cy, cx + 4, cy, k); });
+            if (r.flags & NIB_PART_RUN) icon(NIB_DO_RUN, [&](float cx, float cy, Color k) { c.line(cx - 3, cy - 4, cx - 3, cy + 4, k); c.line(cx - 3, cy - 4, cx + 4, cy, k); c.line(cx + 4, cy, cx - 3, cy + 4, k); });
+            if (r.flags & NIB_PART_UNDO) icon(NIB_DO_UNDO, [&](float cx, float cy, Color k) {  // an arrow back
+                c.line(cx - 4, cy - 1.5f, cx + 2, cy - 1.5f, k); c.line(cx + 2, cy - 1.5f, cx + 4, cy + 0.5f, k); c.line(cx + 4, cy + 0.5f, cx + 4, cy + 2, k); c.line(cx + 4, cy + 2, cx + 2, cy + 4, k); c.line(cx + 2, cy + 4, cx - 2, cy + 4, k);
+                c.line(cx - 4, cy - 1.5f, cx - 1.5f, cy - 4, k); c.line(cx - 4, cy - 1.5f, cx - 1.5f, cy + 1, k);
+            });
+        }
+        const float deep = (r.flags / NIB_PART_INDENT & 15) * 14.f;
+        if (heading) { c.text(r.colour == NIB_FAINT ? fontUi_ : fontSmall_, b.x + 16 + deep, by, fit(c, fontSmall_, r.text, right - b.x - 16 - deep), r.colour == NIB_FAINT ? t.faint : t.muted); continue; }
+        const int font = r.flags & NIB_PART_CODE ? fontCode_[0] : plain && r.flags & NIB_PART_STRONG ? fontUiBold_ : fontUi_;
+        float nx = b.x + 18 + deep, room = right - nx - 4;
+        std::string shown = fit(c, font, r.text, room);
+        const bool struck = r.flags & NIB_PART_STRUCK;
+        float nw = c.text(font, nx, by, shown, struck ? t.muted : plain || r.tag.empty() ? col : t.text);
+        if (struck) c.line(nx, y + kRow / 2 + 1, nx + nw, y + kRow / 2 + 1, t.muted, 0.75f);
+        if (!r.detail.empty() && room - nw > 40) c.text(fontSmall_, nx + nw + 8, by, fit(c, fontSmall_, r.detail, room - nw - 8), t.faint);
+    }
+    c.popClip();
+}
 void App::drawSide(Canvas& c) {
     auto& t = theme();
     auto* now = side();
@@ -276,10 +368,17 @@ void App::drawSide(Canvas& c) {
     if (s.top.size() && !s.rows.empty()) head += 4;
     float content = s.rows.size() * kRow + 8, maxS = std::max(0.f, content - (b.h - head - 6));
     card(c, b, 12, [this, maxS](float, float dy) { if (auto* s = side()) s->scroll = std::clamp(s->scroll + dy, 0.f, maxS); });
-    auto m = c.metrics(fontUi_), sm = c.metrics(fontSmall_);
+    auto sm = c.metrics(fontSmall_);
     auto base = [](Box r, auto& f) { return r.y + (r.h + f.ascent - f.descent) / 2; };
 
     float x = b.x + 16, right = sideIcons(c, b.right() - 12, b.y + 9, true);
+    for (auto& p : s.signs) {
+        Box q{right - 22, b.y + 9, 22, 22};
+        bool over = hot(q, [this, id = p.id](const Mouse&) { if (auto* s = side()) tellSide(*s, id, NIB_DO_OPEN); });
+        if (over) c.rect(q, t.currentLine, 6);
+        sideIcon(c, p.text, q, over ? t.text : t.muted);
+        right -= 26;
+    }
     sideIcon(c, s.icon, {x - 2, b.y + 9, 14, 22}, t.muted);
     x += 20;
     std::string title = fit(c, fontUiBold_, s.shown.empty() ? s.title : s.shown, right - 4 - x);
@@ -317,72 +416,6 @@ void App::drawSide(Canvas& c) {
     }
 
     Box area{b.x + 1, b.y + head, b.w - 2, std::max(0.f, b.h - head - 6)};
-    if (focus_ == Focus::Side && follow_) {
-        float at = s.sel * kRow;
-        if (at < s.scroll) s.scroll = at; else if (at + kRow + 8 > s.scroll + area.h) s.scroll = at + kRow + 8 - area.h;
-    }
-    s.scroll = std::clamp(s.scroll, 0.f, maxS);
-    hot(area, [this](const Mouse&) { focus_ = Focus::Side; }, false);
-    c.pushClip(area);
-    for (int i = std::max(0, int(s.scroll / kRow)); i < (int)s.rows.size(); i++) {
-        float y = area.y + i * kRow - s.scroll;
-        if (y > area.bottom()) break;
-        auto& r = s.rows[i];
-        const bool heading = r.kind == NIB_PART_HEADING, plain = r.kind == NIB_PART_NOTE;
-        Box row{b.x + 7, y, b.w - 14, kRow};
-        auto clip = [&](Box q) { float a = std::max(q.y, area.y); return Box{q.x, a, q.w, std::max(0.f, std::min(q.bottom(), area.bottom()) - a)}; };
-        bool over = hot(clip(row), [this, i, r](const Mouse& m) {
-            auto* s = side();
-            if (!s || i >= (int)s->rows.size()) return;
-            focus_ = Focus::Side;
-            s->sel = i;
-            if (r.kind != NIB_PART_ITEM) return;
-            // Opens on release, because the press may start a drag.
-            grab(m, r.text, nullptr, fileExists(r.file) ? r.file : "", [this, id = r.id] { if (auto* s = side()) tellSide(*s, id, NIB_DO_OPEN); });
-        }, !heading && !plain);
-        if (r.flags & NIB_PART_MENU) hots_.back().menu = [this, i, id = r.id] {
-            auto* s = side();
-            if (!s || i >= (int)s->rows.size() || s->rows[i].id != id) return;
-            s->sel = i;
-            focus_ = Focus::Side;
-            touch();
-            tellSide(*s, id, NIB_DO_MENU);
-        };
-        bool sel = focus_ == Focus::Side && i == s.sel;
-        if (sel) c.rect(row, t.selection, 7); else if (over && !heading && !plain) c.rect(row, t.currentLine, 7);
-        float right = row.right() - 8, by = base(row, m);
-        Color col = plugColour(r.colour);
-        if (!r.tag.empty()) {
-            float tw = c.measure(fontSmall_, r.tag);
-            c.text(fontSmall_, right - tw, by, r.tag, heading ? t.muted : col);
-            right -= std::max(tw, 10.f) + 6;
-        }
-        if (over || sel) {
-            auto icon = [&](int what, auto draw) {
-                Box q{right - 20, y + 3, 20, 20};
-                bool on = hot(clip(q), [this, what, id = r.id](const Mouse&) { if (auto* s = side()) tellSide(*s, id, what); });
-                if (on) c.rect(q, t.border, 5);
-                draw(q.x + 10, q.y + 10, on ? t.text : t.muted);
-                right -= 22;
-            };
-            if (r.flags & NIB_PART_ADD) icon(NIB_DO_ADD, [&](float cx, float cy, Color k) { c.line(cx - 4, cy, cx + 4, cy, k); c.line(cx, cy - 4, cx, cy + 4, k); });
-            if (r.flags & NIB_PART_REMOVE) icon(NIB_DO_REMOVE, [&](float cx, float cy, Color k) { c.line(cx - 4, cy, cx + 4, cy, k); });
-            if (r.flags & NIB_PART_RUN) icon(NIB_DO_RUN, [&](float cx, float cy, Color k) { c.line(cx - 3, cy - 4, cx - 3, cy + 4, k); c.line(cx - 3, cy - 4, cx + 4, cy, k); c.line(cx + 4, cy, cx - 3, cy + 4, k); });
-            if (r.flags & NIB_PART_UNDO) icon(NIB_DO_UNDO, [&](float cx, float cy, Color k) {  // an arrow back
-                c.line(cx - 4, cy - 1.5f, cx + 2, cy - 1.5f, k); c.line(cx + 2, cy - 1.5f, cx + 4, cy + 0.5f, k); c.line(cx + 4, cy + 0.5f, cx + 4, cy + 2, k); c.line(cx + 4, cy + 2, cx + 2, cy + 4, k); c.line(cx + 2, cy + 4, cx - 2, cy + 4, k);
-                c.line(cx - 4, cy - 1.5f, cx - 1.5f, cy - 4, k); c.line(cx - 4, cy - 1.5f, cx - 1.5f, cy + 1, k);
-            });
-        }
-        const float deep = (r.flags / NIB_PART_INDENT & 15) * 14.f;
-        if (heading) { c.text(r.colour == NIB_FAINT ? fontUi_ : fontSmall_, b.x + 16 + deep, by, fit(c, fontSmall_, r.text, right - b.x - 16 - deep), r.colour == NIB_FAINT ? t.faint : t.muted); continue; }
-        const int font = r.flags & NIB_PART_CODE ? fontCode_[0] : fontUi_;
-        float nx = b.x + 18 + deep, room = right - nx - 4;
-        std::string shown = fit(c, font, r.text, room);
-        const bool struck = r.flags & NIB_PART_STRUCK;
-        float nw = c.text(font, nx, by, shown, struck ? t.muted : plain || r.tag.empty() ? col : t.text);
-        if (struck) c.line(nx, y + kRow / 2 + 1, nx + nw, y + kRow / 2 + 1, t.muted, 0.75f);
-        if (!r.detail.empty() && room - nw > 40) c.text(fontSmall_, nx + nw + 8, by, fit(c, fontSmall_, r.detail, room - nw - 8), t.faint);
-    }
-    c.popClip();
+    drawList(c, area, s, true, [this] { return side(); }, [this](int id, int what) { if (auto* s = side()) tellSide(*s, id, what); });
     layer_--;
 }

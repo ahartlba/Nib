@@ -87,6 +87,7 @@ struct Pane {
     int active = -1;
     Box box, code;        // whole pane, and the scrollable text area
     float textX = 0;      // x of column zero before scrolling
+    Box extra = {};       // what stands beside or above that, see graph.cpp
     float cellEnd = 0;    // right edge of the cells of a notebook
     float tabScroll = 0;
     std::vector<Box> tabBoxes;  // as last drawn, for drops
@@ -118,7 +119,9 @@ public:
     void mouseUp(const Mouse& m);
     void mouseMove(const Mouse& m);
     void mouseLeave();
-    void modifiers(bool cmd);  // the key for links was pressed or released
+    Box nameBox(const std::string& text) const { for (auto& b : nameBoxes_) if (b.text == text) return b.box; return {}; }  // for tests
+    void modifiers(bool cmd);
+    std::string asked_;  // the last question of a plugin, for tests  // the key for links was pressed or released
     // Files dragged in from other apps
     bool dragOver(const Mouse& m);
     void dragExit();
@@ -264,7 +267,7 @@ private:
     void drawHint(Canvas& c);
     struct CodeAction { std::shared_ptr<LspClient> client; Json action; };
     void askActions(Range at, const std::string& only, std::function<void(std::vector<CodeAction>)> done);
-    void quickFix();
+    void quickFix(int left = 40);
     void organizeImports();
     void perform(const CodeAction& action);
     std::map<std::string, std::vector<SnippetEntry>> snippets_;  // by language, read when first needed
@@ -282,7 +285,7 @@ private:
     // ---- side.cpp: what plugins show
     struct Panel {  // a panel in the sidebar
         std::string plugin, title, icon, command, shown;  // shown: its title at the moment
-        std::vector<PluginPart> top, rows;
+        std::vector<PluginPart> top, rows, signs;
         std::shared_ptr<Editor> text;  // its field
         std::string told;              // what the plugin knows of that
         int field = 0, sel = 0;
@@ -312,6 +315,23 @@ private:
     float sideIcons(Canvas& c, float right, float y, bool files);
     void drawSide(Canvas& c);
     void closeTabsOf(const std::string& path);
+    void drawList(Canvas& c, Box area, Panel& s, bool keys, std::function<Panel*()> find, std::function<void(int id, int what)> tell);
+
+    // ---- graph.cpp: points on lanes, and the sides of a merge
+    struct GraphView { Panel side; int rev = -1, font = 0; float wide = 0; std::string told; };
+    std::map<std::string, GraphView> graphs_;  // by the key of the page
+    struct NameBox { Box box; std::string id, text; std::weak_ptr<Graph> graph; };
+    std::vector<NameBox> nameBoxes_;  // as last drawn, for drops
+    const NameBox* nameAt(float x, float y) const;
+    void connectGraphs(PluginHost::Window& w);
+    void goToBlock(Document& d, int block);
+    void placeExtra(Pane& p);
+    std::vector<std::string> breakLines(Canvas& c, int font, const std::string& text, float w);
+    std::vector<Color> laneColours() const;
+    void drawGraph(Canvas& c, int pane);
+    void drawSides(Canvas& c, int pane);
+    void graphState(Json& j) const;
+    void glide(Editor& e, double maxY);  // scrolls a bit further towards where it is going
 
     // ---- picture.cpp
     struct Picture : LoadedPicture { int rev = -1; float pixels = 0; bool busy = false; double used = 0; };
@@ -515,7 +535,7 @@ private:
     Grid grid_;
     int resize_ = 0, divider_ = 0;
     float held_ = 0;  // from the edge of a panel to where it was taken
-    struct { bool on = false, outside = false; float x = 0, y = 0; std::string label, path; std::weak_ptr<Editor> tab; std::weak_ptr<Terminal> term; bool all = false; std::function<void()> click; Box mark; std::vector<std::string> items; std::string into; } dnd_;  // items: of the tree, also folders; into: the folder it would go to
+    struct { bool on = false, outside = false; float x = 0, y = 0; std::string label, path, name; std::weak_ptr<Editor> tab; std::weak_ptr<Terminal> term; bool all = false; std::function<void()> click; Box mark; std::vector<std::string> items; std::string into; } dnd_;  // items: of the tree, also folders; into: the folder it would go to
     int dragGen_ = 0;
     int activePane_ = 0, untitled_ = 0;
     bool fullScreen_ = false;  // no window buttons to keep clear of

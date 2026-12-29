@@ -42,13 +42,14 @@ int Grid::split(int pane, Side side) {
     split(root_, left, side, nullptr, 0);
     return pane + (side == Side::Right || side == Side::Down);
 }
-bool Grid::fits(Rect all, float minW, float minH) const {
-    for (auto& r : place(all)) if (r.w < minW || r.h < minH) return false;
+bool Grid::fits(Rect all, float minW, float minH, float slack) const {
+    // Not rounded, or a pane that lost half a point to its neighbour would count as too small for good
+    for (auto& r : place(all, nullptr, true)) if (r.w < minW - slack || r.h < minH - slack) return false;
     return true;
 }
 int Grid::splitWithin(int pane, Side side, Rect all, float minW, float minH) {
     Grid was = *this;
-    bool before = fits(all, minW, minH);  // a tiny window does not forbid splitting altogether
+    bool before = fits(all, minW, minH, 0.5f);  // a tiny window does not forbid splitting altogether
     int i = split(pane, side);
     if (!before || fits(all, minW, minH)) return i;
     even();
@@ -83,23 +84,24 @@ void Grid::remove(int pane) {
     if (root_.kids.size() == 1) { Node only = std::move(root_.kids[0]); only.size = 1; root_ = std::move(only); }
 }
 
-template <class F, class G> void Grid::walk(Node& n, Rect r, F& leaf, G& line) {
+template <class F, class G> void Grid::walk(Node& n, Rect r, bool exact, F& leaf, G& line) {
+    auto snap = [&](float v) { return exact ? v : std::round(v); };
     if (n.kids.empty()) return leaf(r);
     float sum = 0, done = 0, full = n.rows ? r.h : r.w, start = n.rows ? r.y : r.x;
     for (auto& k : n.kids) sum += k.size;
     for (size_t i = 0; i < n.kids.size(); i++) {
-        float a = std::round(start + full * done / sum);
+        float a = snap(start + full * done / sum);
         done += n.kids[i].size;
-        float b = i + 1 == n.kids.size() ? start + full : std::round(start + full * done / sum);
+        float b = i + 1 == n.kids.size() ? start + full : snap(start + full * done / sum);
         if (i) line(n, i, r, a, sum);
-        walk(n.kids[i], n.rows ? Rect{r.x, a, r.w, b - a} : Rect{a, r.y, b - a, r.h}, leaf, line);
+        walk(n.kids[i], n.rows ? Rect{r.x, a, r.w, b - a} : Rect{a, r.y, b - a, r.h}, exact, leaf, line);
     }
 }
-std::vector<Grid::Rect> Grid::place(Rect all, std::vector<Divider>* dividers) const {
+std::vector<Grid::Rect> Grid::place(Rect all, std::vector<Divider>* dividers, bool exact) const {
     std::vector<Rect> r;
     auto leaf = [&](Rect b) { r.push_back(b); };
     auto line = [&](Node& n, size_t, Rect b, float at, float) { if (dividers) dividers->push_back({n.rows ? Rect{b.x, at, b.w, 0} : Rect{at, b.y, 0, b.h}, n.rows}); };
-    walk(const_cast<Node&>(root_), all, leaf, line);
+    walk(const_cast<Node&>(root_), all, exact, leaf, line);
     return r;
 }
 void Grid::moveDivider(int divider, float to, Rect all, float minW, float minH) {
@@ -112,7 +114,7 @@ void Grid::moveDivider(int divider, float to, Rect all, float minW, float minH) 
         if (unit <= 0 || pair < 2 * least) return;
         float a = std::clamp(to - from, least, pair - least);
         apply = [=, this, &n] {
-            bool strict = fits(all, minW, minH);
+            bool strict = fits(all, minW, minH, 0.5f);
             float was = n.kids[i - 1].size * unit, good = was, goal = a;
             auto set = [&](float v) { n.kids[i - 1].size = v / unit; n.kids[i].size = (pair - v) / unit; return !strict || fits(all, minW, minH); };
             if (set(goal)) return;
@@ -122,7 +124,7 @@ void Grid::moveDivider(int divider, float to, Rect all, float minW, float minH) 
             set(good);
         };
     };
-    walk(root_, all, leaf, line);
+    walk(root_, all, false, leaf, line);
     if (apply) apply();
 }
 

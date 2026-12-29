@@ -26,6 +26,8 @@ public:
     Json caps;
     PythonEnv python;  // set before start for Python servers
     std::function<void(const std::string& path, int version, std::vector<Json> diags)> onDiagnostics;
+    // False while problems for the text as it is now are still on their way
+    bool checked(const std::string& path) const { auto d = docs_.find(path); auto c = checked_.find(path); return !tellsVersion_ || d == docs_.end() || (c != checked_.end() && c->second == d->second.version); }
     std::function<void()> onExit, onReady;
     std::function<bool(const Json& edit)> onEdit;  // changes the server makes itself; false if they were not made
 
@@ -52,6 +54,8 @@ private:
     std::vector<Json> waiting_;
     struct Open { int version; std::vector<Json> changes; };
     std::map<std::string, Open> docs_;
+    std::map<std::string, int> checked_;  // the version the last problems were for
+    bool tellsVersion_ = false;
 };
 Json lspPos(const Document& d, Pos p);
 Pos fromLspPos(const Document& d, const Json& j);

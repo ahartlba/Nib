@@ -39,3 +39,22 @@ std::string finishPage(Page& v) {
     for (size_t i = 0; i < v.rows.size(); i++) { if (i) text += '\n'; text += v.rows[i].text; }
     return text;
 }
+
+void Graph::index() {
+    lineAt.assign(points.size() + 1, 0);
+    nameAt.assign(points.size() + 1, 0);
+    lanes = 0;
+    for (auto& p : points) lanes = std::max(lanes, p.lane + 1);
+    for (auto& l : lines) { lineAt[l.row + 1]++; lanes = std::max({lanes, l.from + 1, l.to + 1}); }
+    for (auto& n : names) nameAt[n.row + 1]++;
+    for (size_t i = 0; i < points.size(); i++) { lineAt[i + 1] += lineAt[i]; nameAt[i + 1] += nameAt[i]; }
+}
+int Sides::open() const { return (int)std::count_if(blocks.begin(), blocks.end(), [](auto& b) { return b.flags & 8; }); }
+void Sides::colour(const Lang& lang) {
+    int left = 0, right = 0;
+    for (auto& r : rows) {
+        r.leftTokens.clear(); r.rightTokens.clear();
+        if (r.left) left = lexLine(lang, r.leftText, left, &r.leftTokens);
+        if (r.right) right = lexLine(lang, r.rightText, right, &r.rightTokens);
+    }
+}

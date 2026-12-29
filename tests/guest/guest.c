@@ -24,6 +24,9 @@ NIB_PLUGIN(guest) {
     if (e->kind == NIB_DOC_CHANGE) { value("change", e->range.start.line); value("new", e->range.end.line - e->range.start.line); value("was", e->a); value("revision", e->revision); say(); }
     if (e->kind == NIB_TIMER) nib_toast("timer", 5, 0);
     if (e->kind == NIB_PICK) { value("pick", e->id); value("item", e->a); say(); }
+    if (e->kind == NIB_GRAPH) value("graph", e->id);
+    if (e->kind == NIB_SIDES) value("sides", e->id);
+    if (e->kind == NIB_GRAPH || e->kind == NIB_SIDES) { value("part", e->a); n += nib_said(b + n, 100); say(); }
     if (e->kind != NIB_COMMAND) return 0;
     switch (e->id) {
         case 0: {  // reading
@@ -77,6 +80,20 @@ NIB_PLUGIN(guest) {
         case 9: *(volatile int*)0xfffffff0u = 1; nib_toast("still here", 10, 0); break;
         case 10: for (int i = 0; i < 3000; i++) nib_timer(100000); nib_toast("still here", 10, 0); break;
         case 11: { static char big[9 << 20]; nib_store("big", 3, big, sizeof big); nib_toast("still here", 10, 0); break; }
+        case 12: {  // a graph and two sides, with places that do not exist among them
+            static const char t[] = "onetwomain";
+            NibPoint p[] = {{{0, 3}, {0, 3}, {0, 0}, {0, 0}, {0, 0}, 0, 1, NIB_POINT_HERE}, {{3, 3}, {3, 3}, {0, 0}, {0, 0}, {900, 9}, 1, 2, NIB_POINT_GO}};
+            NibLine l[] = {{0, 0, 1, 1}, {7, 0, 0, 1}, {1, -4, 0, 1}};
+            NibName m[] = {{0, NIB_NAME_BRANCH, 1, {0, 3}, {6, 4}}, {-1, NIB_NAME_TAG, 0, {0, 3}, {6, 4}}, {9, 99, 0, {0, 3}, {6, 4}}};
+            nib_graph("Tree", 4, p, 2, l, 3, m, 3, t, 10, NIB_GRAPH_OPEN);
+            NibPart b1 = {0};
+            b1.kind = NIB_PART_BUTTON; b1.id = 5; b1.text = (NibText){0, 3};
+            nib_about(1, &b1, 1, t, 10);
+            NibSide r[] = {{1, 0, 0, 1, {0, 3}, {0, 0}}, {2, 1, 40, 0, {3, 3}, {3, 3}}};
+            NibBlock k[] = {{-3, NIB_BLOCK_OPEN}};
+            nib_sides(e->doc, "Mine\nTheirs", 11, r, 2, k, 1, t, 10);
+            break;
+        }
     }
     return 0;
 }

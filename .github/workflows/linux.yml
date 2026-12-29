@@ -52,7 +52,7 @@ jobs:
   interface:
     needs: linux
     if: ${{ !cancelled() && needs.linux.outputs.built == 'success' }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04  # newer than where it was built, as for most people
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -72,7 +72,7 @@ jobs:
       - name: Programs
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clangd sbcl chktex bubblewrap lldb xvfb openbox xdotool xclip imagemagick libgl1-mesa-dri libegl1 fonts-noto-color-emoji fonts-dejavu >/dev/null
+          sudo apt-get install -y -qq clangd sbcl chktex bubblewrap lldb-18 xvfb openbox xdotool xclip x11-utils imagemagick libgl1-mesa-dri libegl1 fonts-noto-color-emoji fonts-dejavu >/dev/null
           npm install --global --silent pyright
           pip install --quiet ruff pillow
           tar -xzf out/Nib.tar.gz

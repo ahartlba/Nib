@@ -39,7 +39,7 @@ elseif(NOT LINUX)
 endif()
 
 add_library(nibcore STATIC ${NIB_SYSTEM}
-  src/core/commands.cpp src/core/config.cpp src/core/document.cpp src/core/editor.cpp src/core/git.cpp src/core/grid.cpp src/core/inbox.cpp src/core/json.cpp
+  src/core/commands.cpp src/core/config.cpp src/core/document.cpp src/core/editor.cpp src/core/git.cpp src/core/graph.cpp src/core/grid.cpp src/core/inbox.cpp src/core/json.cpp
   src/core/lisplint.cpp src/core/lsp.cpp src/core/notebook.cpp src/core/fold.cpp src/core/page.cpp src/core/plugins.cpp src/core/project.cpp src/core/python.cpp
   src/core/formula.cpp src/core/syntax.cpp src/core/terminal.cpp src/core/snippet.cpp src/core/texlint.cpp src/core/texpreview.cpp src/core/text.cpp src/core/wasm.cpp src/core/unsaved.cpp src/core/wrap.cpp
   src/plugins/bookmarks.c src/plugins/editorconfig.c src/plugins/todo.c src/plugins/git.cpp src/plugins/vim.cpp src/plugins/markdown.cpp src/plugins/tests.cpp src/plugins/debug.cpp)
@@ -112,7 +112,7 @@ foreach(group ${NIB_TESTS})
   add_test(NAME ${group} COMMAND nib_tests ${group})
 endforeach()
 
-set(NIB_UI src/ui/app.cpp src/ui/assist.cpp src/ui/kernel.cpp src/ui/lang.cpp src/ui/notebook.cpp src/ui/picture.cpp src/ui/side.cpp src/ui/script.cpp src/ui/slash.cpp src/ui/view.cpp)
+set(NIB_UI src/ui/app.cpp src/ui/assist.cpp src/ui/graph.cpp src/ui/kernel.cpp src/ui/lang.cpp src/ui/notebook.cpp src/ui/picture.cpp src/ui/side.cpp src/ui/script.cpp src/ui/slash.cpp src/ui/view.cpp)
 
 # The nib command, inside of the app
 add_executable(nibcli src/cli/main.cpp)

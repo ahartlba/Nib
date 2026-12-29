@@ -92,6 +92,15 @@ int Script::perform(std::vector<Json> s, const std::function<void(Canvas&)>& dra
         if (op == "move") { m = mods(m, s[3].str()); app_.mouseMove(m); app_.modifiers(m.cmd); }
         else if (op == "click") { m = mods(m, s[3].str()); m.clicks = s[4].integer(1); app_.mouseMove(m); app_.mouseDown(m); app_.mouseUp(m); }
         else { m = mods(m, s[5].str()); app_.mouseDown(m); m.x = s[3].num(); m.y = s[4].num(); app_.mouseDrag(m); app_.mouseUp(m); }
+    } else if (op == "named" || op == "onto") {  // the label of a graph, clicked or dragged onto another one
+        Box a = app_.nameBox(v), b = op == "onto" ? app_.nameBox(s[2].str()) : a;
+        if (a.w <= 0 || b.w <= 0) { printf("no name %s\n", v.c_str()); fails_++; return -1; }
+        Mouse m;
+        m.x = a.x + a.w / 2; m.y = a.y + a.h / 2;
+        if (op == "named") { m = mods(m, s[2].str()); m.clicks = s[3].integer(1); }
+        app_.mouseMove(m); app_.mouseDown(m);
+        if (op == "onto") { m.x = b.x + b.w / 2; m.y = b.y + b.h / 2; app_.mouseDrag(m); if (s[3].isString()) host_.shot(s[3].str(), host_.w, host_.h, draw); }
+        app_.mouseUp(m);
     } else if (op == "grab" || op == "over" || op == "release") {  // a drag in steps
         Mouse m; m.x = s[1].num(); m.y = s[2].num();
         if (op == "grab") { app_.mouseMove(m); app_.mouseDown(m); } else if (op == "over") app_.mouseDrag(m); else app_.mouseUp(mods(m, s[3].str()));

@@ -56,9 +56,9 @@ inline std::vector<MenuGroup> appMenus() {
             {"", ""}, {"Clear All Outputs", "notebook.clearAllCellsOutputs"},
         }},
         {"Git", {
-            {"Source Control", "workbench.view.scm"}, {"Go to Changed File\u2026", "git.changedFiles"}, {"", ""},
+            {"Source Control", "workbench.view.scm"}, {"Commit Graph", "git.graph"}, {"Go to Changed File\u2026", "git.changedFiles"}, {"", ""},
             {"Commit", "git.commit"}, {"Push", "git.push"}, {"Pull", "git.pull"}, {"", ""},
-            {"Switch Branch\u2026", "git.checkout"}, {"Create Branch\u2026", "git.branch"}, {"Merge Branch\u2026", "git.merge"}, {"", ""},
+            {"Switch Branch\u2026", "git.checkout"}, {"Create Branch\u2026", "git.branch"}, {"Stash Changes", "git.stash"}, {"Bring Back the Last Stash", "git.stashPop"}, {"Merge Branch\u2026", "git.merge"}, {"Rebase onto a Branch\u2026", "git.rebase"}, {"", ""},
             {"Stage This Part of the File", "git.stageSelectedRanges"}, {"Unstage This Part of the File", "git.unstageSelectedRanges"},
             {"", ""}, {"Show Changes in This File", "git.openChange"}, {"Show All Changes", "git.openAllChanges"},
             {"", ""}, {"File History\u2026", "gitlens.showQuickFileHistory"}, {"Recent Commits\u2026", "gitlens.showQuickRepoHistory"},

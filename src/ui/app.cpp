@@ -2564,6 +2564,7 @@ std::string App::debugState() const {
                 if (x.kind == NIB_MARK_END || x.kind == NIB_MARK_BUTTONS) after += (after.empty() ? "" : ", ") + std::to_string(x.line + 1) + " " + x.text;
             }
         }
+        graphState(j);
         j.set("git", m); j.set("note", note); j.set("beside", beside); j.set("after", after);
         std::string v;
         if (e->doc->view) for (auto& r : e->doc->view->rows) v += r.kind;
@@ -2591,6 +2592,7 @@ std::string App::debugState() const {
     j.set("kept", unsaved_ ? (int)std::count_if(infos_.begin(), infos_.end(), [](auto& x) { return x.second.keptAs > 0; }) : -1);
     j.set("hint", hint_.open && !hint_.all.empty() ? hint_.all[hint_.sel].label + " | " + hint_.all[hint_.sel].label.substr(hint_.all[hint_.sel].span.first, hint_.all[hint_.sel].span.second - hint_.all[hint_.sel].span.first) : "");
     j.set("hits", (int)search_.hits.size()); j.set("replaced", search_.note); j.set("find", (int)find_.hits.size()); j.set("hover", hover_.open ? hover_.text : "");
+    j.set("asked", asked_);
     { std::string v; if (auto i = previews_.find(hover_.preview); hover_.open && i != previews_.end()) v = i->second.busy ? "busy" : (i->second.image ? "shown " + std::to_string((int)i->second.w) + "x" + std::to_string((int)i->second.h) : "none") + (i->second.error.empty() ? "" : ": " + i->second.error); j.set("preview", v); } j.set("toast", toast_.until ? toast_.text : ""); if (editor()) if (auto it = infos_.find(editor()->doc.get()); it != infos_.end()) j.set("python", it->second.python); if (tree_.open) { Json r = Json::array({}); for (auto& x : tree_.rows) r.a.push_back(x.path.substr(root_.size() + 1)); j.set("tree", r); } j.set("clip", platform_.clipboard()); j.set("fontSize", config_.settings.fontSize); j.set("theme", (isDark() ? config_.dark : config_.light).name);
     if (!term_.tabs.empty()) {
         auto& sc = term_.tabs[term_.active].t->screen;

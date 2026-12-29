@@ -157,11 +157,20 @@ void App::askActions(Range at, const std::string& only, std::function<void(std::
             });
     }
 }
-void App::quickFix() {
+void App::quickFix(int left) {
     auto* e = editor();
     if (!e) return;
     if (waitForServer("codeActionProvider", [this] { quickFix(); })) return;
     if (!provider(*e->doc, "codeActionProvider")) return toast("No language server can fix things here");
+    // Servers offer the fixes they found with the last problems. For an older text they would land in the wrong place.
+    flush(*e->doc);
+    for (auto& c : infos_[e->doc.get()].clients) if (left && c->alive && !c->checked(e->doc->path)) {
+        platform_.after(50, [=, this, d = e->doc, head = e->main().head, a = alive()] {
+            auto* now = a.expired() ? nullptr : editor();
+            if (now && now->doc == d && now->main().head == head) quickFix(left - 1);
+        });
+        return;
+    }
     Range at = e->main().range();
     if (at.empty()) {
         // On the line of a problem, but not on the problem itself: the nearest one is meant.
