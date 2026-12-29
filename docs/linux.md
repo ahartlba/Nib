@@ -2,7 +2,7 @@
 
 For x86-64 with glibc 2.35 or later, such as Ubuntu 22.04, Debian 12 or Fedora 36, on Wayland and X11, with a graphics driver that offers OpenGL 3.3. The window, the panels, the editor grid, themes, git, plugins and settings work as described in the [README](../README.md). This page lists what is different.
 
-This version is new. It is meant to be built and tested automatically on GitHub's machines, and nobody has used it by hand yet, so expect rough edges in the window itself.
+This version is new. It is built and tested automatically on GitHub's machines, but nobody has used it by hand yet, so expect rough edges in the window itself.
 
 ## Get it
 
