@@ -489,6 +489,7 @@ private:
     void toPane(int i, int pane, int slot);  // makes a terminal a tab
     void dropTerminal(const Drop& to, int i, bool all);
     void settleFocus();  // focus on a pane that shows a terminal is focus on that terminal
+    void focusEditor() { if (!pal_.open) focus_ = Focus::Editor; }  // for what arrives late: an open palette keeps the keys
     void tabMenu(int pane, int tab);
     std::string tabName(const Editor& e) const;
     void refreshTree();

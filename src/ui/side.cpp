@@ -191,7 +191,7 @@ void App::showPage(std::shared_ptr<Page> v, const std::string& title, const std:
     Editor* e = show(d);
     e->setCursor({at, 0});
     revealCaret(*e, true);
-    focus_ = Focus::Editor;
+    focusEditor();
     touch();
 }
 void App::openFromView(int line) {

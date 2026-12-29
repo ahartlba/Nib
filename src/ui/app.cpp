@@ -1549,7 +1549,10 @@ void App::startPlugins() {
     PluginHost::Window w;
     w.toast = [this](const std::string& t, bool error) { toast(t, error); };
     w.command = [this](const std::string& id) { run(id); };
-    w.open = [this](const std::string& p) { openPath(p); };
+    w.open = [this](const std::string& p) {
+        openPath(p);
+        if (pal_.open) focus_ = Focus::Palette;
+    };
     w.redraw = [this] { touch(); };
     w.edit = [this](Document& d, const std::vector<Edit>& edits) {
         for (auto& p : panes_) for (auto& t : p.tabs) if (t->doc.get() == &d) {
@@ -1573,7 +1576,7 @@ void App::startPlugins() {
         if (step) editor()->doc->breakUndo(); else if (here) pushPlace(); else if (d.path.empty() || !openFile(d.path)) return;
         editor()->select(r);
         revealCaret(*editor(), !step);
-        focus_ = Focus::Editor;
+        focusEditor();
         touch();
     };
     w.options = [this](Document& d) { for (auto& p : panes_) for (auto& t : p.tabs) if (t->doc.get() == &d) applyOptions(*t); touch(); };

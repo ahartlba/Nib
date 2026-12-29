@@ -29,7 +29,7 @@ void App::connectGraphs(PluginHost::Window& w) {
         if (open) {
             if (editor() && editor()->doc != d) pushPlace();
             show(d);
-            focus_ = Focus::Editor;
+            focusEditor();
         }
         std::map<std::string, int> rows;
         for (int i = 0; i < (int)g.points.size(); i++) rows[g.points[i].id] = i;

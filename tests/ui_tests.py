@@ -379,6 +379,10 @@ S = {
         ["until", "\"status\": \"main\"", 5000], ["key", "alt+cmd+g"], ["until", "[*main \u21911] Newest on main", 5000], ["until", ">", 100], ["until", "[origin/main] Merge branch 'done'", 100], ["until", "[feature] More", 100], ["until", "[v1] init", 100], ["until", "[stash] ", 100], ["until", "Fetch | Pull | Push \u21911 | New Branch", 1000],
         ["until", "M main.txt", 2000], ["wait", 300], ["shot", "graph"], ["key", "cmd+down"], ["until", "Ada Lovelace", 2000], ["until", "A README.md | A", 2000], ["key", "enter"], ["until", "\"tabs\": 3", 2000], ["key", "cmd+w"],
         ["key", "cmd+f"], ["text", "More feature"], ["key", "enter"], ["key", "escape"], ["until", "M side.txt", 2000], ["wait", 200], ["shot", "graph-found"],
+    # The graph and a commit arrive while something is typed into the palette, which keeps the keys
+    "gitgraphlate": (M, [], [
+        ["until", "\"status\": \"main\"", 5000], ["run", "git.graph"], ["run", "workbench.action.showCommands"], ["until", "[*main \u21911] Newest on main", 5000], ["text", "larger"], ["until", "Larger Text", 1000], ["key", "escape"],
+        ["key", "enter"], ["run", "workbench.action.showCommands"], ["until", "\"tabs\": 3", 5000], ["text", "larger"], ["until", "Larger Text", 1000], ["key", "escape"], ["expect", "palette", []], ["key", "cmd+w"], ["expect", "tabs", 2]]),
         # what a branch would lose, and nothing happens without a yes
         ["choose", "Delete feature\u2026"], ["answer", 1], ["named", "feature", "right"], ["until", "Delete the branch feature and lose 2 commits? They are on no other branch", 4000], ["wait", 300], ["until", "[feature] More", 100],
         # check out, merge by dragging, branches and tags from the menu
