@@ -148,6 +148,9 @@ S = {
     "notebookview": ("nb/report.ipynb", [], [
         ["expect", "mode", "cells"], ["expect", "cell", 1], ["wait", 900], ["shot", "notebook-1"], ["expect", "dirty", False], ["scroll", 0, 700], ["wait", 500], ["shot", "notebook-2"], ["scroll", 0, 700], ["wait", 400], ["shot", "notebook-3"],
         ["dark", 0], ["scroll", 0, -3000], ["wait", 200], ["shot", "notebook-4"], ["key", "enter"], ["expect", "mode", "text"], ["wait", 300], ["shot", "notebook-5"], ["key", "escape"], ["expect", "mode", "cells"], ["expect", "dirty", False]]),
+    # A plot that is scrolled to long after the notebook was opened
+    "notebooklater": ("nb/later.ipynb", [], [
+        ["expect", "plots", 0], ["wait", 4000], ["expect", "plots", 0], ["scroll", 0, 9000], ["until", "\"plots\": 1", 3000], ["wait", 100], ["shot", "notebook-later"]]),
     # Formulas are typeset, in the text and on their own; what LaTeX does not know stays as it is written
     "notebookmaths": ("nb/maths.ipynb", [], [
         ["until", "\"formulas\": \"9 shown, 1 failed, 0 busy", 20000], ["wait", 200], ["shot", "maths-1"], ["key", "down"], ["key", "enter"], ["wait", 100], ["shot", "maths-2"],
@@ -793,6 +796,7 @@ def notebooks(proj):
                    ("code", "1 / 0", 4, [{"ename": "ZeroDivisionError", "evalue": "division by zero", "output_type": "error", "traceback": ["\x1b[31m" + "-" * 60 + "\x1b[39m", "\x1b[31mZeroDivisionError\x1b[39m                Traceback (most recent call last)", "\x1b[36mCell\x1b[39m\x1b[36m \x1b[39m\x1b[32mIn[4]\x1b[39m\x1b[32m, line 1\x1b[39m\n\x1b[32m----> \x1b[39m\x1b[32m1\x1b[39m \x1b[32;43m1\x1b[39;49m / 0", "\x1b[31mZeroDivisionError\x1b[39m: division by zero"]}]),
                    ("markdown", "## The end\nNothing *more*."), ("raw", "raw text")],
         "maths": [("markdown", "$$\n\\newcommand{\\vect}[1]{\\mathbf{#1}}\n$$"), ("markdown", MATHS), ("code", "solve(x)", 1, [{"data": {"text/latex": ["$\\displaystyle \\frac{\\sqrt{2}}{2}$"], "text/plain": ["sqrt(2)/2"]}, "execution_count": 1, "metadata": {}, "output_type": "execute_result"}])],
+        "later": [("code", "\n".join(f"x{i} = {i}" for i in range(120)), 1), ("code", "plot(waves)", 2, [{"data": {"image/png": plot, "text/plain": ["<Figure size 400x200 with 1 Axes>"]}, "metadata": {}, "output_type": "display_data"}])],
         "small": [("markdown", "# Title\ntext"), ("code", "x = 20\nprint('hi')", 7), ("code", "x + 1"), ("code", "import json\nundefined_name\nx")],
     }
     for name, cells in files.items():

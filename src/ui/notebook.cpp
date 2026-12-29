@@ -673,13 +673,16 @@ void App::trimNotes(bool lost) {
         return f.done && f.shots.empty() && now_ - f.used > 600;
     });
     for (auto& [d, n] : notes_) {
+        // Pictures that a cell still shows, even if it was never scrolled to. Their parts keep only the number.
+        std::set<size_t> shown;
+        for (auto& [key, x] : n->drawn) for (auto& p : x.parts) if (p.kind == Part::Image) shown.insert(p.image);
         std::erase_if(n->images, [&](auto& x) {
             auto& v = x.second;
             if (lost) v.image = 0;
             if (v.busy || now_ - v.used < 30) return false;
             if (v.image) platform_.dropImage(v.image);
             v.image = 0;
-            return now_ - v.used > 300;  // left over from an output that is gone
+            return !shown.count(x.first) && now_ - v.used > 300;  // left over from an output that is gone
         });
         std::erase_if(n->drawn, [&](auto& x) { return now_ - x.second.used > 30; });
     }
@@ -1562,6 +1565,10 @@ void App::registerNotebooks() {
             if (i >= 0 && i < (int)m.size() && !m[i].second.empty()) run(m[i].second);
         });
     });
+}
+int App::plotsShown(const Editor& e) const {
+    auto it = notes_.find(e.doc.get());
+    return it == notes_.end() ? 0 : (int)std::count_if(it->second->images.begin(), it->second->images.end(), [](auto& x) { return x.second.image != 0; });
 }
 Json App::notebookState(const Editor& e) const {
     Document& d = *e.doc;

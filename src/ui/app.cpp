@@ -2576,6 +2576,7 @@ std::string App::debugState() const {
         j.set("card", g);
         if (e->doc->notebook) {
             j.set("cells", notebookState(*e));
+            j.set("plots", plotsShown(*e));
             j.set("cell", cellIndex(*e) + 1);
             j.set("mode", e->note.command ? "cells" : "text");
             j.set("kernel", kernelState(*e->doc));

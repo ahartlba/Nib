@@ -396,6 +396,7 @@ private:
     std::string partText() const;
     std::string outputText(Document& d, const std::string& key) const;
     Json notebookState(const Editor& e) const;
+    int plotsShown(const Editor& e) const;
 
     // ---- kernel.cpp: running cells
     struct Kernel;
