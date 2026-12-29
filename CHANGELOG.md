@@ -13,7 +13,7 @@
 - Merge editor: both sides next to each other and the result below, with a switch for each conflict
 - Rebase, cherry-pick and revert can be continued, skipped or given up, and changes can be stashed
 - Linux version, as an AppImage
-- Plots further down a notebook no longer stay blank when they are scrolled to
+- Plots further down a notebook no longer stay blank when they are scrolled to, and plots on the screen no longer flash after a while in another app
 - Search patterns such as `[\]x]` find what they should on macOS
 - Word wrap with `⌥Z`, on Windows `Alt+Z`, and `editor.wordWrap`; Markdown wraps from the start
 - Unsaved changes come back after a crash

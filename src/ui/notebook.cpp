@@ -666,11 +666,13 @@ void App::dropNote(Document* d) {
     notes_.erase(it);
 }
 void App::trimNotes(bool lost) {
+    // What the last frame showed is still on the screen, however long ago that was, as after a while in another app.
+    auto unused = [this](double used, double most) { return used < last_ && now_ - used > most; };
     std::erase_if(formulas_, [&](auto& x) {
         auto& f = x.second;
         if (lost) f.shots.clear();
-        std::erase_if(f.shots, [&](auto& s) { if (now_ - s.used < 5) return false; if (s.id) platform_.dropImage(s.id); return true; });
-        return f.done && f.shots.empty() && now_ - f.used > 600;
+        std::erase_if(f.shots, [&](auto& s) { if (!unused(s.used, 5)) return false; if (s.id) platform_.dropImage(s.id); return true; });
+        return f.done && f.shots.empty() && unused(f.used, 600);
     });
     for (auto& [d, n] : notes_) {
         // Pictures that a cell still shows, even if it was never scrolled to. Their parts keep only the number.
@@ -679,12 +681,12 @@ void App::trimNotes(bool lost) {
         std::erase_if(n->images, [&](auto& x) {
             auto& v = x.second;
             if (lost) v.image = 0;
-            if (v.busy || now_ - v.used < 30) return false;
+            if (v.busy || !unused(v.used, 30)) return false;
             if (v.image) platform_.dropImage(v.image);
             v.image = 0;
             return !shown.count(x.first) && now_ - v.used > 300;  // left over from an output that is gone
         });
-        std::erase_if(n->drawn, [&](auto& x) { return now_ - x.second.used > 30; });
+        std::erase_if(n->drawn, [&](auto& x) { return unused(x.second.used, 30); });
     }
 }
 

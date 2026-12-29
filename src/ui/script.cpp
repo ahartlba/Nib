@@ -13,6 +13,7 @@ bool Script::load(const std::string& file) {
     return err.empty();
 }
 int Script::step(double now) {
+    now += away_;
     now_ = now;
     if (now > nextTick_) { app_.tick(now); nextTick_ = now + 0.25; }
     auto draw = [this, now](Canvas& c) { app_.frame(c, now); };
@@ -68,6 +69,7 @@ int Script::perform(std::vector<Json> s, const std::function<void(Canvas&)>& dra
     else if (op == "open") app_.openPath(v);
     else if (op == "write") writeTextFile(v, s[2].str());
     else if (op == "wait") waitUntil_ = now + s[1].num() / 1000;
+    else if (op == "away") away_ += s[1].num();
     else if (op == "idle") { idle_ = true; waitUntil_ = now + s[1].num(8000) / 1000; }
     else if (op == "until") { waitFor_ = v; waitUntil_ = now + s[2].num(8000) / 1000; }
     else if (op == "shot") { if (!host_.shot(v, host_.w, host_.h, draw)) { printf("cannot write %s\n", v.c_str()); fails_++; } }

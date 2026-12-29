@@ -151,6 +151,10 @@ S = {
     # A plot that is scrolled to long after the notebook was opened
     "notebooklater": ("nb/later.ipynb", [], [
         ["expect", "plots", 0], ["wait", 4000], ["expect", "plots", 0], ["scroll", 0, 9000], ["until", "\"plots\": 1", 3000], ["wait", 100], ["shot", "notebook-later"]]),
+    # A plot on the screen is still there after a while in another app, and one that was left for long comes back
+    "notebookaway": ("nb/later.ipynb", [], [
+        ["scroll", 0, 9000], ["until", "\"plots\": 1", 3000], ["away", 40], ["expect", "plots", 1], ["away", 400], ["expect", "plots", 1],
+        ["scroll", 0, -9000], ["wait", 1000], ["away", 400], ["wait", 300], ["expect", "plots", 0], ["scroll", 0, 9000], ["until", "\"plots\": 1", 3000]]),
     # Formulas are typeset, in the text and on their own; what LaTeX does not know stays as it is written
     "notebookmaths": ("nb/maths.ipynb", [], [
         ["until", "\"formulas\": \"9 shown, 1 failed, 0 busy", 20000], ["wait", 200], ["shot", "maths-1"], ["key", "down"], ["key", "enter"], ["wait", 100], ["shot", "maths-2"],
@@ -375,14 +379,14 @@ S = {
         ["key", "ctrl+shift+g"], ["key", "ctrl+shift+g"], ["key", "cmd+enter"], ["until", "has a conflict", 1000], ["answer", 1], ["run", "git.stage"], ["wait", 300], ["until", "Changes: ! src/main.cpp", 100],
         ["run", "merge-conflict.next"], ["run", "merge-conflict.accept.both"], ["until", "return value * 2;\\n    return value * 3;", 2000], ["expect", "after", ""], ["key", "cmd+z"], ["until", "Keep This Side", 1000], ["run", "merge-conflict.next"], ["run", "merge-conflict.accept.incoming"], ["expect", "after", ""], ["until", "return value * 3;", 100], ["key", "cmd+s"],
         ["run", "git.stage"], ["until", "Staged Changes: M src/main.cpp", 5000], ["until", "Commit 1 Staged File", 100], ["run", "git.commit"], ["until", "Committed the merge", 5000], ["until", "\"panel\": \"No changes:\"", 4000], ["run", "gitlens.showQuickRepoHistory"], ["until", "Merge branch 'other'", 3000]]),
-    "gitgraph": (M, [], [
-        ["until", "\"status\": \"main\"", 5000], ["key", "alt+cmd+g"], ["until", "[*main \u21911] Newest on main", 5000], ["until", ">", 100], ["until", "[origin/main] Merge branch 'done'", 100], ["until", "[feature] More", 100], ["until", "[v1] init", 100], ["until", "[stash] ", 100], ["until", "Fetch | Pull | Push \u21911 | New Branch", 1000],
-        ["until", "M main.txt", 2000], ["wait", 300], ["shot", "graph"], ["key", "cmd+down"], ["until", "Ada Lovelace", 2000], ["until", "A README.md | A", 2000], ["key", "enter"], ["until", "\"tabs\": 3", 2000], ["key", "cmd+w"],
-        ["key", "cmd+f"], ["text", "More feature"], ["key", "enter"], ["key", "escape"], ["until", "M side.txt", 2000], ["wait", 200], ["shot", "graph-found"],
     # The graph and a commit arrive while something is typed into the palette, which keeps the keys
     "gitgraphlate": (M, [], [
         ["until", "\"status\": \"main\"", 5000], ["run", "git.graph"], ["run", "workbench.action.showCommands"], ["until", "[*main \u21911] Newest on main", 5000], ["text", "larger"], ["until", "Larger Text", 1000], ["key", "escape"],
         ["key", "enter"], ["run", "workbench.action.showCommands"], ["until", "\"tabs\": 3", 5000], ["text", "larger"], ["until", "Larger Text", 1000], ["key", "escape"], ["expect", "palette", []], ["key", "cmd+w"], ["expect", "tabs", 2]]),
+    "gitgraph": (M, [], [
+        ["until", "\"status\": \"main\"", 5000], ["key", "alt+cmd+g"], ["until", "[*main \u21911] Newest on main", 5000], ["until", ">", 100], ["until", "[origin/main] Merge branch 'done'", 100], ["until", "[feature] More", 100], ["until", "[v1] init", 100], ["until", "[stash] ", 100], ["until", "Fetch | Pull | Push \u21911 | New Branch", 1000],
+        ["until", "M main.txt", 2000], ["wait", 300], ["shot", "graph"], ["key", "cmd+down"], ["until", "Ada Lovelace", 2000], ["until", "A README.md | A", 2000], ["key", "enter"], ["until", "\"tabs\": 3", 2000], ["key", "cmd+w"],
+        ["key", "cmd+f"], ["text", "More feature"], ["key", "enter"], ["key", "escape"], ["until", "M side.txt", 2000], ["wait", 200], ["shot", "graph-found"],
         # what a branch would lose, and nothing happens without a yes
         ["choose", "Delete feature\u2026"], ["answer", 1], ["named", "feature", "right"], ["until", "Delete the branch feature and lose 2 commits? They are on no other branch", 4000], ["wait", 300], ["until", "[feature] More", 100],
         # check out, merge by dragging, branches and tags from the menu
