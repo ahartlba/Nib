@@ -1,44 +1,73 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
-- Work on other computers over SSH: `SSH: Connect to Host…` opens a folder on a Linux, Windows or Mac computer, with its files, terminals, commands, search, Git, language servers, notebooks, tests and debugger. A lost connection comes back by itself, and `nib ssh host:/folder` opens a folder from a terminal
-- Work in containers: `Containers: Reopen Folder in Container` builds and starts what a project describes in `devcontainer.json`, and `Containers: Attach to Container…` goes into any other, with everything that works over SSH
+Work on other computers and in containers, a debugger, a commit graph, plugins, and a version for Linux. Shortcuts are those of macOS; on Windows and Linux it is `Ctrl` in place of `⌘` unless another one is named.
+
+### Other computers and containers
+
+- SSH: `SSH: Connect to Host…` opens a folder on a Linux, Windows or Mac computer, with its files, terminals, commands, search, Git, language servers, notebooks, tests and debugger. A lost connection comes back by itself, and `nib ssh host:/folder` opens a folder from a terminal (`docs/ssh.md`)
+- Containers: `Containers: Reopen Folder in Container` builds and starts what a project describes in `devcontainer.json`, and `Containers: Attach to Container…` goes into any other, with everything that works over SSH (`docs/containers.md`)
+
+### Running and testing
+
 - Debugger for C, C++ and Python: breakpoints, stepping, variables, expressions to watch and the call stack, with `F5`
 - Test panel for pytest, unittest and CTest
-- Markdown preview, beside the text or in its place
-- Vim mode, off until it is turned on
-- Code folding
-- Quick fixes with `⌘.`, parameter hints, symbols of the whole project with `⌘T`, and snippets with your own in VS Code's format; on Windows and Linux with `Ctrl`
-- Git: switch, create, merge and delete branches, buttons for conflicts, and staging of single lines. Git is a plugin now and can be turned off
+
+### Git
+
 - Commit graph with `⌥⌘G`, on Windows and Linux `Ctrl+Alt+G`: all branches, tags and stashes as coloured lines. Check out, merge, rebase, cherry-pick, revert, reset, push and more from its menus, or drag one branch onto another
 - Merge editor: both sides next to each other and the result below, with a switch for each conflict
+- Switch, create, merge and delete branches, buttons for conflicts, and staging of single lines
 - Rebase, cherry-pick and revert can be continued, skipped or given up, and changes can be stashed
-- Linux version, as an AppImage
-- Plots further down a notebook no longer stay blank when they are scrolled to, and plots on the screen no longer flash after a while in another app
-- Search patterns such as `[\]x]` find what they should on macOS
-- New files are found by search and quick open also when they appear while the folder is being read
-- The search finds files that appeared after it was opened
-- Docker is found when Nib is started from the Finder
-- The terminal panel follows the folder: on another computer or in a container it shows a terminal from there, and tabs say where the others run
-- Leaving Nib while it connects over SSH no longer leaves an empty folder among the temporary files
-- Completion for C and C++ no longer stays with plain words when clangd takes long to start
-- Searching in files with a pattern no longer misses a result now and then on macOS
-- Word wrap with `⌥Z`, on Windows `Alt+Z`, and `editor.wordWrap`; Markdown wraps from the start
+
+### Editing
+
+- Quick fixes with `⌘.`, parameter hints, symbols of the whole project with `⌘T`, and snippets with your own in VS Code's format
+- Replace in files with `⇧⌘H`: a preview in every line, one result, one file or everything at a time, and `Undo Replace in Files`
+- Code folding
+- Word wrap with `⌥Z`, on Windows and Linux `Alt+Z`, and `editor.wordWrap`; Markdown wraps from the start
+- Markdown preview, beside the text or in its place
+- Vim mode, off until it is turned on
 - Unsaved changes come back after a crash
-- Replace in files with `⇧⌘H`, on Windows `Ctrl+Shift+H`: a preview in every line, one result, one file or everything at a time, and `Undo Replace in Files`
-- Search in files also finds what is not saved yet, and marks the right place in files that start with a byte order mark
-- Plugins from others, as WebAssembly files that run confined. Nib says what a plugin wants to do before you turn it on. `sdk/template` is one to start your own from
-- Plugins, those that come with Nib can be turned off with `Plugins: Turn On or Off`:
-  - `TODO`, `FIXME` and others are highlighted in comments and can be listed
-  - Bookmarks with `⌥⌘K`, `⌥⌘L` and `⌥⌘J`, on Windows `Ctrl+Alt` with the same letters; kept for each folder
-  - `.editorconfig` files decide about indentation, trailing spaces, the last line and line ends
+
+### Files and terminals
+
 - `nib` command for terminals: `nib file.cpp:12`, `nib folder`, `nib --new`, and `nib --wait` as Git's editor. It works at once in Nib's terminal and opens things in the same window; `Install the nib Command for Terminals` in the command palette makes it known everywhere
 - Files and folders move by dragging them in the file tree, with `⌥` they are copied, and files from the Finder can be dropped there
 - Several files can be chosen in the file tree, with `⌘` or `⇧` and a click or `⇧` and the arrows, and then moved, copied or deleted together
-- `Open in Default Program` opens a file in the program the system has for it
 - VS Code's keys for renaming, deleting, copying, cutting and pasting in the file tree
+- `Open in Default Program` opens a file in the program the system has for it
+
+### Plugins
+
+- Plugins from others, as WebAssembly files that run confined. Nib says what a plugin wants to do before you turn it on. `sdk/template` is one to start your own from
+- Git, the debugger, tests, the Markdown preview and Vim mode are plugins that come with Nib, and `Plugins: Turn On or Off` turns off what you do not need. New ones besides these:
+  - `TODO`, `FIXME` and others are highlighted in comments and can be listed
+  - Bookmarks with `⌥⌘K`, `⌥⌘L` and `⌥⌘J`, on Windows and Linux `Ctrl+Alt` with the same letters; kept for each folder
+  - `.editorconfig` files decide about indentation, trailing spaces, the last line and line ends
+
+### Linux
+
+- Nib for Linux on x86-64, as an AppImage or an archive to unpack (`docs/linux.md`)
+
+### Changed
+
 - A click in the file tree opens the file and leaves the keys with the tree, as in VS Code; a double-click goes on to the text
+
+### Fixed
+
+- Plots further down a notebook no longer stay blank when they are scrolled to, and plots on the screen no longer flash after a while in another app
+- Search and quick open find files that appeared while the folder was being read, and the search those that came after it was opened
+- Search in files also finds what is not saved yet, and marks the right place in files that start with a byte order mark
+- On macOS, search patterns such as `[\]x]` find what they should, and a search with a pattern no longer misses a result now and then
+- Completion for C and C++ no longer stays with plain words when clangd takes long to start
+
+### Good to know
+
+- The Linux and Windows versions are tested automatically, but have hardly been used by hand
+- In `devcontainer.json`, `features` are not supported; Nib names those it leaves out. Podman is not tested
+- On Windows, SSH and containers are tested with stand-ins for `ssh.exe` and Docker, not with the real programs
 
 ## 0.1.0
 

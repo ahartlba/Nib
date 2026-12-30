@@ -38,6 +38,8 @@ A folder that does not start with `/` is in your home folder there. Without one,
 
 Deleting moves files to the trash of the other computer if it has one, as Linux desktops do. Otherwise Nib asks before it deletes for good.
 
+Terminals open on the computer the folder is on. Those that were open before go on where they are, and their tabs say so.
+
 ## Tools
 
 Language servers, `ruff`, `ipykernel`, `pytest`, CMake and `lldb-dap` have to be installed on the other computer, where the project and its packages are. If one is missing, Nib says so, and how to install it there. The Python is that of the project over there, as described in the README.

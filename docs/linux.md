@@ -49,6 +49,8 @@ In the terminal, `Ctrl+C` copies if text is selected and interrupts the program 
 | LaTeX | `sudo apt install chktex texlive-latex-extra` |
 | Debugging C and C++ | `sudo apt install lldb`, version 18 or later |
 
+For [containers](containers.md), your user has to be allowed to use Docker, which means that `docker ps` works in a terminal without `sudo`.
+
 Lisp checks run code from the open file, so they need `bubblewrap`, which confines it. Where the system does not allow that, they are off.
 
 ## Not on Linux

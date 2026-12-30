@@ -1,6 +1,6 @@
 # Bringing Nib to another system
 
-Nib runs on macOS and Windows, and a version for Linux is written. This page says where the system-specific parts are.
+Nib runs on macOS, Windows and Linux. This page says where the system-specific parts are.
 
 ## How the code is split
 

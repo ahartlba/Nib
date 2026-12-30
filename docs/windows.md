@@ -61,6 +61,9 @@ It works as in the [README](../README.md#the-nib-command). `Install the nib Comm
 | Python | `npm install -g pyright` and `winget install astral-sh.ruff` |
 | Git | `winget install Git.Git` |
 | Debugging C and C++ | `winget install LLVM.LLVM`, which has `lldb-dap` |
+| [Containers](containers.md) | Docker Desktop, with Linux containers |
+
+[Other computers](ssh.md) are reached with the `ssh` of Windows. On Windows, this and the containers are tested with stand-ins for `ssh` and Docker, not with the real programs yet.
 
 ## Not on Windows
 

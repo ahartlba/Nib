@@ -2,7 +2,7 @@
 
 A container is to Nib what [another computer](ssh.md) is: its files, terminals, commands, search, Git, language servers, notebooks, tests and debugger. The tools have to be installed in the container, as over SSH.
 
-It takes [Docker](https://www.docker.com) on your computer, and containers with Linux and a shell. For Podman, set `"containers.program": "podman"`; that is not tested.
+It takes [Docker](https://www.docker.com) on your computer, and containers with Linux and a shell. For Podman, set `"containers.program": "podman"`; that is not tested. Docker Desktop, OrbStack and Rancher Desktop are found where they install themselves; for another place, `containers.program` takes a full path.
 
 ## The container of a project
 
@@ -39,6 +39,7 @@ Nib does not know `features`, the ports of other services, and what stands in `c
 
 ## Good to know
 
+- A container stays, also when the computer is turned off, with everything that was installed in it. The next day, start Docker and open the folder in its container again.
 - Terminals that were open before go on on your computer. Their tabs say so, and the panel shows one in the container.
 - On Linux, files that programs in the container write belong to the user in there, often `root`. `remoteUser` changes that.
 - Folders on another computer cannot be opened in a container there.
