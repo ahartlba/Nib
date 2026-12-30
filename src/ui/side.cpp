@@ -60,7 +60,7 @@ void App::connectSides(PluginHost::Window& w) {
     w.keyAgain = [this] { if (auto* h = keyReader()) if (auto* x = editor()) h->key("", false, *x->doc, x->main().anchor, x->main().head); };
     w.keyDone = [this] { nextKeys(); };
     w.trash = [this](const std::string& p) {
-        if (platform_.trash(p)) closeTabsOf(p); else toast("Cannot move " + nameOf(p) + " to the " + words::kTrash, true);
+        if (trash(p)) closeTabsOf(p); else toast("Cannot move " + nameOf(p) + " to the " + words::kTrash, true);
         if (tree_.open) refreshTree();
     };
     w.reload = [this](Document* d) {

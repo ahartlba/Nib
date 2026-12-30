@@ -67,6 +67,7 @@ int Script::perform(std::vector<Json> s, const std::function<void(Canvas&)>& dra
     } else if (op == "text") { for (size_t i = 0; i < v.size();) { size_t n = nextGrapheme(v, i); std::string g = v.substr(i, n - i); if (g == "\n") app_.key({"enter"}); else app_.insertText(g); i = n; } }
     else if (op == "run") app_.run(v);
     else if (op == "open") app_.openPath(v);
+    else if (op == "address") app_.openPath(remote::typedAddress(v));
     else if (op == "write") writeTextFile(v, s[2].str());
     else if (op == "wait") waitUntil_ = now + s[1].num() / 1000;
     else if (op == "away") away_ += s[1].num();

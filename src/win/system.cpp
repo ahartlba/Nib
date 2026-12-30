@@ -65,7 +65,7 @@ static std::string finalPath(HANDLE h) {
 static Handle look(const std::string& p) {
     return Handle(CreateFileW(path(p).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
 }
-std::string realPath(const std::string& p) {
+std::string here::realPath(const std::string& p) {
     Handle h = look(p);
     if (!h) return "";
     std::string r = finalPath(h.h);
@@ -89,16 +89,16 @@ std::string tempFolder(const std::string& prefix) {
     }
     return "";
 }
-bool isAbsolute(const std::string& p) { return (p.size() > 2 && isalpha((unsigned char)p[0]) && p[1] == ':' && (p[2] == '/' || p[2] == '\\')) || startsWith(p, "//") || startsWith(p, "\\\\"); }
-bool isRoot(const std::string& p) {
+bool here::isAbsolute(const std::string& p) { return (p.size() > 2 && isalpha((unsigned char)p[0]) && p[1] == ':' && (p[2] == '/' || p[2] == '\\')) || startsWith(p, "//") || startsWith(p, "\\\\"); }
+bool here::isRoot(const std::string& p) {
     if (startsWith(p, "//")) { size_t s = p.find('/', 2); return s == p.npos || p.find('/', s + 1) == p.npos; }
     return p.size() <= 1 || (p.size() <= 3 && p[1] == ':');
 }
-std::string typed(const std::string& p) { std::string r = p; std::replace(r.begin(), r.end(), '\\', '/'); return r; }
+std::string here::typed(const std::string& p) { std::string r = p; std::replace(r.begin(), r.end(), '\\', '/'); return r; }
 std::filesystem::path native(const std::string& p) { return path(p); }
 
 static long long nanos(FILETIME t) { return (((long long)t.dwHighDateTime << 32 | t.dwLowDateTime) - 116444736000000000LL) * 100; }
-std::optional<FileInfo> fileInfo(const std::string& p) {
+std::optional<FileInfo> here::fileInfo(const std::string& p) {
     WIN32_FILE_ATTRIBUTE_DATA a;
     if (!GetFileAttributesExW(path(p).c_str(), GetFileExInfoStandard, &a)) return {};
     if (a.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {  // the file behind a link
@@ -110,7 +110,7 @@ std::optional<FileInfo> fileInfo(const std::string& p) {
     bool dir = a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY;
     return FileInfo{dir, !dir && !(a.dwFileAttributes & FILE_ATTRIBUTE_DEVICE), dir ? 0 : (long long)a.nFileSizeHigh << 32 | a.nFileSizeLow, nanos(a.ftLastWriteTime)};
 }
-std::vector<Entry> entries(const std::string& dir) {
+std::vector<Entry> here::entries(const std::string& dir) {
     std::vector<Entry> r;
     WIN32_FIND_DATAW d;
     HANDLE h = FindFirstFileExW(path(dir + "/*").c_str(), FindExInfoBasic, &d, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
@@ -151,7 +151,7 @@ static bool glob(const char* p, const char* s) {
 }
 bool matches(const std::string& pattern, const std::string& name) { return glob(lower(pattern).c_str(), lower(name).c_str()); }
 
-bool readFile(const std::string& p, std::string& out, std::string& error) {
+bool here::readFile(const std::string& p, std::string& out, std::string& error) {
     auto fail = [&](const std::string& why) { error = why; return false; };
     Handle h(CreateFileW(path(p).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
     if (!h) { DWORD e = GetLastError(); return fail(isRoot(p) || (fileInfo(p) && fileInfo(p)->folder) ? "not a regular file" : errorText(e)); }
@@ -169,7 +169,7 @@ bool readFile(const std::string& p, std::string& out, std::string& error) {
     out.resize(n);
     return true;
 }
-bool saveFile(const std::string& p, const std::string& text, std::string& error) {
+bool here::saveFile(const std::string& p, const std::string& text, std::string& error) {
     std::string real = realPath(p), target = real.empty() ? p : real;
     std::wstring to = path(target);
     auto writeAll = [&](HANDLE h) {
@@ -213,7 +213,7 @@ bool saveFile(const std::string& p, const std::string& text, std::string& error)
     return true;
 }
 static bool done(BOOL ok, std::string& error) { if (!ok) error = errorText(GetLastError()); return ok; }
-bool replaceFile(const std::string& from, const std::string& to) {
+bool here::replaceFile(const std::string& from, const std::string& to) {
     for (int i = 0; i < 5; i++) {  // a virus scanner may hold a new file for a moment
         if (MoveFileExW(path(from).c_str(), path(to).c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
         if (GetLastError() != ERROR_ACCESS_DENIED && GetLastError() != ERROR_SHARING_VIOLATION) break;
@@ -221,9 +221,9 @@ bool replaceFile(const std::string& from, const std::string& to) {
     }
     return false;
 }
-bool makeFolder(const std::string& p, std::string& error) { return done(CreateDirectoryW(path(p).c_str(), nullptr), error); }
-void makeFolders(const std::string& p) { std::error_code ignored; std::filesystem::create_directories(native(p), ignored); }
-bool move(const std::string& from, const std::string& to, std::string& error) { return done(MoveFileExW(path(from).c_str(), path(to).c_str(), 0), error); }
+bool here::makeFolder(const std::string& p, std::string& error) { return done(CreateDirectoryW(path(p).c_str(), nullptr), error); }
+void here::makeFolders(const std::string& p) { std::error_code ignored; std::filesystem::create_directories(native(p), ignored); }
+bool here::move(const std::string& from, const std::string& to, std::string& error) { return done(MoveFileExW(path(from).c_str(), path(to).c_str(), 0), error); }
 // By hand, because the standard library gives up on paths longer than 260 characters.
 static bool copyTree(const std::string& from, const std::string& to, std::string& error) {
     if (!done(CreateDirectoryW(path(to).c_str(), nullptr), error)) return false;
@@ -238,13 +238,13 @@ static bool copyTree(const std::string& from, const std::string& to, std::string
     }
     return true;
 }
-bool duplicate(const std::string& from, const std::string& to, std::string& error) {
+bool here::duplicate(const std::string& from, const std::string& to, std::string& error) {
     if (GetFileAttributesW(path(to).c_str()) != INVALID_FILE_ATTRIBUTES) { error = errorText(ERROR_ALREADY_EXISTS); return false; }
     auto f = fileInfo(from);
     return f && f->folder ? copyTree(from, to, error) : done(CopyFileW(path(from).c_str(), path(to).c_str(), TRUE), error);
 }
-void removeFile(const std::string& p) { DeleteFileW(path(p).c_str()); }
-void removeEmptyFolder(const std::string& p) { RemoveDirectoryW(path(p).c_str()); }
+void here::removeFile(const std::string& p) { DeleteFileW(path(p).c_str()); }
+void here::removeEmptyFolder(const std::string& p) { RemoveDirectoryW(path(p).c_str()); }
 
 struct Regex::State { std::regex re; };
 Regex::Regex(const std::string& pattern, bool matchCase, std::string& error) {
@@ -274,6 +274,45 @@ bool Regex::find(const std::string& line, size_t from, std::vector<std::pair<int
 }
 
 bool localTime(std::time_t t, std::tm& out) { return !localtime_s(&out, &t); }
+static std::wstring pipeName(const std::string& path) {
+    std::string n = path;
+    for (auto& c : n) if (!isalnum((unsigned char)c)) c = '-';
+    return L"\\\\.\\pipe\\nib-" + wide(n);
+}
+bool hearSecret(const std::string& p, const std::function<void()>& ready, const std::function<bool()>& goOn, std::string& secret) {
+    Handle pipe(CreateNamedPipeW(pipeName(p).c_str(), PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 4096, 0, nullptr));
+    Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!pipe || !event) return false;
+    OVERLAPPED o{};
+    o.hEvent = event.h;
+    auto finish = [&](BOOL now, DWORD& n) {  // waits for what was begun, or takes it back
+        if (!now && GetLastError() == ERROR_PIPE_CONNECTED) return true;
+        if (!now && GetLastError() != ERROR_IO_PENDING) return false;
+        while (WaitForSingleObject(event.h, 300) == WAIT_TIMEOUT) if (!goOn()) { CancelIo(pipe.h); GetOverlappedResult(pipe.h, &o, &n, TRUE); return false; }
+        return GetOverlappedResult(pipe.h, &o, &n, FALSE) != 0;
+    };
+    DWORD n = 0;
+    BOOL now = ConnectNamedPipe(pipe.h, &o);
+    DWORD why = GetLastError();
+    ready();
+    SetLastError(why);
+    if (!finish(now, n)) return false;
+    secret.clear();
+    while (secret.empty() || secret.back()) {
+        char b[4096];
+        ResetEvent(event.h);
+        n = 0;
+        if (!finish(ReadFile(pipe.h, b, sizeof b, &n, &o), n) || !n) return false;
+        secret.append(b, n);
+    }
+    secret.pop_back();
+    return true;
+}
+bool tellSecret(const std::string& p, const std::string& secret) {
+    Handle pipe(CreateFileW(pipeName(p).c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr));
+    DWORD n = 0;
+    return pipe && WriteFile(pipe.h, secret.c_str(), (DWORD)secret.size() + 1, &n, nullptr) && n == secret.size() + 1;
+}
 int processId() { return (int)GetCurrentProcessId(); }
 std::shared_ptr<void> lockFile(const std::string& p) {
     HANDLE h = CreateFileW(path(p).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);  // shared with nobody

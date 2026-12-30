@@ -34,7 +34,9 @@ bool start(const std::vector<std::string>& args) {
     posix_spawn_file_actions_init(&f);
     posix_spawn_file_actions_addopen(&f, 0, "/dev/null", O_RDONLY, 0);
     for (int i : {1, 2}) posix_spawn_file_actions_addopen(&f, i, "/dev/null", O_WRONLY, 0);
+#ifdef __GLIBC__
     posix_spawn_file_actions_addclosefrom_np(&f, 3);
+#endif
     posix_spawnattr_t at;
     posix_spawnattr_init(&at);
     posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSID);

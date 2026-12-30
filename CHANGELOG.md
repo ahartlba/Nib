@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Work on other computers over SSH: `SSH: Connect to Host…` opens a folder on a Linux, Windows or Mac computer, with its files, terminals, commands, search, Git, language servers, notebooks, tests and debugger. A lost connection comes back by itself, and `nib ssh host:/folder` opens a folder from a terminal
 - Debugger for C, C++ and Python: breakpoints, stepping, variables, expressions to watch and the call stack, with `F5`
 - Test panel for pytest, unittest and CTest
 - Markdown preview, beside the text or in its place
@@ -15,6 +16,7 @@
 - Linux version, as an AppImage
 - Plots further down a notebook no longer stay blank when they are scrolled to, and plots on the screen no longer flash after a while in another app
 - Search patterns such as `[\]x]` find what they should on macOS
+- Searching in files with a pattern no longer misses a result now and then on macOS
 - Word wrap with `⌥Z`, on Windows `Alt+Z`, and `editor.wordWrap`; Markdown wraps from the start
 - Unsaved changes come back after a crash
 - Replace in files with `⇧⌘H`, on Windows `Ctrl+Shift+H`: a preview in every line, one result, one file or everything at a time, and `Undo Replace in Files`

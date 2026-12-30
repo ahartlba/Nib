@@ -33,6 +33,7 @@ struct Notebook {
     std::string kernel() const;    // the name of the kernel in the file
     std::string newKey();
     Record& record(const std::string& key);  // makes an empty one when needed
+    static void put(Json& o, const std::string& name, Json v);  // in the order Jupyter writes them
     void setField(const std::string& key, const std::string& name, Json v);  // in the order Jupyter writes them
     void describePython(const std::string& version);  // fills in what a new notebook does not say yet
 

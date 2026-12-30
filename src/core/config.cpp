@@ -4,10 +4,17 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include "remote.h"
 #include "system.h"
 #include "text.h"
 
 std::string readTextFile(const std::string& path, bool* ok) {
+    if (remote::is(path)) {
+        std::string text, error;
+        const bool y = sys::readFile(path, text, error);
+        if (ok) *ok = y;
+        return y ? text : "";
+    }
     std::ifstream f(sys::native(path), std::ios::binary);
     if (ok) *ok = (bool)f;
     std::stringstream s;
@@ -15,6 +22,7 @@ std::string readTextFile(const std::string& path, bool* ok) {
     return s.str();
 }
 bool writeTextFile(const std::string& path, const std::string& text) {
+    if (std::string error; remote::is(path)) return sys::saveFile(path, text, error);
     std::string tmp = path + ".tmp";
     {
         std::ofstream f(sys::native(tmp), std::ios::binary | std::ios::trunc);
@@ -609,6 +617,13 @@ struct Reader {
             else if (k == "markdown.math.enabled") b(k, v, s.markdownMath);
             else if (k == "lint.chktexPath") { if (allow(k)) t(k, v, s.chktex); }
             else if (k == "notebook.python") { if (allow(k)) t(k, v, s.notebookPython); }
+            else if (k == "ssh.program") { if (allow(k)) t(k, v, s.sshProgram); }
+            else if (k == "ssh.arguments") {
+                if (!allow(k)) continue;
+                s.sshArguments.clear();
+                for (auto& x : v.a) if (x.isString()) s.sshArguments.push_back(x.s);
+                if (!v.isArray() || s.sshArguments.size() != v.a.size()) bad(k, "a list of texts");
+            }
             else if (k == "terminal.shell") { if (allow(k)) t(k, v, s.shell); }
             else if (k == "terminal.fontFamily") t(k, v, s.terminalFontFamily);
             else if (k == "terminal.mouseReporting") b(k, v, s.terminalMouse);

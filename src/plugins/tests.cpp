@@ -6,7 +6,8 @@
 #include <set>
 #include "../core/project.h"
 #include "../core/python.h"
-#include "../core/system.h"
+#include "../core/remote.h"
+#include "../core/tools.h"
 #include "kit.h"
 
 namespace {
@@ -23,41 +24,6 @@ struct Test {
 };
 struct Group { std::string path, title; bool python = true; std::vector<int> tests; };
 
-// The tests in a file of Python, as pytest finds them: functions test…, and those in classes Test… or of unittest.
-struct Found { std::string name; int line; };
-std::vector<Found> pythonTests(const std::string& text) {
-    std::vector<Found> r;
-    std::string cls, quote;
-    size_t deep = 0;
-    int l = 0;
-    for (auto& raw : ::split(text, '\n')) {
-        std::string_view s = raw;
-        size_t in = s.find_first_not_of(" \t");
-        const int line = l++;
-        // Strings over several lines may hold anything
-        const bool inside = !quote.empty();
-        for (size_t i = 0; i + 2 < s.size(); i++) {
-            if (quote.empty() && s[i] == '#') break;
-            std::string three(s.substr(i, 3));
-            if (quote.empty() ? three == "\"\"\"" || three == "'''" : three == quote) { quote = quote.empty() ? three : ""; i += 2; }
-        }
-        if (inside || in == std::string::npos || s[in] == '#') continue;
-        if (!cls.empty() && in <= deep) cls.clear();
-        std::string_view t = s.substr(in);
-        auto word = [&](size_t from) { size_t e = from; while (e < t.size() && isWordByte(t[e])) e++; return std::string(t.substr(from, e - from)); };
-        if (startsWith(t, "class ") && !in) {
-            std::string n = word(6);
-            if (startsWith(n, "Test") || t.find("TestCase") != t.npos) { cls = n; deep = in; }
-        } else {
-            size_t d = startsWith(t, "async def ") ? 10 : startsWith(t, "def ") ? 4 : 0;
-            if (!d || (in && cls.empty())) continue;
-            std::string n = word(d);
-            if (startsWith(n, "test")) r.push_back({cls.empty() ? n : cls + "::" + n, line});
-        }
-    }
-    return r;
-}
-bool isTestFile(const std::string& name) { return endsWith(name, ".py") && (startsWith(name, "test_") || startsWith(name, "tests.") || endsWith(name, "_test.py") || startsWith(name, "test.")); }
 // The last place in a file of the project that an output names: a.py:12: or a.cpp:12: or File "a.py", line 12
 std::string placeIn(const std::string& out, const std::string& root, const std::string& prefer) {
     std::string best, any;
@@ -81,7 +47,7 @@ std::string placeIn(const std::string& out, const std::string& root, const std::
         }
         if (file.empty() || line < 1 || file.find('.') == file.npos) continue;
         std::replace(file.begin(), file.end(), '\\', '/');
-        std::string full = sys::isAbsolute(file) ? file : root + "/" + file;
+        std::string full = besides(root, file);
         if (!startsWith(full, root + "/") || full.find("/site-packages/") != full.npos || !fileExists(full)) continue;
         any = full + ":" + std::to_string(line);
         if (full == prefer) best = any;
@@ -113,6 +79,14 @@ struct Tests {
     void look() {
         root = info(0, NIB_INFO_FOLDER);
         looked = true;
+        std::vector<std::string> skip;
+        for (auto& x : settingOf("testing.exclude").a) skip.push_back(x.str());
+        TestPlaces found;
+        if (!root.empty()) {
+            auto f = findTests(root, skip);
+            if (!f) return draw();  // the connection is gone, so what is known stays
+            found = std::move(*f);
+        }
         std::vector<Test> old = std::move(all);
         std::map<std::string, size_t> before;
         for (size_t i = 0; i < old.size(); i++) before[old[i].group + "\n" + old[i].name] = i;
@@ -127,30 +101,12 @@ struct Tests {
             g.tests.push_back((int)all.size());
             all.push_back(std::move(t));
         };
-        std::vector<std::string> skip;
-        for (auto& x : settingOf("testing.exclude").a) skip.push_back(x.str());
-        int left = 30000;
-        std::vector<std::string> builds;
-        std::function<void(const std::string&, int)> walk = [&](const std::string& dir, int deep) {
-            if (deep > 12) return;
-            for (auto& f : listDir(dir)) {
-                if (--left < 0) return;
-                std::string path = dir + "/" + f.name;
-                if (f.dir) {
-                    if (f.name[0] == '.' || excluded(f.name, skip) || fileExists(path + "/pyvenv.cfg")) continue;
-                    if (fileExists(path + "/CMakeCache.txt")) { if (fileExists(path + "/CTestTestfile.cmake")) builds.push_back(path); continue; }
-                    walk(path, deep + 1);
-                } else if (isTestFile(f.name)) {
-                    auto text = readFile(path);
-                    if (!text) continue;
-                    Group g{path, path.substr(root.size() + 1), true, {}};
-                    for (auto& t : pythonTests(*text)) { Test x; x.group = path; x.name = t.name; x.line = t.line; add(g, std::move(x)); }
-                    if (!g.tests.empty()) groups.push_back(std::move(g));
-                }
-            }
-        };
-        if (!root.empty()) walk(root, 0);
-        for (auto& b : builds) {
+        for (auto& f : found.python) {
+            Group g{f.path, f.path.substr(root.size() + 1), true, {}};
+            for (auto& t : f.tests) { Test x; x.group = f.path; x.name = t.name; x.line = t.line; add(g, std::move(x)); }
+            groups.push_back(std::move(g));
+        }
+        for (auto& b : found.builds) {
             Group g{b, b.substr(root.size() + 1) + " (CTest)", false, {}};
             for (auto& t : old) if (t.group == b) add(g, t);
             groups.push_back(std::move(g));
@@ -291,7 +247,7 @@ struct Tests {
         rest.clear(); current.clear();
         std::string a = joinArgs(args);
         output += "$ " ;
-        for (auto& x : args) output += (x.size() > 300 ? x.substr(0, 300) + "\u2026" : x) + " ";
+        for (auto& x : remote::innerArguments(remote::host(dir), args)) output += (x.size() > 300 ? x.substr(0, 300) + "\u2026" : x) + " ";
         output += "\n";
         process = nib_start(dir.data(), (uint32_t)dir.size(), a.data(), (uint32_t)a.size(), NIB_RUN_ERRORS);
         draw();

@@ -7,6 +7,7 @@
 #include "system.h"
 #include "texlint.h"
 #include "text.h"
+#include "tools.h"
 
 // What the servers object to in a script, but cells may do: end with a value, wait without a function, import late.
 static bool fineInNotebook(const Document& d, const Diagnostic& g) {
@@ -24,6 +25,8 @@ static bool fineInNotebook(const Document& d, const Diagnostic& g) {
 std::vector<std::shared_ptr<LspClient>> App::clientsFor(Document& d) {
     std::vector<std::shared_ptr<LspClient>> out;
     if (d.path.empty()) return out;
+    const std::string there = remote::host(d.path);  // the servers run where the file is
+    if (std::string why; !there.empty() && !remote::answers(there, why)) return out;
     std::string root = !root_.empty() && startsWith(d.path, root_ + "/") ? root_ : dirName(d.path);
     PythonEnv env;
     bool py = d.lang->id == "python";
@@ -33,9 +36,10 @@ std::vector<std::shared_ptr<LspClient>> App::clientsFor(Document& d) {
         infos_[&d].python = env.version;
         infos_[&d].pythonKey = root + env.signature();
         if (!env.version.empty() && env.interpreter.empty() && hinted_.insert("python" + env.version).second)
-            toast("This project uses Python " + env.version + ", which is not installed, so Pyright checks against its default version. " + sys::installHint("python@" + env.version), true);
+            toast("This project uses Python " + env.version + ", which is not installed" + (there.empty() ? "" : " on " + there) + ", so Pyright checks against its default version. " + toolHint(d.path, "python@" + env.version), true);
     }
-    for (auto cmd : config_.settings.forLang(d.lang->id).servers) {
+    for (auto& set : config_.settings.forLang(d.lang->id).servers) {
+        const auto cmd = toolFor(d.path, set);
         std::string key = root + (py ? "\n" + env.signature() : "");
         for (auto& w : cmd) key += "\n" + w;
         auto& c = servers_[key];
@@ -52,22 +56,24 @@ std::vector<std::shared_ptr<LspClient>> App::clientsFor(Document& d) {
             touch();
         };
         c->onEdit = [this](const Json& edit) { return applyWorkspaceEdit(edit, true); };
-        c->onExit = [this, key, name = c->name] {
-            if (++crashes_[key] == 3) toast(name + " keeps stopping, so it stays off until Nib restarts", true);
+        c->onExit = [this, key, there, name = c->name] {
+            std::string why;
+            const bool gone = !there.empty() && !remote::answers(there, why);  // it ended with the connection, and starts with the next one
+            if (!gone && ++crashes_[key] == 3) toast(name + " keeps stopping, so it stays off until Nib restarts", true);
             for (auto& doc : docs()) {
                 auto& cl = infos_[doc.get()].clients;
                 size_t n = cl.size();
                 std::erase_if(cl, [](auto& x) { return !x->alive; });
-                if (cl.size() != n) { detach(*doc); attach(doc); }
+                if (cl.size() != n && !gone) { detach(*doc); attach(doc); }
             }
         };
         std::string err;
         if (!c->start(err)) {
             crashes_[key] = 3;
             servers_.erase(key);
-            if (hinted_.insert(cmd[0]).second) {
-                std::string how = sys::installHint(cmd[0]);
-                toast(err + (how.empty() ? "" : ". " + how), true);
+            if (hinted_.insert(there + "/" + cmd[0]).second) {
+                std::string how = toolHint(d.path, nameOf(cmd[0]));
+                toast(err + (there.empty() ? "" : " on " + there) + (how.empty() ? "" : ". " + how), true);
             }
             continue;
         }
@@ -87,6 +93,7 @@ static void headerIsCpp(LspClient& c, Document& d) {
     if (!cpp) return;
     std::vector<Json> cmd = {"clang++", "-xc++-header"};
     std::string cwd = dirName(d.path);
+    auto in = [](const std::string& p) { return remote::inner(p); };  // these are no URIs
     bool flags = false;
     for (std::string p = cwd; !sys::isRoot(p); p = dirName(p)) {
         if (fileExists(p + "/compile_commands.json") || fileExists(p + "/build/compile_commands.json")) return;
@@ -97,12 +104,33 @@ static void headerIsCpp(LspClient& c, Document& d) {
         }
     }
     if (!flags) cmd.push_back("-std=c++20");
-    cmd.push_back(d.path);
-    c.notify("workspace/didChangeConfiguration", Json::object({{"settings", Json::object({{"compilationDatabaseChanges", Json::object({{d.path, Json::object({{"workingDirectory", cwd}, {"compilationCommand", Json::array(cmd)}})}})}})}}));
+    cmd.push_back(in(d.path));
+    c.notify("workspace/didChangeConfiguration", Json::object({{"settings", Json::object({{"compilationDatabaseChanges", Json::object({{in(d.path), Json::object({{"workingDirectory", in(cwd)}, {"compilationCommand", Json::array(cmd)}})}})}})}}));
 }
 void App::attach(const std::shared_ptr<Document>& d) {
     auto it = infos_.find(d.get());
     if (it == infos_.end()) return;
+    const int turn = ++it->second.attached;
+    if (std::string why; remote::is(d->path) && remote::answers(remote::host(d->path), why)) {
+        // Which server it takes depends on the folders above. They are fetched first, so that the window goes on in the meantime.
+        std::vector<std::string> want;
+        for (std::string p = dirName(d->path); ; p = dirName(p)) {
+            for (auto* x : {"", "/.venv", "/venv", "/.venv/lib", "/venv/lib", "/pyproject.toml", "/.python-version", "/.venv/pyvenv.cfg", "/venv/pyvenv.cfg", "/compile_flags.txt"}) if (!remote::known(p + x)) want.push_back(p + x);
+            if (p == root_ || sys::isRoot(p)) break;
+        }
+        if (!want.empty()) {
+            std::sort(want.begin(), want.end(), [](auto& a, auto& b) { return a.size() < b.size(); });
+            return remote::warm(want, [this, d, turn, path = d->path, a = alive()] {
+                if (a.expired()) return;
+                auto it = infos_.find(d.get());
+                if (it != infos_.end() && it->second.attached == turn && d->path == path) attachNow(d);
+            });
+        }
+    }
+    attachNow(d);
+}
+void App::attachNow(const std::shared_ptr<Document>& d) {
+    auto it = infos_.find(d.get());
     it->second.clients = clientsFor(*d);
     for (auto& c : it->second.clients) { if (d->lang->id == "cpp") headerIsCpp(*c, *d); c->openDoc(d->path, d->lang->id, d->notebook ? notebookCode(*d) : d->text()); }
     it->second.sentRev = d->revision;
@@ -114,6 +142,7 @@ void App::detach(Document& d) {
     for (auto& c : it->second.clients) c->closeDoc(d.path);
     it->second.clients.clear();
     it->second.syncGen++;
+    it->second.attached++;
     d.diagnostics.clear();
 }
 void App::flush(Document& d) {
@@ -157,8 +186,8 @@ void App::scheduleLint(Document& d) {
             raw->setDiagnostics(tex ? "chktex" : "sbcl", std::move(g));
             touch();
         };
-        if (tex) lintTex(config_.settings.chktex, raw->text(), done);
-        else lintLisp(config_.settings.sbcl, platform_.resource("lint/lint.lisp"), raw->text(), done);
+        if (tex) lintTex(config_.settings.chktex, raw->text(), done, raw->path);
+        else lintLisp(config_.settings.sbcl, platform_.resource("lint/lint.lisp"), raw->text(), done, raw->path);
     });
 }
 
@@ -227,14 +256,19 @@ TexSetup App::texSetupFor(Document& d) {
     }
     std::string name = d.path.substr(d.path.rfind('/') + 1), best;
     int looked = 0;
+    // Over a slow way they are read in the background, and are there for the next time
+    std::vector<std::string> later;
     for (auto& f : files_) {
         if (!endsWith(lower(f), ".tex") || ++looked > 400) continue;
-        std::string p = root_ + "/" + f, t = read(p);
+        std::string p = root_ + "/" + f;
+        if (!remote::known(p)) { later.push_back(p); continue; }
+        std::string t = read(p);
         if (t.size() > 4 << 20 || texPreamble(t).empty()) continue;
         if (texIncludes(t, name)) return texSetup(t, dirName(p));
         // Otherwise the main file of a folder above, since includes can be nested.
         if (startsWith(dir + "/", dirName(p) + "/") && dirName(p).size() >= dirName(best).size()) best = p;
     }
+    if (!later.empty()) remote::warm(later, [] {});
     return best.empty() ? texSetup("", dir) : texSetup(read(best), dirName(best));
 }
 bool App::requestPreview(Pos p) {
@@ -261,6 +295,7 @@ bool App::requestPreview(Pos p) {
             Preview v;
             v.busy = false; v.paper = true;
             if (file.empty()) v.error = "Cannot find the image " + shot.source;
+            else if (remote::is(file)) v.error = "Pictures on other computers cannot be shown here yet";
             else if (info->size > 100 << 20 || !(v.image = platform_.loadImage(file, 1, false, v.w, v.h))) v.error = "Cannot show " + file.substr(file.rfind('/') + 1);
             previews_[key] = v;
         }
@@ -495,11 +530,11 @@ void App::format(Editor& ed, std::function<void()> then) {
         if (d->lang->id != "python") { if (!then) toast("No formatter is available for " + d->lang->name + " notebooks"); return finish(); }
         int rev = d->revision;
         std::string dir = d->path.empty() ? root_ : dirName(d->path);
-        runAsync({"ruff", "format", "--stdin-filename", d->path.empty() ? "notebook.ipynb" : d->path, "-"}, dir, d->notebook->dump(*d), [this, d, rev, finish, then, a = alive()](int st, std::string out) {
+        runAsync({"ruff", "format", "--stdin-filename", d->path.empty() ? "notebook.ipynb" : d->path, "-"}, dir, d->notebook->dump(*d), [this, d, dir, rev, finish, then, a = alive()](int st, std::string out) {
             if (a.expired()) return;
             Notebook n;
             std::string text, err;
-            if (st == -1) { if (!then) toast(out + ". " + sys::installHint("ruff"), true); }
+            if (st == -1) { if (!then) toast(out + ". " + toolHint(dir, "ruff"), true); }
             else if (st || !n.load(out, text, err)) { if (!then) toast("Cannot format: Ruff cannot read a cell, or the notebook", true); }
             else if (d->revision == rev && infos_.count(d.get())) {
                 Document made;

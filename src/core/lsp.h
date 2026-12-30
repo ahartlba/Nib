@@ -12,6 +12,8 @@
 std::string pathToUri(const std::string& path);
 std::string uriToPath(const std::string& uri);
 
+void changeUris(Json& j, const std::string& from, const std::string& to);  // whole strings and keys that begin with from
+
 // One running language server. Everything here runs on the main thread.
 class LspClient : public std::enable_shared_from_this<LspClient> {
 public:
@@ -47,7 +49,7 @@ private:
     void receive(const Json& m);
     void pullDiagnostics(const std::string& path);
     std::vector<std::string> argv_;
-    std::string root_;
+    std::string root_, host_;  // host_: the other computer it runs on
     std::shared_ptr<Process> proc_;
     int nextId_ = 1;
     std::map<int, Reply> pending_;

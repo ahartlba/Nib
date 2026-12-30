@@ -61,7 +61,8 @@ struct Settings {
     bool texPreview = true;
     bool markdownMath = true, terminalMouse = true;
     bool confirmDrop = true;  // before a drag in the file tree moves something
-    std::string shell, notebookPython;
+    std::string shell, notebookPython, sshProgram = "ssh";
+    std::vector<std::string> sshArguments;
     std::map<std::string, LangSettings> languages;
     std::map<std::string, SlashLines> commands = defaultSlashCommands();  // typed as /name in the palette
     std::set<std::string> pluginsOff;

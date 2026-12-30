@@ -368,6 +368,7 @@ void App::drawWelcome(Canvas& c, Box b) {
     std::vector<std::pair<std::string, std::string>> rows = {{!sys::kMac ? "Open file" : "Open file or folder", "workbench.action.files.openFileFolder"}, {"Go to file", "workbench.action.quickOpen"}, {"All commands", "workbench.action.showCommands"}, {"New file", "workbench.action.files.newUntitledFile"}, {"Settings", "workbench.action.openSettings"}};
     if (!sys::kMac) rows.insert(rows.begin() + 1, {"Open folder", "workbench.action.files.openFolder"});
     if (!folders_.empty()) rows.insert(rows.begin() + 1 + !sys::kMac, {"Recent folders", "workbench.action.openRecent"});
+    rows.insert(rows.end() - 4, {"Connect over SSH", "remote.connect"});
     for (auto& [label, id] : rows) {
         Box r{x - 12, y - 19, 324, 30};
         bool over = hot(r, [this, id = id](const Mouse&) { run(id); });
@@ -870,7 +871,8 @@ void App::drawTree(Canvas& c) {
     auto& t = theme();
     float w = std::min(250.f, width_ * 0.35f);
     Box b{kGap - (1 - tree_.anim) * (w + 30), kTitle, w, height_ - kTitle - kGap};
-    float rowH = 26, head = 38, content = tree_.rows.size() * rowH + 8;
+    const std::string there = remote::host(root_);
+    float rowH = 26, head = there.empty() ? 38 : 56, content = tree_.rows.size() * rowH + 8;
     float maxS = std::max(0.f, content - (b.h - head));
     card(c, b, 12, [this, maxS](float, float dy) { tree_.scroll = std::clamp(tree_.scroll + dy, 0.f, maxS); });
     if (focus_ == Focus::Tree && follow_) {
@@ -882,6 +884,14 @@ void App::drawTree(Canvas& c) {
     auto m = c.metrics(fontUi_);
     const float icons = sideIcons(c, b.right() - 38, b.y + 9, false);
     c.text(fontUiBold_, b.x + 16, b.y + 24, fit(c, fontUiBold_, root_.substr(root_.rfind('/') + 1), icons - 4 - b.x - 16), t.text);
+    if (!there.empty()) {
+        const auto s = remote::state(there);
+        Box r{b.x + 8, b.y + 32, b.w - 16, 20};
+        const bool over = hot(r, [this](const Mouse&) { run("remote.menu"); });
+        if (over) c.rect(r, t.currentLine, 6);
+        c.rect({b.x + 16, r.y + 7, 6, 6}, s == remote::State::On ? t.added : s == remote::State::Connecting ? t.warning : t.error, 3);
+        c.text(fontSmall_, b.x + 28, b.y + 46, fit(c, fontSmall_, "SSH: " + there + (s == remote::State::On ? "" : s == remote::State::Connecting ? " \u2026" : ", not connected"), b.w - 48), over ? t.text : t.muted);
+    }
     Box plus{b.right() - 34, b.y + 9, 22, 22};
     bool po = hot(plus, [this](const Mouse&) { focus_ = Focus::Tree; run("explorer.newFile"); });
     if (po) c.rect(plus, t.currentLine, 6);
@@ -997,7 +1007,7 @@ Screen::Link App::terminalLink(int i, const Mouse& m) const {
     auto& s = v.t->screen;
     return s.linkAt((int)std::floor((m.y - v.grid.y - v.scroll) / term_.line) + (int)s.history.size(), (int)((m.x - v.grid.x) / term_.cell));
 }
-void App::openLink(const std::string& url) {
+void App::openLink(const std::string& url, const std::string& host) {
     std::string scheme = lower(url.substr(0, url.find(':')));
     if (scheme == "http" || scheme == "https") {
         std::string out = scheme;
@@ -1014,6 +1024,7 @@ void App::openLink(const std::string& url) {
         auto slash = [](char ch) { return ch == '/' || ch == '\\'; };
         while (file.size() > 1 && slash(file[0]) && slash(file[1])) file.erase(0, 1);  // never the computer of someone else
         opened_ = file;
+        if (!host.empty() && !file.empty()) { file = remote::outer(host, file); if (isDir(file)) return toast(relative(file) + " is a folder"); }
         if (isDir(file)) platform_.reveal(file); else if (fileExists(file)) openFile(file); else toast((file.empty() ? url : file) + " was not found");
     } else toast("Only links to web pages and files can be opened");
 }
@@ -1065,7 +1076,7 @@ void App::drawScreen(Canvas& c, int index, Box g, Color back) {
         focus_ = Focus::Terminal;
         auto& v = term_.tabs[i];
         // Before the program gets the click, which has no use for one on a link
-        if (ms.cmd && !ms.alt) if (auto link = terminalLink(i, ms); !link.url.empty()) return openLink(link.url);
+        if (ms.cmd && !ms.alt) if (auto link = terminalLink(i, ms); !link.url.empty()) return openLink(link.url, term_.tabs[i].host);
         if (!ms.shift && reports(i)) {
             v.sel.reset();
             reportMouse(i, Screen::MouseEvent::Press, 0, ms);
@@ -1246,6 +1257,7 @@ void App::drawPill(Canvas& c) {
     int errs = 0, warns = 0;
     for (auto& d : docs()) for (auto* g : d->allDiagnostics()) { errs += g->severity == Severity::Error; warns += g->severity == Severity::Warning; }
     if (!pending_.empty()) parts.push_back({keyLabel(pending_) + " \u2026", t.accent, ""});
+    if (std::string h = remote::host(e->doc->path); !h.empty()) parts.push_back({fit(c, fontSmall_, h, 120), remote::state(h) == remote::State::On ? t.muted : t.error, "remote.menu"});
     if (errs) parts.push_back({std::to_string(errs) + (errs == 1 ? " error" : " errors"), t.error, "workbench.actions.view.problems"});
     if (warns) parts.push_back({std::to_string(warns) + (warns == 1 ? " warning" : " warnings"), t.warning, "workbench.actions.view.problems"});
     for (auto& [plugin, text] : statuses_) {
@@ -1303,7 +1315,7 @@ void App::drawPalette(Canvas& c) {
     float maxS = std::max(0.f, (n - rows) * rowH);
     card(c, b, 14, [this, maxS](float, float dy) { pal_.scroll = std::clamp(pal_.scroll + dy, 0.f, maxS); });
     if (titled) c.text(fontSmall_, b.x + 20, b.y + 23, fit(c, fontSmall_, pal_.title, w - 40), t.muted);
-    const char* hint = pal_.mode == PMode::Files ? (root_.empty() ? "Go to a recent file, or type > for commands" : "Go to file, or type > for commands, / for your own, @ for symbols, : for a line") : pal_.mode == PMode::Themes ? "Choose a theme" : pal_.mode == PMode::Language ? "Choose a language" : pal_.mode == PMode::Places ? "Filter" : "";
+    const char* hint = pal_.mode == PMode::Files ? (root_.empty() ? "Go to a recent file, or type > for commands" : "Go to file, or type > for commands, / for your own, @ for symbols, : for a line") : pal_.mode == PMode::Themes ? "Choose a theme" : pal_.mode == PMode::Language ? "Choose a language" : pal_.mode == PMode::Places ? pal_.other ? "Filter, or type another one" : "Filter" : "";
     drawField(c, *pal_.input, {b.x + 20, b.y + headH - fieldH + 8, w - 40, fieldH - 16}, hint, focus_ == Focus::Palette, Focus::Palette);
     if (none) c.text(fontUi_, b.x + 20, b.y + headH + 18, pal_.mode == PMode::Files && indexing_ ? "Reading the folder\u2026" : "Nothing matches", t.faint);
     if (rows) {

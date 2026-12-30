@@ -38,6 +38,10 @@ To write commit messages in Nib:
 git config --global core.editor "nib --wait"
 ```
 
+## Other computers
+
+`SSH: Connect to Host…` in the command palette opens a folder on another computer, with its files, terminals, commands, search, Git, language servers, notebooks, tests and debugger, and `nib ssh host:/folder` does the same from a terminal. It uses your `ssh` with its keys and settings, and works with Linux, Windows and Macs. [docs/ssh.md](docs/ssh.md) tells how it works and what Nib puts on the other computer.
+
 ## Build and run
 
 You need Xcode's command line tools and CMake.
@@ -45,6 +49,8 @@ You need Xcode's command line tools and CMake.
 ```bash
 cmake -S . -B build && cmake --build build -j8 && open build/Nib.app
 ```
+
+Add `-DNIB_HELPERS=ON` to connect to other computers; it downloads Zig (100 MB) into the build folder.
 
 ### Releases
 
@@ -149,7 +155,7 @@ Right-click for the same and for new files and folders and duplicating. `Open in
 
 ## Settings
 
-`⌘,` opens `~/.config/nib/settings.json`. Comments and trailing commas are fine, and changes apply when you save. A project can override most settings in `.nib/settings.json`. It cannot set `commands`, `terminal.shell`, `notebook.python`, `lint.sbclPath`, `lint.chktexPath` or language `servers`, because a downloaded project could otherwise start programs on your Mac.
+`⌘,` opens `~/.config/nib/settings.json`. Comments and trailing commas are fine, and changes apply when you save. A project can override most settings in `.nib/settings.json`. It cannot set `commands`, `terminal.shell`, `ssh.program`, `ssh.arguments`, `notebook.python`, `lint.sbclPath`, `lint.chktexPath` or language `servers`, because a downloaded project could otherwise start programs on your Mac.
 
 | Setting | Default | Values |
 | --- | --- | --- |
@@ -185,6 +191,7 @@ Right-click for the same and for new files and folders and duplicating. `Open in
 | `terminal.fontFamily`, `terminal.fontSize` | editor font, `12` | |
 | `terminal.mouseReporting` | `true` | Programs in the terminal can use the mouse |
 | `terminal.shell` | your login shell | |
+| `ssh.program`, `ssh.arguments` | `"ssh"`, `[]` | How [other computers](docs/ssh.md) are reached |
 | `notebook.python` | the project's Python | Runs the cells of notebooks |
 | `files.autoSave` | `"off"` | `"afterDelay"`, `"onFocusChange"` |
 | `files.autoSaveDelay` | `1000` | Milliseconds |
@@ -334,4 +341,4 @@ cd build && ctest -j6
 
 ## Licence
 
-Nib is under the [MIT License](LICENSE). The bundled fonts are under the SIL Open Font License; the texts are in `resources/fonts/licenses`. SF Mono is not bundled: it is read from macOS. The Windows and Linux versions draw SVGs with [LunaSVG](https://github.com/sammycage/lunasvg) and PlutoVG (MIT), which contain parts of the FreeType project; their texts are in its `resources/licenses`. Plugins from others run in [Wasmtime](https://github.com/bytecodealliance/wasmtime) (Apache License 2.0 with LLVM exception), whose text is there too. The Linux version uses [SDL](https://www.libsdl.org) (zlib licence).
+Nib is under the [MIT License](LICENSE). The bundled fonts are under the SIL Open Font License; the texts are in `resources/fonts/licenses`. SF Mono is not bundled: it is read from macOS. The Windows and Linux versions draw SVGs with [LunaSVG](https://github.com/sammycage/lunasvg) and PlutoVG (MIT), which contain parts of the FreeType project; their texts are in its `resources/licenses`. Plugins from others run in [Wasmtime](https://github.com/bytecodealliance/wasmtime) (Apache License 2.0 with LLVM exception), whose text is there too. The Linux version uses [SDL](https://www.libsdl.org) (zlib licence). The helpers for SSH contain parts of musl, mingw-w64 and LLVM's libc++, whose texts are there as well.

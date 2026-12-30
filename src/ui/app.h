@@ -15,6 +15,7 @@
 #include "lsp.h"
 #include "plugins.h"
 #include "project.h"
+#include "remote.h"
 #include "formula.h"
 #include "terminal.h"
 #include "texlint.h"
@@ -141,7 +142,7 @@ public:
     void appearanceChanged() { touch(); }
     void setActive(bool active);
     bool prepareQuit();
-    Editor* openPath(const std::string& path);  // file[:line[:column]] or a folder, which gives nothing
+    Editor* openPath(const std::string& path, bool ready = false);  // file[:line[:column]] or a folder, which gives nothing
     void zoomGesture(double factor, double points);  // pinch or Control + wheel
     void run(const std::string& command);
     std::string keyFor(const std::string& command) const;  // e.g. "cmd+shift+p"
@@ -152,7 +153,7 @@ private:
     struct Command { std::string title; std::function<void()> fn; };
     struct DocInfo {
         std::vector<std::shared_ptr<LspClient>> clients;
-        int syncGen = 0, lintGen = 0, saveGen = 0;
+        int syncGen = 0, lintGen = 0, saveGen = 0, attached = 0;
         bool conflict = false;
         int keptAs = 0, keptRev = 0, keptOutputs = 0;  // how its unsaved changes are kept, 0 for not at all
         double keepAfter = 0;
@@ -188,10 +189,11 @@ private:
     void adopt(const std::shared_ptr<Document>& d);
     void release(const std::shared_ptr<Document>& d);
     Editor* show(std::shared_ptr<Document> d, bool activate = true);
-    Editor* openFile(const std::string& path, std::optional<Range> at = {}, bool activate = true);
-    void openFolder(const std::string& path);
+    // On another computer both take a moment the first time: they return at once, and come back with ready
+    Editor* openFile(const std::string& path, std::optional<Range> at = {}, bool activate = true, bool ready = false);
+    void openFolder(const std::string& path, bool ready = false);
     void newFile(const std::string& lang = "plaintext");
-    bool save(Editor& e, bool as = false);
+    bool save(Editor& e, bool as = false, const std::string& to = "");  // to: the path that was chosen
     bool confirmClose(Document& d);
     void closeTab(int pane, int tab, bool ask = true);
     void selectTab(int pane, int tab);
@@ -230,7 +232,8 @@ private:
 
     // ---- lang.cpp: language servers, linting, git, completion
     std::vector<std::shared_ptr<LspClient>> clientsFor(Document& d);
-    void attach(const std::shared_ptr<Document>& d);
+    void attach(const std::shared_ptr<Document>& d);  // to its servers. For a file on another computer this may take a moment
+    void attachNow(const std::shared_ptr<Document>& d);
     void detach(Document& d);
     void docChanged(Document* d, const Change& c);
     void flush(Document& d);
@@ -316,6 +319,26 @@ private:
     void drawSide(Canvas& c);
     void closeTabsOf(const std::string& path);
     void drawList(Canvas& c, Box area, Panel& s, bool keys, std::function<Panel*()> find, std::function<void(int id, int what)> tell);
+
+    // ---- remote.cpp: folders on other computers
+    void registerRemote();
+    void chooseHost();
+    void chooseFolder(const std::string& host, const std::string& folder);  // empty: the home folder
+    void answerRemote(const std::string& host, const remote::Question& q, std::function<void(std::optional<std::string>)> reply);
+    void connectHost(const std::string& host, std::function<void()> then, std::function<void()> otherwise = nullptr, bool quiet = false);
+    std::vector<std::string> openOn(const std::string& host);  // files and folders that are shown
+    void connectAgain(const std::string& host, bool quiet);
+    void openAddress(const std::string& path);                 // of a file or folder, once there is a connection
+    void openRemote(const std::string& path, std::function<void()> then = nullptr, std::function<void()> otherwise = nullptr);
+    void resumeRemote(const Json& session, std::vector<Unsaved::Item> items);
+    void leaveFolder();
+    bool trash(const std::string& path);
+    struct Again { double at; int tries = 0; };
+    std::map<std::string, Again> again_;  // hosts whose connection was lost, and when to try the next time
+    int remoteTurn_ = 0;                // only the last folder that was asked for opens
+    std::set<std::string> treeAsked_;   // folders of the tree that are being read
+    std::string heldRoot_;              // the folder of the last time, while there is no connection yet
+    std::vector<Unsaved::Item> heldItems_;   // and what was not saved in it
 
     // ---- graph.cpp: points on lanes, and the sides of a merge
     struct GraphView { Panel side; int rev = -1, font = 0; float wide = 0; std::string told; };
@@ -506,7 +529,7 @@ private:
     void scrollTerminal(int i, float dy);
     struct { std::weak_ptr<Terminal> shell; int button = 3; Pos cell{-1, -1}; } report_;  // the mouse as told to a program
     Screen::Link terminalLink(int i, const Mouse& m) const;  // under the mouse, if any
-    void openLink(const std::string& url);
+    void openLink(const std::string& url, const std::string& host = "");  // host: where the terminal runs that shows it
     std::string opened_;  // the last one
     bool reports(int i) const;  // the program in it wants the mouse
     bool reportMouse(int i, Screen::MouseEvent e, int button, const Mouse& m);
@@ -568,6 +591,8 @@ private:
         int sel = 0;
         float scroll = 0;
         std::function<void(const std::string&)> done;
+        std::function<void()> dismissed;                               // nothing was entered
+        std::function<std::optional<PItem>(const std::string&)> other;  // what the text itself stands for, if it is not in the list
         std::string themeBefore;
         bool secret = false;  // a password, drawn as stars
         bool loading = false, enter = false;  // Enter pressed before the list arrived
@@ -607,7 +632,7 @@ private:
     struct { bool open = false; int sel = 0; float scroll = 0, anim = 0; } problems_;
     // Terminals start at the bottom. Each can be dragged to a side of the window or into a pane, by its name.
     // One in a pane whose folder is not open now goes on without a tab until the folder comes back.
-    struct TermView { std::shared_ptr<Terminal> t; Dock dock = Dock::Bottom; float scroll = 0; std::optional<std::pair<Pos, Pos>> sel = {}; bool commands = false, waiting = false; Box grid = {}; std::string id = ""; };  // commands: for /run and the like, waiting: for its prompt
+    struct TermView { std::shared_ptr<Terminal> t; Dock dock = Dock::Bottom; float scroll = 0; std::optional<std::pair<Pos, Pos>> sel = {}; bool commands = false, waiting = false; Box grid = {}; std::string id = "", host = ""; };  // commands: for /run and the like, waiting: for its prompt
     struct TermPanel { float size = 0, anim = 0; Box grid, box; const Terminal* front = nullptr; };  // size: 0 is the usual one
     struct { bool open = false; std::vector<TermView> tabs; int active = 0; TermPanel panels[3]; float cell = 8, line = 16; } term_;
     TermPanel& panel(Dock d) { return term_.panels[(int)d]; }

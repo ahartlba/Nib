@@ -3,10 +3,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
+#include "remote.h"
 #include "system.h"
 #include "text.h"
 
+// A file on another computer: file:// becomes the mark and the name of the host, see remote.h
+static std::string mark(const std::string& host) { std::string s = remote::outer(host, ""); while (s.back() == '/') s.pop_back(); return s; }
 std::string pathToUri(const std::string& p) {
+    if (remote::is(p)) return mark(remote::host(p)) + pathToUri(remote::inner(p)).substr(7);
     // file:///C:/x for a drive, file://server/x for a network folder
     bool drive = p.size() > 1 && p[1] == ':', share = sys::kWindows && startsWith(p, "//");
     std::string r = share ? "file:" : drive ? "file:///" : "file://";
@@ -18,6 +23,7 @@ std::string pathToUri(const std::string& p) {
     return r;
 }
 std::string uriToPath(const std::string& u) {
+    if (remote::is(u)) { const std::string h = remote::host(u); return remote::outer(h, uriToPath("file://" + u.substr(mark(h).size()))); }
     if (!startsWith(u, "file://")) return "";
     std::string r;
     for (size_t i = 7; i < u.size(); i++) {
@@ -27,6 +33,14 @@ std::string uriToPath(const std::string& u) {
     if (r.size() > 2 && r[0] == '/' && isalpha((unsigned char)r[1]) && r[2] == ':') { r.erase(0, 1); r[0] = (char)toupper((unsigned char)r[0]); }
     else if (sys::kWindows && !r.empty() && r[0] != '/') r = "//" + r;
     return r;
+}
+// Servers on another computer know the files there as their own. Texts are left alone, whatever they begin with.
+void changeUris(Json& j, const std::string& from, const std::string& to) {
+    auto change = [&](std::string& s) { if (startsWith(s, from) && s.size() > from.size() && s[from.size()] == '/') s.replace(0, from.size(), to); };
+    if (j.isString()) return change(j.s);
+    for (auto& x : j.a) changeUris(x, from, to);
+    static const std::set<std::string> texts = {"text", "newText", "value", "contents", "message", "label", "insertText", "documentation", "newName", "query"};
+    for (auto& [k, v] : j.o) { change(k); if (!texts.count(k)) changeUris(v, from, to); }
 }
 std::vector<std::string> LspFramer::feed(const char* p, size_t n) {
     buffer.append(p, n);
@@ -59,9 +73,11 @@ void LspClient::shutdown() {
 bool LspClient::start(std::string& error) {
     std::weak_ptr<LspClient> weak = weak_from_this();
     auto framer = std::make_shared<LspFramer>();
-    proc_ = Process::start(argv_, root_, [weak, framer](const char* p, size_t n) {
+    host_ = remote::host(root_);
+    proc_ = Process::start(argv_, root_, [weak, framer, host = host_](const char* p, size_t n) {
         for (auto& body : framer->feed(p, n)) {
             auto j = std::make_shared<Json>(Json::parse(body));  // parsed off the main thread
+            if (!host.empty()) changeUris(*j, "file://", mark(host));
             postMain([weak, j] { if (auto s = weak.lock()) s->receive(*j); });
         }
     }, [weak](int) {
@@ -90,8 +106,8 @@ bool LspClient::start(std::string& error) {
         {"diagnostic", Json::object({{"dynamicRegistration", false}})},
     });
     Json params = Json::object({
-        {"processId", sys::processId()}, {"clientInfo", Json::object({{"name", "Nib"}})},
-        {"rootUri", pathToUri(root_)}, {"rootPath", root_},
+        {"processId", host_.empty() ? Json(sys::processId()) : Json()}, {"clientInfo", Json::object({{"name", "Nib"}})},
+        {"rootUri", pathToUri(root_)}, {"rootPath", remote::inner(root_)},
         {"workspaceFolders", Json::array({Json::object({{"uri", pathToUri(root_)}, {"name", root_.substr(root_.rfind('/') + 1)}})})},
         {"capabilities", Json::object({{"textDocument", text}, {"general", Json::object({{"positionEncodings", Json::array({"utf-16"})}})}, {"workspace", Json::object({{"configuration", true}, {"workspaceFolders", true}, {"applyEdit", true}, {"symbol", Json::object()}, {"executeCommand", Json::object()}, {"workspaceEdit", Json::object({{"documentChanges", true}})}})}})},
     });
@@ -119,7 +135,9 @@ bool LspClient::start(std::string& error) {
 }
 void LspClient::send(const Json& j) {
     if (!proc_) return;
-    std::string b = j.dump();
+    std::string b;
+    if (host_.empty()) b = j.dump();
+    else { Json there = j; changeUris(there, mark(host_), "file://"); b = there.dump(); }
     proc_->write("Content-Length: " + std::to_string(b.size()) + "\r\n\r\n" + b);
 }
 void LspClient::notify(const std::string& m, Json p) {
@@ -140,10 +158,10 @@ bool LspClient::has(const std::string& c) const {
 
 static Json pythonSettings(const PythonEnv& env) {
     std::vector<Json> extra;
-    for (auto& p : env.packages) extra.push_back(p);
+    for (auto& p : env.packages) extra.push_back(remote::inner(p));
     Json j = Json::object({{"analysis", Json::object({{"autoSearchPaths", true}, {"useLibraryCodeForTypes", true}, {"diagnosticMode", "openFilesOnly"}, {"typeCheckingMode", "standard"}, {"extraPaths", Json::array(extra)}})}});
     // Pyright takes its version from an interpreter; pythonVersion in the project's own config still wins.
-    if (!env.interpreter.empty()) j.set("pythonPath", env.interpreter);
+    if (!env.interpreter.empty()) j.set("pythonPath", remote::inner(env.interpreter));
     return j;
 }
 void LspClient::receive(const Json& m) {

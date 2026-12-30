@@ -22,7 +22,12 @@ std::string absolutePath(const std::string& path);
 void indexFiles(const std::string& root, std::vector<std::string> exclude, std::function<void(std::vector<std::string>)> done);
 
 struct SearchHit { std::string path; int line; int start, end; std::string text; int offset = 0; };  // text: around it, from offset in its line on
-struct SearchJob { std::atomic<bool> cancel{false}; };
+struct SearchJob {
+    std::atomic<bool> cancel{false};
+    std::string error;              // why it found nothing, once it is finished
+    std::function<void()> stopped;  // it runs on another computer, which has to be told
+    void stop() { if (!cancel.exchange(true) && stopped) stopped(); }
+};
 std::shared_ptr<SearchJob> searchFiles(const std::string& root, std::vector<std::string> files, std::string query, FindOptions opt,
                                        std::function<void(std::vector<SearchHit>, bool finished)> batch, int limit = 5000,
                                        std::map<std::string, std::string> open = {});  // open: texts that take the place of a file's

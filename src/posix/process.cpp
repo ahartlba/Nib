@@ -56,7 +56,8 @@ std::vector<std::string> toolEnvironment() {
     return env;
 }
 
-struct Process::State {
+namespace {
+struct State {
     pid_t pid = -1;
     int in = -1, out = -1;
     std::mutex m;
@@ -64,6 +65,14 @@ struct Process::State {
     std::deque<std::string> queue;
     bool closing = false, dead = false;
 };
+struct Running : Process {
+    std::shared_ptr<State> s_;
+    ~Running() override { if (s_) { closeInput(); kill(); } }
+    void write(std::string data) override;
+    void closeInput() override;
+    void kill() override;
+};
+}
 static bool isAssignment(const std::string& s) {
     size_t eq = s.find('=');
     if (eq == std::string::npos || !eq || isdigit((unsigned char)s[0])) return false;
@@ -98,7 +107,9 @@ static bool spawn(const std::vector<std::string>& argvIn, const std::string& cwd
     const short alone = POSIX_SPAWN_CLOEXEC_DEFAULT;
 #else
     const short alone = 0;
+#ifdef __GLIBC__
     posix_spawn_file_actions_addclosefrom_np(&fa, 3);
+#endif  // elsewhere every file is opened so that it closes by itself
 #endif
     posix_spawnattr_setflags(&at, alone | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
     std::vector<char*> av, ev;
@@ -129,7 +140,7 @@ static bool writeAll(int fd, const std::string& d) {
     }
     return true;
 }
-std::shared_ptr<Process> Process::start(const std::vector<std::string>& argv, const std::string& cwd, Output out, std::function<void(int)> exited, std::string& error, bool withErrors) {
+std::shared_ptr<Process> Process::startHere(const std::vector<std::string>& argv, const std::string& cwd, Output out, std::function<void(int)> exited, std::string& error, bool withErrors) {
     auto s = std::make_shared<State>();
     if (!spawn(argv, cwd, s->pid, s->in, s->out, error, withErrors)) return nullptr;
     std::thread([s, out, exited] {
@@ -161,25 +172,24 @@ std::shared_ptr<Process> Process::start(const std::vector<std::string>& argv, co
         }
         close(s->in);
     }).detach();
-    auto p = std::make_shared<Process>();
+    auto p = std::make_shared<Running>();
     p->s_ = s;
     return p;
 }
-void Process::write(std::string d) {
+void Running::write(std::string d) {
     { std::lock_guard l(s_->m); s_->queue.push_back(std::move(d)); }
     s_->cv.notify_all();
 }
-void Process::closeInput() {
+void Running::closeInput() {
     { std::lock_guard l(s_->m); s_->closing = true; }
     s_->cv.notify_all();
 }
-void Process::kill() {
+void Running::kill() {
     std::lock_guard l(s_->m);
     if (!s_->dead) ::killpg(s_->pid, SIGTERM);
 }
-Process::~Process() { if (s_) { closeInput(); kill(); } }
 
-void runAsync(std::vector<std::string> argv, std::string cwd, std::string input, std::function<void(int, std::string)> done, int timeoutMs, bool withErrors) {
+void runHere(std::vector<std::string> argv, std::string cwd, std::string input, std::function<void(int, std::string)> done, int timeoutMs, bool withErrors) {
     std::thread([=] {
         pid_t pid; int in, out; std::string err, result;
         if (!spawn(argv, cwd, pid, in, out, err, withErrors)) { postMain([=] { done(-1, err); }); return; }

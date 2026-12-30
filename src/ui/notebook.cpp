@@ -1231,6 +1231,7 @@ void App::drawParts(Canvas& c, Document& d, const std::string& key, bool output,
             if (!v.busy && v.error.empty() && (!v.image || (v.svg && pixels > v.pixels * 1.05f))) {
                 v.busy = true;
                 PictureRequest q{v.path, v.svg ? v.data : nullptr, pixels, v.svg ? nullptr : v.data};
+                if (std::string why; !q.svg && !q.data && remote::is(q.path)) { q.data = std::make_shared<std::string>(); sys::readFile(q.path, *q.data, why); }
                 platform_.loadPicture(q, [this, id = p.image, pixels, w = std::weak_ptr<Note>(notes_[&d]), a = alive()](LoadedPicture r) {
                     if (a.expired()) return;
                     auto n = w.lock();

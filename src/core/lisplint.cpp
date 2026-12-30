@@ -6,6 +6,8 @@
 #include "programs.h"
 #include "system.h"
 #include "text.h"
+#include "tools.h"
+#include "remote.h"
 
 namespace {
 // Minimal reader that only tracks where forms start and end (byte offsets).
@@ -124,19 +126,15 @@ std::vector<Diagnostic> parseLispReport(const std::string& report, const std::st
     return out;
 }
 
-void lintLisp(const std::string& sbcl, const std::string& script, const std::string& text, std::function<void(std::vector<Diagnostic>, std::string)> done) {
-    std::string prog = findProgram(sbcl);
-    if (prog.empty()) return done({}, "SBCL is not installed. " + sys::installHint("sbcl"));
-    if (!sys::canConfine()) return done({}, "Lisp files are not checked: this system cannot keep their macros from changing files");
-    std::string where = sys::tempFolder("nib-lint");
-    if (where.empty()) return done({}, "could not create a temporary folder");
-    writeTextFile(where + "/buffer.lisp", text);
-    // Compiling runs the file's macros. Deny network access and writes outside the scratch folder.
-    runAsync(sys::confined({prog, "--noinform", "--no-sysinit", "--no-userinit", "--disable-debugger", "--script", script, where + "/buffer.lisp", where + "/buffer.fasl"}, {where}),
-             where, "", [=](int status, std::string out) {
-        for (auto* f : {"/buffer.lisp", "/buffer.fasl", "/buffer.fasl-tmp"}) sys::removeFile(where + f);
-        sys::removeEmptyFolder(where);
+void lintLisp(const std::string& sbcl, const std::string& script, const std::string& text, std::function<void(std::vector<Diagnostic>, std::string)> done, const std::string& at) {
+    // Compiling runs the file's macros.
+    runBoxed(at, toolFor(at, {sbcl, "--noinform", "--no-sysinit", "--no-userinit", "--disable-debugger", "--script", "{box}/lint.lisp", "{box}/buffer.lisp", "{box}/buffer.fasl"}), {{"lint.lisp", readTextFile(script)}, {"buffer.lisp", text}}, [=](int status, std::string out) {
+        if (status >= 0) return done(parseLispReport(out, text), "");
         if (status == -2) return done({}, "SBCL took too long on this file");
-        done(parseLispReport(out, text), "");
+        const std::string why = status == -1 ? "SBCL is not installed" + (remote::is(at) ? " on " + remote::host(at) : "") + ". " + toolHint(at, "sbcl")
+                              : status == -3 ? "Lisp files are not checked: this system cannot keep their macros from changing files" : "could not create a temporary folder";
+        if (!remote::is(at)) return done({}, why);
+        // The one here does as well
+        lintLisp(sbcl, script, text, [done, why](std::vector<Diagnostic> d, std::string error) { done(std::move(d), error.empty() ? "" : why); }, "");
     }, 10000);
 }

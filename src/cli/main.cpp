@@ -16,16 +16,20 @@
 extern char** environ;
 #endif
 #include "inbox.h"
+#include "json.h"
 #include "nib_version.h"
 #include "project.h"
+#include "remote.h"
 #include "system.h"
 #include "text.h"
 
 static const char* kHelp =
     "Usage: nib [options] [file[:line[:column]] | folder]...\n"
+    "       nib [options] ssh [user@]host[:port][:folder | :file]...\n"
     "\n"
     "Opens files and folders in Nib. In Nib's own terminal they open in the same window,\n"
     "elsewhere in the window that was used last. A file that does not exist is a new one.\n"
+    "With ssh they are on another computer. A folder that does not start with / is in your home folder there.\n"
     "\n"
     "  -n, --new      open a new window\n"
     "  -w, --wait     return when the files are closed, for example as Git's editor\n"
@@ -99,14 +103,33 @@ static bool start(const std::vector<std::string>& args, std::string& error) {
 static int fail(const std::string& why, int code = 1) { fprintf(stderr, "nib: %s\n", why.c_str()); return code; }
 static void pause(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
+// ssh starts this command to ask for a password, or whether a host is the right one. The window that connects shows the
+// question, see remote.cpp. The answer goes to ssh and is written down nowhere.
+static int askFor(const std::string& folder, const std::string& text) {
+    const std::string file = folder + "/" + std::to_string(sys::processId());
+    std::string answer, error;
+    const bool confirm = variable("SSH_ASKPASS_PROMPT") == "confirm" || text.find("(yes/no") != text.npos;
+    auto ready = [&] { sys::saveFile(file + ".new", Json::object({{"text", text}, {"confirm", confirm}}).dump(), error); sys::replaceFile(file + ".new", file + ".ask"); };
+    if (!sys::hearSecret(file, ready, [&] { return isDir(folder); }, answer) || answer.empty() || answer[0] != '+') return 1;
+    fwrite(answer.data() + 1, 1, answer.size() - 1, stdout);
+    putchar('\n');
+    return 0;
+}
+
 static int run(const std::vector<std::string>& args) {
+    if (std::string ask = variable("NIB_ASK"); !ask.empty()) return askFor(ask, args.empty() ? "" : args[0]);
     Request q;
-    bool fresh = false, options = true, elsewhere = false;
+    bool fresh = false, options = true, elsewhere = false, ssh = false;
     std::string state = stateFolder(), error;
     for (size_t i = 0; i < args.size(); i++) {
         auto& a = args[i];
         if (a.empty()) continue;
-        if (!options || a[0] != '-') {
+        if (options && !ssh && a == "ssh" && q.paths.empty() && (i + 1 < args.size() || !sys::fileInfo("ssh"))) ssh = true;
+        else if (ssh && (!options || a[0] != '-')) {
+            q.paths.push_back(remote::typedAddress(a));
+            if (q.paths.back().empty()) return fail(a + " is not the address of a folder, such as me@host:/folder", 2);
+        }
+        else if (!options || a[0] != '-') {
             std::string p = absolutePath(sys::typed(a));
             if (!isDir(dirName(p))) return fail("there is no folder " + dirName(p));
             q.paths.push_back(p);
@@ -120,6 +143,8 @@ static int run(const std::vector<std::string>& args) {
         else if (a == "-h" || a == "--help") { fputs(kHelp, stdout); return 0; }
         else return fail("unknown option " + a + ". nib --help lists them.", 2);
     }
+    if (ssh && q.paths.empty()) return fail("nib ssh needs a host, such as nib ssh me@host:/folder. For a file with this name: nib ./ssh", 2);
+    if (ssh && q.wait) return fail("--wait works with files on this computer only", 2);
     if (q.wait && q.paths.empty()) return fail("--wait needs a file", 2);
     if (q.wait) for (auto& p : q.paths) if (isDir(p)) return fail("--wait works with files, and " + p + " is a folder", 2);
 

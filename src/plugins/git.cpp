@@ -11,6 +11,7 @@
 #include <memory>
 #include <set>
 #include "../core/git.h"
+#include "../core/remote.h"
 #include "../core/graph.h"
 #include "../core/json.h"
 #include "../core/notebook.h"
@@ -176,6 +177,7 @@ struct Git {
             auto& d = it->second;
             auto f = ::split(out, '\n');
             f.resize(std::max<size_t>(f.size(), 4));
+            if (remote::is(d.dir)) for (auto* p : {&f[0], &f[1]}) if (!p->empty()) *p = remote::outer(remote::host(d.dir), *p);
             d.repo = f[0]; d.gitDir = f[1]; d.gitPath = f[2] + baseName(path);
             if (!d.gitDir.empty() && !gitDirs.count(d.gitDir)) gitDirs[d.gitDir] = dirState(d.gitDir);
             std::string key = st ? "" : f[3] + ":" + d.gitPath;
@@ -612,16 +614,17 @@ struct Git {
         looking = true;
         again = false;
         double began = seconds();
-        auto end = [this, began] {
+        const double rest = remote::is(dir) ? 5 : 20;  // most of the time there is the way, and not work
+        auto end = [this, began, rest] {
             // A repository that takes long to look through is looked at less often.
             looking = false;
-            next = seconds() + std::clamp((seconds() - began) * 20, 3.0, 60.0);
+            next = seconds() + std::clamp((seconds() - began) * rest, 3.0, 60.0);
             if (again) refresh();
         };
         git(dir, {"rev-parse", "--show-cdup", "--absolute-git-dir"}, [=, this](int st, std::string out) {
             if (st) { clear(true); return end(); }
             auto f = ::split(out, '\n');
-            std::string top = dir, own = f.size() > 1 ? f[1] : "";  // spelled like the paths in the tree, even behind a symbolic link
+            std::string top = dir, own = f.size() > 1 ? remote::is(dir) ? remote::outer(remote::host(dir), f[1]) : f[1] : "";  // spelled like the paths in the tree, even behind a symbolic link
             for (size_t i = 0; i + 2 < f[0].size() && f[0].compare(i, 3, "../") == 0; i += 3) top = dirName(top);
             if (!own.empty() && !gitDirs.count(own)) gitDirs[own] = dirState(own);
             git(dir, kGitFilters, [=, this](int, std::string filters) {

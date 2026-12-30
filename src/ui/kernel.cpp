@@ -3,6 +3,7 @@
 #include "app.h"
 #include "system.h"
 #include "text.h"
+#include "tools.h"
 
 struct App::Kernel {
     enum State { Off, Starting, Idle, Busy } state = Off;
@@ -18,7 +19,10 @@ struct App::Kernel {
 
 std::string App::notebookPython(const Document& d) const {
     std::string set = config_.settings.notebookPython;
-    if (!set.empty()) return startsWith(set, "~/") ? sys::home() + set.substr(1) : set;
+    const std::string at = d.path.empty() ? root_ : d.path;
+    if (startsWith(set, "~/")) set = homeOf(at) + set.substr(1);
+    if (remote::is(at) && sys::here::isAbsolute(set)) { set = remote::outer(remote::host(at), set); if (!fileExists(set)) set.clear(); }  // it was meant for this computer
+    if (!set.empty()) return set;
     return projectPython(d.path);
 }
 std::string App::projectPython(const std::string& path) const { return ::projectPython(path, root_); }
@@ -69,7 +73,11 @@ void App::startKernel(Document& d) {
         auto k = weak.lock();
         if (k && kernels_.count(raw) && kernels_[raw] == k) f(*k);
     };
-    k.process = Process::start({python, "-u", platform_.resource("notebook/kernel.py"), dir, d.notebook->language(), d.notebook->kernel()}, dir,
+    std::vector<std::string> args = {python, "-u"};
+    if (remote::is(dir)) args.insert(args.end(), {"-c", readTextFile(platform_.resource("notebook/kernel.py"))});  // that file is only here
+    else args.push_back(platform_.resource("notebook/kernel.py"));
+    args.insert(args.end(), {dir, d.notebook->language(), d.notebook->kernel()});
+    k.process = Process::start(args, dir,
         [this, on, raw = &d, rest](const char* p, size_t n) {
             rest->append(p, n);
             auto list = std::make_shared<std::vector<Json>>();

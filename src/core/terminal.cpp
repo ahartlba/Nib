@@ -1,6 +1,9 @@
 #include "terminal.h"
 #include <algorithm>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
+#include "programs.h"
 #include "system.h"
 #include "text.h"
 
@@ -431,4 +434,59 @@ void Screen::feed(const char* p, size_t n) {
             default: break;
         }
     }
+}
+
+// ---------------------------------------------------------------- the shell behind it
+
+struct Terminal::Shared {
+    std::mutex m;
+    std::condition_variable cv;
+    std::string pending;
+    bool scheduled = false, closed = false;
+    Terminal* owner = nullptr;  // main thread only
+};
+std::shared_ptr<Terminal> Terminal::start(const std::string& program, const std::string& cwd, int cols, int rows, std::string& error, const std::vector<std::string>& variables, const std::string& commands) {
+    auto io = std::make_shared<Shared>();
+    auto out = [io](const char* p, size_t n) {
+        std::unique_lock l(io->m);
+        io->cv.wait(l, [&] { return io->pending.size() < 4 << 20 || io->closed; });  // slow down floods
+        if (io->closed) return;
+        io->pending.append(p, n);
+        if (io->scheduled) return;
+        io->scheduled = true;
+        postMain([io] {
+            std::string d;
+            { std::lock_guard g(io->m); d.swap(io->pending); io->scheduled = false; }
+            io->cv.notify_all();
+            if (!io->owner) return;
+            io->owner->screen.feed(d.data(), d.size());
+            std::string r;
+            r.swap(io->owner->screen.reply);
+            if (!r.empty()) io->owner->write(r);
+            if (io->owner->onUpdate) io->owner->onUpdate();
+        });
+    };
+    auto ended = [io] { postMain([io] { if (io->owner) { io->owner->exited = true; if (io->owner->onExit) io->owner->onExit(); } }); };
+    auto shell = Shell::start({program, cwd, cols, rows, variables, commands}, out, ended, error);
+    if (!shell) return nullptr;
+    auto t = std::make_shared<Terminal>();
+    t->name = shell->name;
+    t->screen.resize(cols, rows);
+    t->shell_ = shell;
+    t->io_ = io;
+    io->owner = t.get();
+    return t;
+}
+Terminal::~Terminal() {
+    if (!io_) return;
+    io_->owner = nullptr;
+    { std::lock_guard g(io_->m); io_->closed = true; }
+    io_->cv.notify_all();
+}
+void Terminal::write(const std::string& s) { shell_->write(s); }
+bool Terminal::busy() const { return shell_->busy(); }
+void Terminal::resize(int c, int r) {
+    if (c == screen.cols && r == screen.rows) return;
+    screen.resize(c, r);
+    shell_->resize(screen.cols, screen.rows);
 }

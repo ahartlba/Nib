@@ -613,7 +613,73 @@ S = {
 }
 
 # Steps for a second start of the same scenario.
-AGAIN = {"crash": [
+# On a stand-in for another computer, with a copy of the project in its home folder
+S["ssh"] = (M, [], [
+    ["key", "cmd+b"], ["run", "remote.connect"], ["until", "choose a host, or type user@host", 500], ["text", "me@box"], ["until", "\"Connect to me@box\"", 500], ["shot", "ssh-host"], ["answer", 1], ["key", "enter"], ["wait", 1500],
+    ["answer", 0], ["run", "remote.connect"], ["text", "me@box"], ["key", "enter"], ["until", "Folder on me@box: ", 20000], ["until", "\"demo\"", 100], ["shot", "ssh-folder"], ["text", "demo"], ["key", "enter"], ["until", "/far/demo\"", 3000], ["key", "enter"],
+    ["until", "me@box on", 5000], ["run", "workbench.view.explorer"], ["until", "\"README.md\"", 3000], ["shot", "ssh-tree"],
+    ["key", "cmd+p"], ["text", "main.cpp"], ["until", "\"main.cpp\"", 5000], ["key", "enter"], ["until", "int twice(int value)", 3000], ["text", "// from afar\n"], ["expect", "dirty", True], ["key", "cmd+s"], ["until", "\"dirty\": false", 3000], ["until", "\"git\": \"A-", 8000],
+    ["far", "src/main.cpp", "// changed over there\n"], ["until", "// changed over there", 8000],
+    ["far", "new.txt", "x"], ["until", "\"new.txt\"", 6000],
+    ["key", "cmd+j"], ["wait", 1500], ["text", "echo $((6*7))-$PWD"], ["key", "enter"], ["until", "far/demo", 8000], ["shot", "ssh-terminal"], ["key", "cmd+j"],
+    ["key", "cmd+p"], ["text", "steps.py"], ["until", "\"steps.py\"", 3000], ["key", "enter"], ["until", "class Step", 3000], ["key", "cmd+end"], ["text", "print('sum', 40 + 2)\n"], ["key", "cmd+p"], ["text", "/run"], ["key", "enter"], ["until", "sum 42", 15000], ["expect", "dirty", False], ["shot", "ssh-run"],
+    ["run", "workbench.view.testing.focus"], ["text", "# more\n"], ["far", "../cut", ""], ["until", "The connection to me@box is gone", 9000], ["key", "cmd+s"], ["until", "not connected", 1000], ["run", "remote.reconnect"], ["until", "me@box on", 20000], ["key", "cmd+s"], ["until", "\"dirty\": false", 3000], ["expect", "file", "steps.py"],
+    ["run", "remote.disconnect"], ["wait", 200], ["expect", "tabs", 0], ["shot", "ssh-off"]])
+# A password, what was not saved when the connection was lost, and the same again after a start
+S["sshlost"] = (M, [], [
+    ["answer", 0], ["run", "remote.connect"], ["text", "asks"], ["key", "enter"], ["until", "me@asks's password:", 20000], ["key", "escape"], ["wait", 800],
+    ["run", "remote.connect"], ["text", "asks"], ["key", "enter"], ["until", "me@asks's password:", 20000], ["text", "open sesame"], ["shot", "ssh-password"], ["key", "enter"], ["until", "Folder on asks: ", 20000], ["text", "demo"], ["key", "enter"], ["until", "/far/demo\"", 3000], ["key", "enter"], ["until", "asks on", 5000],
+    ["key", "cmd+p"], ["text", "main.cpp"], ["until", "\"main.cpp\"", 5000], ["key", "enter"], ["until", "int twice(int value)", 3000], ["text", "// kept\n"], ["far", "../cut", ""], ["until", "The connection to asks is gone", 9000], ["key", "cmd+s"], ["until", "Cannot save main.cpp: not connected", 1000], ["expect", "dirty", True], ["shot", "ssh-lost"],
+    ["until", "cannot connect to asks again without asking you", 9000], ["expect", "palette", []], ["expect", "dirty", True], ["wait", 1500], ["crash"]])
+# Git, files and pictures on one that is 40 ms away
+S["sshgit"] = (M, [], [
+    ["answer", 0], ["run", "remote.connect"], ["text", "slow"], ["key", "enter"], ["until", "Folder on slow: ", 20000], ["text", "demo"], ["key", "enter"], ["until", "/far/demo\"", 3000], ["key", "enter"], ["until", "slow on", 5000], ["until", "\"README.md\"", 3000],
+    ["key", "cmd+p"], ["text", "main.cpp"], ["wait", 1200], ["key", "enter"], ["until", "int twice(int value)", 3000], ["text", "// far\n"], ["key", "cmd+s"], ["until", "\"dirty\": false", 3000],
+    ["key", "ctrl+shift+g"], ["until", "Changes: M src/main.cpp", 8000], ["shot", "ssh-git"], ["text", "From afar"], ["key", "cmd+enter"], ["until", "No changes", 9000], ["key", "alt+cmd+g"], ["until", "Commit Graph", 9000], ["until", "From afar", 9000], ["until", "Fetch | Pull", 9000], ["shot", "ssh-graph"], ["key", "cmd+w"], ["expect", "file", "main.cpp"],
+    ["run", "workbench.view.explorer"], ["wait", 300], ["key", "down"], ["until", "\"treeSel\": \"src/mesh.h\"", 500], ["run", "deleteFile"], ["until", "D src/mesh.h", 6000],
+    ["key", "shift+cmd+f"], ["text", "twice"], ["wait", 3000], ["shot", "ssh-search"], ["until", "\"hits\": 3", 100]])
+# What somebody else does there: new files, changed ones, and those that changed while there was no connection
+S["sshchanges"] = (M, [], [
+    ["answer", 0], ["run", "remote.connect"], ["text", "box"], ["key", "enter"], ["until", "Folder on box: ", 20000], ["text", "demo"], ["key", "enter"], ["until", "/far/demo\"", 3000], ["key", "enter"], ["until", "box on", 5000],
+    ["key", "cmd+p"], ["text", "main.cpp"], ["until", "\"palette\": [\n  \"main.cpp\"", 5000], ["key", "enter"], ["until", "int twice(int value)", 3000],
+    ["far", "tools/brand.txt", "needle here\n"], ["key", "cmd+p"], ["text", "brand"], ["until", "\"palette\": [\n  \"brand.txt\"", 3000], ["key", "enter"], ["until", "needle here", 3000], ["expect", "file", "brand.txt"],
+    ["far", "tools/brand.txt", "needle, needle\n"], ["until", "needle, needle", 4000],
+    ["key", "shift+cmd+f"], ["text", "needle"], ["until", "\"hits\": 5", 4000], ["shot", "ssh-found"], ["key", "escape"],
+    ["far", "../down", "x"], ["far", "../cut", ""], ["until", "The connection to box is gone", 9000], ["key", "shift+cmd+f"], ["text", "needle"], ["wait", 400], ["expect", "hits", 0], ["shot", "ssh-search-lost"], ["key", "escape"],
+    ["key", "cmd+p"], ["text", "steps"], ["until", "\"palette\": [\n  \"steps.py\"", 1000], ["key", "escape"],
+    ["far", "tools/brand.txt", "while away\n"], ["wait", 2500], ["until", "box lost", 2000], ["shot", "ssh-again"], ["far", "../down", ""], ["until", "box on", 20000], ["until", "Connected to box again", 4000], ["until", "while away", 4000], ["expect", "dirty", False], ["expect", "file", "brand.txt"],
+    # And once more: every loss starts from the beginning
+    ["far", "../cut", ""], ["until", "The connection to box is gone", 9000], ["until", "Connected to box again", 9000]])
+# Languages: the servers and linters over there, also after the connection was gone
+S["sshlang"] = (M, [], [
+    ["answer", 0], ["run", "remote.connect"], ["text", "box"], ["key", "enter"], ["until", "Folder on box: ", 20000], ["text", "demo"], ["key", "enter"], ["until", "/far/demo\"", 3000], ["key", "enter"], ["until", "box on", 5000],
+    ["key", "cmd+p"], ["text", "try.py"], ["until", "\"palette\": [\n  \"try.py\"", 5000], ["key", "enter"], ["until", "\"file\": \"try.py\"", 5000], ["until", "imported but unused", 20000], ["until", "not assignable", 20000], ["wait", 200], ["shot", "ssh-problems"],
+    ["key", "cmd+down"], ["text", "twi"], ["until", "\"twice", 9000], ["key", "escape"], ["key", "cmd+z"], ["key", "ctrl+g"], ["text", "6:12"], ["key", "enter"], ["key", "f12"], ["until", "\"line\": 4,", 5000], ["expect", "file", "try.py"], ["until", "\"dirty\": false", 2000],
+    ["key", "shift+alt+f"], ["until", "print(twice(x))", 5000], ["expect", "file", "try.py"], ["key", "cmd+s"], ["until", "\"dirty\": false", 2000],
+    ["far", "../cut", ""], ["until", "The connection to box is gone", 9000], ["run", "remote.reconnect"], ["until", "box on", 20000], ["key", "cmd+down"], ["text", "y: int = 'b'"], ["until", "10 Pyright", 20000],
+    ["key", "cmd+p"], ["text", "shapes.lisp"], ["until", "\"palette\": [\n  \"shapes.lisp\"", 5000], ["key", "enter"], ["until", "\"file\": \"shapes.lisp\"", 5000], ["until", "unused", 15000], ["key", "cmd+t"], ["text", "repo"], ["until", "\"report\"", 5000], ["key", "escape"],
+    ["key", "cmd+p"], ["text", "shape.h"], ["until", "\"palette\": [\n  \"shape.h\"", 5000], ["key", "enter"], ["until", "\"file\": \"shape.h\"", 5000], ["until", "annot initialize", 20000]])
+# Tests, the debugger and notebooks
+S["sshrun"] = (M, [], [
+    ["answer", 0], ["run", "remote.connect"], ["text", "box"], ["key", "enter"], ["until", "Folder on box: ", 20000], ["text", "demo"], ["key", "enter"], ["until", "/far/demo\"", 3000], ["key", "enter"], ["until", "box on", 5000],
+    ["key", "cmd+p"], ["text", "test_sums.py"], ["until", "\"palette\": [\n  \"test_sums.py\"", 5000], ["key", "enter"], ["until", "\"file\": \"test_sums.py\"", 5000], ["run", "workbench.view.testing.focus"], ["until", "test_right", 5000], ["run", "testing.runAll"], ["until", "3 passed, 3 failed", 15000], ["until", "1 != 2", 500], ["wait", 200], ["shot", "ssh-tests"], ["expect", "file", "test_sums.py"],
+    ["key", "cmd+p"], ["text", "steps.py"], ["until", "\"palette\": [\n  \"steps.py\"", 5000], ["key", "enter"], ["until", "\"file\": \"steps.py\"", 5000], ["key", "ctrl+g"], ["text", "2"], ["key", "enter"], ["key", "f9"], ["until", "\"marks\": \"2 dot", 1000], ["key", "f5"], ["until", "Stopped at a breakpoint", 9000], ["until", "steps.py:2/inner", 2000], ["until", "\"line\": 2,", 2000], ["expect", "file", "steps.py"], ["wait", 200], ["shot", "ssh-debug"], ["key", "f5"], ["until", "all done", 3000],
+    ["key", "cmd+p"], ["text", "small.ipynb"], ["until", "\"palette\": [\n  \"small.ipynb\"", 5000], ["key", "enter"], ["until", "\"file\": \"small.ipynb\"", 5000], ["run", "notebook.execute"], ["until", "=> hi", 20000], ["until", "x + 1 => 21", 5000], ["wait", 200], ["shot", "ssh-notebook"],
+    ["far", "../cut", ""], ["until", "The connection to box is gone", 9000], ["until", "\"kernel\": \"off\"", 2000], ["leave"]])
+# From a terminal: nib ssh with a folder in the home folder there, a file with a line, no folder, and what does not exist
+S["sshcommand"] = (M, [], [
+    ["answer", 0], ["key", "ctrl+`"], ["wait", 1500], ["text", "nib ssh box:demo"], ["key", "enter"], ["until", "box on", 20000], ["until", "\"README.md\"", 5000], ["shot", "ssh-command"],
+    ["address", "box:~/demo/src/main.cpp:4"], ["until", "\"file\": \"main.cpp\"", 5000], ["expect", "line", 4],
+    ["address", "box:~/demo/nothing"], ["until", "There is no ", 5000], ["until", "/demo/nothing on box", 100],
+    ["address", "me@box"], ["until", "Folder on me@box: ", 20000], ["key", "escape"], ["until", "box on", 100]])
+# What the command hands to a Nib that it starts
+S["sshstart"] = ("nib-ssh://box/~/demo", [], [["answer", 0], ["until", "box on", 20000], ["until", "\"README.md\"", 5000], ["expect", "tabs", 0]])
+S["sshoffline"] = S["sshlost"]  # and the person does not connect when Nib starts again
+AGAIN = {"sshoffline": [
+        ["until", "me@asks's password:", 20000], ["key", "escape"], ["until", "// kept", 3000], ["expect", "dirty", True], ["expect", "file", "main.cpp"], ["shot", "ssh-offline"]],
+    "sshlost": [
+        ["until", "me@asks's password:", 20000], ["text", "open sesame"], ["key", "enter"], ["until", "asks on", 20000], ["until", "// kept", 5000], ["expect", "dirty", True], ["expect", "file", "main.cpp"], ["key", "cmd+s"], ["until", "\"dirty\": false", 3000]],
+    "crash": [
         ["wait", 300], ["expect", "file", "a.txt"], ["until", "Restored the unsaved changes in 3 files. steps.py changed on disk", 500], ["shot", "crash"], ["key", "ctrl+1"], ["expect", "file", "main.cpp"], ["expect", "dirty", True], ["until", "}\\n// not saved", 500],
         ["key", "cmd+z"], ["expect", "dirty", False], ["key", "shift+cmd+z"], ["expect", "dirty", True], ["key", "cmd+s"], ["expect", "dirty", False],
         ["expect", "grid", "*main.cpp,a.txt,untitled-1,steps.py"], ["key", "ctrl+3"], ["until", "a note\\n\u00e9 \u6f22", 500], ["expect", "line", 2], ["expect", "dirty", True],
@@ -831,11 +897,11 @@ def run(nib, name, shots):
         if name == "terminalmarked":
             with open(proj + "/links.py", "w", encoding="utf-8") as h:
                 h.write(LINKS)
-        if name.startswith("notebook") or name == "zoomleft":
+        if name.startswith("notebook") or name in ("zoomleft", "sshrun"):
             notebooks(proj)
             with open(proj + "/nb/maths.md", "w", encoding="utf-8", newline="\n") as h:
                 h.write("\\newcommand{\\vect}[1]{\\mathbf{#1}}\n\n" + MATHS)
-            os.makedirs(d + "/cfg")
+            os.makedirs(d + "/cfg", exist_ok=True)
             with open(d + "/cfg/settings.json", "w") as h:
                 json.dump({"notebook.python": sys.executable.replace("\\", "/")}, h)
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", proj]
@@ -923,6 +989,7 @@ def run(nib, name, shots):
             os.makedirs(d + "/cfg")
             with open(d + "/cfg/settings.json", "w") as h:
                 h.write('{ "testing.buildFirst": false, "testing.python": "unittest" }')
+        if name in ("testpanel", "sshrun"):
             os.makedirs(proj + "/checks")
             os.makedirs(proj + "/out")
             with open(proj + "/checks/test_sums.py", "w", newline="\n") as h:
@@ -984,6 +1051,16 @@ def run(nib, name, shots):
         if name == "treescroll":
             for i in range(60):
                 open(os.path.join(proj, f"zz{i:02}.txt"), "w").close()
+        if name == "sshlang":
+            with open(proj + "/tools/try.py", "w", newline="\n") as h:
+                h.write("import os\n\n\ndef twice(v): return v * 2\nx: int = 'a'\nprint(  twice(x) )\n")
+        if name.startswith("ssh"):
+            shutil.copytree(proj, d + "/far/demo", symlinks=True)
+            for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
+                subprocess.run(["git", "-C", d + "/far/demo", "config", k, v], check=True)
+            os.makedirs(d + "/cfg", exist_ok=True)
+            with open(d + "/cfg/settings.json", "w") as h:
+                json.dump({"testing.buildFirst": False, "testing.python": "unittest", "debug.pythonAdapter": [sys.executable.replace("\\", "/"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "debug_adapter.py").replace("\\", "/")], "ssh.program": sys.executable.replace("\\", "/"), "ssh.arguments": [os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_ssh.py").replace("\\", "/")]}, h)
         def prepare(steps):
             real = []
             for s in steps:
@@ -993,6 +1070,8 @@ def run(nib, name, shots):
                     s = ["shot", os.path.join(shots, s[1] + ".png").replace("\\", "/")]
                 if s[0] == "write":
                     s = ["write", os.path.join(proj, s[1]).replace("\\", "/"), s[2]]
+                if s[0] == "far":
+                    s = ["write", os.path.normpath(os.path.join(d, "far", "demo", s[1])).replace("\\", "/"), s[2]]
                 if s[0] == "files":
                     s = ["files", os.path.join(proj, s[1]).replace("\\", "/"), *s[2:]]
                 if s[0] == "open":
@@ -1003,7 +1082,7 @@ def run(nib, name, shots):
         script = os.path.join(d, "s.json")
         with open(script, "w") as h:
             json.dump(prepare(steps), h)
-        args = [nib, "--script", script, "--config", d + "/cfg", "--state", d + "/state"] + (extra or ["--dark"]) + ([] if name == "loose" else [proj]) + [os.path.join(proj, file)]
+        args = [nib, "--script", script, "--config", d + "/cfg", "--state", d + "/state"] + (extra or ["--dark"]) + ([] if name in ("loose", "sshstart") else [proj]) + [file if name == "sshstart" else os.path.join(proj, file)]
         env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
         env["XDG_DATA_HOME"] = d + "/data"  # with the trash can of Linux
         if not WINDOWS:  # a short prompt, whatever the computer is called
@@ -1012,7 +1091,9 @@ def run(nib, name, shots):
             for rc, more in ((".zprofile", ""), (".zshrc", "PS1='%1~ %% '\n")):
                 with open(f"{d}/shell/{rc}", "w") as h:
                     h.write(f"[ -f ~/{rc} ] && . ~/{rc}\n{more}")
-        if name.startswith("notebook"):
+        if name.startswith("ssh"):
+            env["NIB_FAKE_HOME"] = d + "/far"
+        if name.startswith("notebook") or name == "sshrun":
             env["PYTHONPATH"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jupyter")
         began = time.time()
         r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150 if SLOW else 55, env=env, stdin=subprocess.DEVNULL)
@@ -1021,7 +1102,7 @@ def run(nib, name, shots):
             with open(script, "w") as h:
                 json.dump(prepare(for_ctrl(name, AGAIN[name]) if CTRL else AGAIN[name]), h)
             r = subprocess.run(args[:-2], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60 if SLOW else 30, env=env, stdin=subprocess.DEVNULL)
-        return r.returncode == 0 and "script ok" in r.stdout, f"exit code {r.returncode:#x}\n" + (r.stdout + r.stderr)[-3500:], time.time() - began
+        return r.returncode == 0 and "script ok" in r.stdout, f"exit code {r.returncode:#x}\n" + (r.stdout + r.stderr)[-int(os.environ.get("NIB_TAIL", 3500)):], time.time() - began
     except subprocess.TimeoutExpired as e:
         return False, "timed out\n" + str(e.stdout)[-1500:], 55
     finally:
@@ -1047,6 +1128,9 @@ def main():
     for n in [] if WINDOWS else [n for n in names if n in NEEDS and not shutil.which(NEEDS[n])]:
         print(f"skip  {n}: {NEEDS[n]} is not installed")
         names.remove(n)
+    helpers = [os.path.join(os.path.dirname(nib), p) for p in ("../Resources/helpers", "resources/helpers")]
+    if not any(map(os.path.isdir, helpers)):  # built without -DNIB_HELPERS=ON
+        names = [n for n in names if not n.startswith("ssh")]
     names = names[part - 1::parts] * repeat
     if WINDOWS:
         sys.stdout.reconfigure(encoding="utf-8")

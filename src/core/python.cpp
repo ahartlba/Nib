@@ -2,9 +2,11 @@
 #include <algorithm>
 #include "config.h"
 #include "programs.h"
+#include "remote.h"
 #include "project.h"
 #include "system.h"
 #include "text.h"
+#include "tools.h"
 
 std::string PythonEnv::signature() const {
     std::string s = version + "|" + interpreter;
@@ -42,18 +44,9 @@ static std::string value(const std::string& text, const std::string& key) {
     }
     return "";
 }
-static std::string interpreterFor(const std::string& v, const std::string& project) {
-    for (auto& c : sys::pythonPrograms(v)) {
-        std::string p = findProgram(c);
-        // Not one from the project itself, nor a shim that decides by the current folder.
-        if (p.empty() || startsWith(p, project + "/") || p.find("/shims/") != std::string::npos || p.find("/.venv/") != std::string::npos || p.find("/venv/") != std::string::npos) continue;
-        return sys::isAbsolute(c) ? c : p;
-    }
-    return "";
-}
 PythonEnv pythonEnv(const std::string& root) {
     PythonEnv e;
-    std::string pin, pinFile, need, needFile, home = sys::home();
+    std::string pin, pinFile, need, needFile, home = homeOf(root);
     for (std::string d = root; !sys::isRoot(d) && d != home; d = dirName(d)) {
         if (e.packages.empty()) for (auto* v : {"/.venv", "/venv"}) {
             if (!fileExists(d + v + "/pyvenv.cfg")) continue;
@@ -71,10 +64,18 @@ PythonEnv pythonEnv(const std::string& root) {
     }
     if (e.version.empty()) { e.version = pin; e.source = pinFile; }
     if (e.version.empty()) { e.version = need; e.source = needFile; }
-    if (!e.version.empty()) e.interpreter = interpreterFor(e.version, root);
+    if (!e.version.empty()) e.interpreter = findPython(root, e.version);
     return e;
 }
 std::string projectPython(const std::string& path, const std::string& workspace) {
+    if (const std::string at = path.empty() ? workspace : path; remote::is(at)) {  // the interpreters over there are looked for over there
+        const PythonEnv env = pythonEnv(path.empty() ? workspace : pythonRoot(path, workspace));
+        const std::string& source = env.source;
+        const bool windows = systemOf(at) == "windows";
+        if (std::string p = dirName(source) + (windows ? "/Scripts/python.exe" : "/bin/python"); endsWith(source, "/pyvenv.cfg") && fileExists(p)) return p;
+        if (!env.interpreter.empty()) return env.interpreter;
+        return windows ? "python" : "python3";
+    }
     PythonEnv env = pythonEnv(path.empty() ? workspace : pythonRoot(path, workspace));
     if (endsWith(env.source, "/pyvenv.cfg")) {
         std::string p = dirName(env.source) + (sys::kWindows ? "/Scripts/python.exe" : "/bin/python");

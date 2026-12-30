@@ -36,6 +36,7 @@ void App::wantPicture(const std::shared_ptr<Document>& d, float pixels) {
     if (v.busy || !stale) return;
     v.busy = true;
     PictureRequest q{d->path, d->binary ? nullptr : std::make_shared<std::string>(d->text()), pixels};
+    if (std::string why; d->binary && remote::is(d->path)) { q.data = std::make_shared<std::string>(); sys::readFile(d->path, *q.data, why); }
     platform_.loadPicture(q, [this, a = alive(), w = std::weak_ptr<Document>(d), rev = d->revision, pixels](LoadedPicture p) {
         if (a.expired()) return;
         auto d = w.lock();

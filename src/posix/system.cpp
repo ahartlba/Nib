@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <limits.h>
+#include <poll.h>
 #include <regex.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -17,6 +18,7 @@
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include "text.h"
 
 namespace sys {
@@ -29,7 +31,7 @@ std::string cacheFolder() {
     return home().empty() ? "" : home() + "/Library/Caches/dev.nib.editor";
 #endif
 }
-std::string realPath(const std::string& p) { char r[PATH_MAX]; return realpath(p.c_str(), r) ? r : ""; }
+std::string here::realPath(const std::string& p) { char r[PATH_MAX]; return realpath(p.c_str(), r) ? r : ""; }
 std::string tempFolder(const std::string& prefix) {
     const char* t = getenv("TMPDIR");
     std::string dir = std::string(t ? t : "/tmp") + "/" + prefix + "-XXXXXX";
@@ -37,12 +39,12 @@ std::string tempFolder(const std::string& prefix) {
     std::string real = realPath(dir);
     return real.empty() ? dir : real;
 }
-bool isAbsolute(const std::string& p) { return !p.empty() && p[0] == '/'; }
-bool isRoot(const std::string& p) { return p.size() <= 1; }
-std::string typed(const std::string& p) { return p; }
+bool here::isAbsolute(const std::string& p) { return !p.empty() && p[0] == '/'; }
+bool here::isRoot(const std::string& p) { return p.size() <= 1; }
+std::string here::typed(const std::string& p) { return p; }
 std::filesystem::path native(const std::string& p) { return p; }
 
-std::optional<FileInfo> fileInfo(const std::string& p) {
+std::optional<FileInfo> here::fileInfo(const std::string& p) {
     struct stat st;
     if (stat(p.c_str(), &st)) return {};
 #ifdef __APPLE__
@@ -58,7 +60,7 @@ void* openLibrary(const std::string& path, std::string& error) {
     return l;
 }
 void* symbol(void* library, const char* name) { return dlsym(library, name); }
-std::vector<Entry> entries(const std::string& folder) {
+std::vector<Entry> here::entries(const std::string& folder) {
     std::vector<Entry> r;
     if (DIR* d = opendir(folder.c_str())) {
         while (auto* e = readdir(d)) {
@@ -76,7 +78,7 @@ std::vector<Entry> entries(const std::string& folder) {
 }
 bool matches(const std::string& pattern, const std::string& name) { return !fnmatch(pattern.c_str(), name.c_str(), 0); }
 
-bool readFile(const std::string& path, std::string& out, std::string& error) {
+bool here::readFile(const std::string& path, std::string& out, std::string& error) {
     struct stat st;
     int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
     if (fd < 0 || fstat(fd, &st)) { error = strerror(errno); if (fd >= 0) close(fd); return false; }
@@ -95,7 +97,7 @@ bool readFile(const std::string& path, std::string& out, std::string& error) {
     close(fd);
     return true;
 }
-bool saveFile(const std::string& path, const std::string& out, std::string& error) {
+bool here::saveFile(const std::string& path, const std::string& out, std::string& error) {
     std::string real = realPath(path), target = real.empty() ? path : real;
     struct stat st;
     bool existed = !stat(target.c_str(), &st);
@@ -129,11 +131,11 @@ bool saveFile(const std::string& path, const std::string& out, std::string& erro
     return !close(fd) && ok;
 }
 static bool done(int failed, std::string& error) { if (failed) error = strerror(errno); return !failed; }
-bool replaceFile(const std::string& from, const std::string& to) { return !rename(from.c_str(), to.c_str()); }
-bool makeFolder(const std::string& p, std::string& error) { return done(mkdir(p.c_str(), 0755), error); }
-void makeFolders(const std::string& p) { std::error_code ignored; std::filesystem::create_directories(native(p), ignored); }
-bool move(const std::string& from, const std::string& to, std::string& error) { return done(rename(from.c_str(), to.c_str()), error); }
-bool duplicate(const std::string& from, const std::string& to, std::string& error) {
+bool here::replaceFile(const std::string& from, const std::string& to) { return !rename(from.c_str(), to.c_str()); }
+bool here::makeFolder(const std::string& p, std::string& error) { return done(mkdir(p.c_str(), 0755), error); }
+void here::makeFolders(const std::string& p) { std::error_code ignored; std::filesystem::create_directories(native(p), ignored); }
+bool here::move(const std::string& from, const std::string& to, std::string& error) { return done(rename(from.c_str(), to.c_str()), error); }
+bool here::duplicate(const std::string& from, const std::string& to, std::string& error) {
 #ifndef __APPLE__
     namespace fs = std::filesystem;
     std::error_code e;
@@ -145,10 +147,17 @@ bool duplicate(const std::string& from, const std::string& to, std::string& erro
     return done(copyfile(from.c_str(), to.c_str(), nullptr, COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_EXCL | COPYFILE_CLONE), error);
 #endif
 }
-void removeFile(const std::string& p) { unlink(p.c_str()); }
-void removeEmptyFolder(const std::string& p) { rmdir(p.c_str()); }
+void here::removeFile(const std::string& p) { unlink(p.c_str()); }
+void here::removeEmptyFolder(const std::string& p) { rmdir(p.c_str()); }
 
 struct Regex::State { regex_t re; };
+// The matcher of macOS now and then misses a match while another thread uses it too, even for another pattern.
+#ifdef __APPLE__
+static std::mutex matcherLock;
+#define ONE_AT_A_TIME std::lock_guard oneAtATime(matcherLock)
+#else
+#define ONE_AT_A_TIME (void)0
+#endif
 #ifndef REG_ENHANCED
 #define REG_ENHANCED 0
 #endif
@@ -197,6 +206,7 @@ static std::string plain(const std::string& p) {
     return r;
 }
 Regex::Regex(const std::string& pattern, bool matchCase, std::string& error) : s_(std::make_unique<State>()) {
+    ONE_AT_A_TIME;
     if (int rc = regcomp(&s_->re, plain(pattern).c_str(), REG_EXTENDED | REG_ENHANCED | (matchCase ? 0 : REG_ICASE))) {
         char b[200];
         regerror(rc, &s_->re, b, sizeof b);
@@ -204,18 +214,53 @@ Regex::Regex(const std::string& pattern, bool matchCase, std::string& error) : s
         s_.reset();
     }
 }
-Regex::~Regex() { if (s_) regfree(&s_->re); }
+Regex::~Regex() { ONE_AT_A_TIME; if (s_) regfree(&s_->re); }
 bool Regex::find(const std::string& line, size_t from, std::vector<std::pair<int, int>>& groups) const {
     regmatch_t m[10];
+    ONE_AT_A_TIME;
+#ifdef REG_STARTEND
     m[0].rm_so = (regoff_t)from;
     m[0].rm_eo = (regoff_t)line.size();
+    const int base = 0;
     if (!s_ || regexec(&s_->re, line.c_str(), 10, m, REG_STARTEND | (from ? REG_NOTBOL : 0))) return false;
+#else  // the C library of the helper for Linux. It cannot see what stands before from
+    const int base = (int)from;
+    if (!s_ || regexec(&s_->re, line.c_str() + from, 10, m, from ? REG_NOTBOL : 0)) return false;
+#endif
     groups.clear();
-    for (auto& g : m) groups.push_back({(int)g.rm_so, (int)g.rm_eo});
+    for (auto& g : m) groups.push_back({g.rm_so < 0 ? -1 : base + (int)g.rm_so, g.rm_eo < 0 ? -1 : base + (int)g.rm_eo});
     return true;
 }
 
 bool localTime(std::time_t t, std::tm& out) { return localtime_r(&t, &out); }
+bool hearSecret(const std::string& path, const std::function<void()>& ready, const std::function<bool()>& goOn, std::string& secret) {
+    if (mkfifo(path.c_str(), 0600)) return false;
+    int fd = open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);  // both ends, or it would seem closed until somebody writes
+    if (fd < 0) return false;
+    ready();
+    bool all = false;
+    secret.clear();
+    while (!all && goOn()) {
+        pollfd p{fd, POLLIN, 0};
+        if (poll(&p, 1, 300) <= 0) continue;
+        char b[4096];
+        ssize_t k = read(fd, b, sizeof b);
+        if (k > 0) secret.append(b, k);
+        all = !secret.empty() && secret.back() == '\0';
+    }
+    close(fd);
+    unlink(path.c_str());
+    if (all) secret.pop_back();
+    return all;
+}
+bool tellSecret(const std::string& path, const std::string& secret) {
+    int fd = open(path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st;
+    const bool ok = !fstat(fd, &st) && S_ISFIFO(st.st_mode) && write(fd, secret.c_str(), secret.size() + 1) == (ssize_t)secret.size() + 1;
+    close(fd);
+    return ok;
+}
 int processId() { return (int)getpid(); }
 std::shared_ptr<void> lockFile(const std::string& path) {
     int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);

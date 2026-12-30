@@ -20,8 +20,10 @@ std::shared_ptr<Editor> makeField(const std::string& text) {
 App::App(Platform& p, std::string dir) : platform_(p), config_(std::move(dir)) {
     find_.query = makeField(); find_.with = makeField(); search_.query = makeField(); search_.with = makeField(); pal_.input = makeField();
     registerCommands();
+    registerRemote();
 }
 App::~App() {
+    remote::onChange(nullptr);
     for (auto& s : servers_) s.second->shutdown();
 }
 const Theme& App::theme() const {
@@ -35,6 +37,10 @@ void App::toast(const std::string& t, bool error) {
 }
 std::string App::relative(const std::string& p) const {
     if (!root_.empty() && startsWith(p, root_ + "/")) return p.substr(root_.size() + 1);
+    if (remote::is(p)) {
+        std::string h = remote::about(remote::host(p)).home, in = remote::inner(p);
+        return remote::host(p) + ":" + (!h.empty() && (in == h || startsWith(in, h + "/")) ? "~" + in.substr(h.size()) : in);
+    }
     if (auto h = sys::home(); !h.empty() && startsWith(p, h + "/")) return "~" + p.substr(h.size());
     return p;
 }
@@ -47,7 +53,7 @@ void App::start(const std::vector<std::string>& paths, bool restore) {
     startPlugins();
     reloadConfig(true);
     Json s = Json::parse(readTextFile(platform_.stateDir() + "/session.json"));
-    for (auto& f : s["folders"].a) if (isDir(f.str())) folders_.push_back(f.str());
+    for (auto& f : s["folders"].a) if (remote::is(f.str()) || isDir(f.str())) folders_.push_back(f.str());
     for (size_t i = 0; i < 3 && i < s["terminal"].a.size(); i++) term_.panels[i].size = std::clamp((float)s["terminal"].a[i].num(), 0.f, 5000.f);
     auto lastFolder = [&](const Json& s) {
         auto root = s["root"].str();
@@ -64,10 +70,13 @@ void App::start(const std::vector<std::string>& paths, bool restore) {
     unsaved_ = std::make_unique<Unsaved>(platform_.stateDir());
     auto left = unsaved_->take();
     if (left.session.isObject()) lastFolder(left.session);  // of a crash, and newer
-    if (paths.empty() && restore) restoreSession(left.session.isObject() ? left.session : s);
+    const Json& last = left.session.isObject() ? left.session : s;
+    const bool away = paths.empty() && restore && remote::is(last["root"].str());  // on another computer
+    if (away) resumeRemote(last, std::move(left.items));
+    else if (paths.empty() && restore) restoreSession(last);
     for (auto& p : paths) openPath(p);
     if (!restore) remember();  // a new window starts empty, but must not forget the others
-    restoreUnsaved(std::move(left.items));
+    if (!away) restoreUnsaved(std::move(left.items));
     if (!left.given_up.empty()) toast("Nib ended three times while it restored unsaved changes. They are still in " + left.given_up, true);
     updateTitle();
 }
@@ -141,7 +150,7 @@ Editor* App::reopen(const Json& tab) {
     }
     Pos p{tab["line"].integer(), tab["col"].integer()};
     if (!fileExists(tab["path"].str())) return nullptr;
-    auto* e = openFile(tab["path"].str(), Range{p, p});
+    auto* e = openFile(tab["path"].str(), Range{p, p}, true, true);
     if (e) e->note.command = e->doc->notebook != nullptr;
     if (e && tab.find("folds")) {
         auto at = e->cursors;
@@ -170,7 +179,7 @@ void App::applyLayout(const Json& j) {
 }
 Json App::sessionNow() const {
     Json j = layout();
-    j.set("root", root_);
+    j.set("root", heldRoot_.empty() ? root_ : heldRoot_);
     j.set("tree", tree_.open);
     j.set("panel", sideOn_);
     return j;
@@ -204,6 +213,7 @@ void App::keepUnsaved() {
         unsaved_->put(in.keptAs, std::move(i));
     }
     if (std::string j = sessionNow().dump(); j != keptSession_) unsaved_->session(keptSession_ = j);
+    if (!heldRoot_.empty()) { takenAt_ = 0; return; }  // they still wait for their computer
     // Until here they were in two places. By now it is clear that opening them did no harm.
     if (!takenAt_) takenAt_ = now_ + 2;
     else if (now_ > takenAt_) unsaved_->taken();
@@ -217,7 +227,7 @@ void App::restoreUnsaved(std::vector<Unsaved::Item> items) {
         Editor* e = nullptr;
         if (!i.path.empty()) {
             auto d = findDoc(i.path);
-            if (!d || !d->dirty()) e = openFile(i.path, {}, false);
+            if (!d || !d->dirty()) e = openFile(i.path, {}, false, true);
             if (e && !e->doc->binary && e->doc->restore(i.text, i.modified, i.size, err)) e->pic.on = false; else e = nullptr;
         }
         if (!e) {  // also what does not go back into its file, so that nothing is lost
@@ -249,7 +259,7 @@ void App::saveSession() {
     if (!root_.empty()) layouts_[root_] = j;
     Json folders = Json::array(), layouts = Json::object({});
     for (auto& f : folders_) { folders.a.push_back(f); if (auto it = layouts_.find(f); it != layouts_.end() && f != root_) layouts.set(f, it->second); }
-    j.set("root", root_);
+    j.set("root", heldRoot_.empty() ? root_ : heldRoot_);
     j.set("folders", folders);
     j.set("layouts", layouts);
     j.set("terminal", Json::array({(double)term_.panels[0].size, (double)term_.panels[1].size, (double)term_.panels[2].size}));
@@ -267,8 +277,8 @@ void App::restoreSession(const Json& j) {
 void App::updateTitle() {
     auto* e = editor();
     std::string t = pane().front() ? tabName(*pane().front()) : "Nib";
-    if (!root_.empty()) t += " \u2014 " + root_.substr(root_.rfind('/') + 1);
-    platform_.windowTitle(t, e ? e->doc->path : "", e && e->doc->dirty());
+    if (!root_.empty()) t += " \u2014 " + root_.substr(root_.rfind('/') + 1) + (remote::is(root_) ? " [" + remote::host(root_) + "]" : "");
+    platform_.windowTitle(t, e && !remote::is(e->doc->path) ? e->doc->path : "", e && e->doc->dirty());
 }
 
 // ---------------------------------------------------------------- documents and tabs
@@ -323,11 +333,21 @@ Editor* App::show(std::shared_ptr<Document> d, bool activate) {
     if (activate || p.active < 0) selectTab(activePane_, at);
     return e.get();
 }
-Editor* App::openFile(const std::string& raw, std::optional<Range> at, bool activate) {
+Editor* App::openFile(const std::string& raw, std::optional<Range> at, bool activate, bool ready) {
+    if (remote::is(raw)) {
+        std::string why;
+        if (!remote::answers(remote::host(raw), why) && !findDoc(raw)) { toast("Cannot open " + relative(raw) + ": " + why, true); return nullptr; }
+        if (!ready && !findDoc(raw) && !remote::known(raw)) {
+            remote::warm({raw}, [this, raw, at, activate, a = alive()] { if (!a.expired() && openFile(raw, at, activate, true) && activate) focusEditor(); });
+            return nullptr;
+        }
+    }
     std::string path = absolutePath(raw), err;
     auto d = findDoc(path);
     if (!d) {
-        if (!fileExists(path)) {
+        const bool there = fileExists(path);
+        if (remote::is(path) && !remote::answers(remote::host(path), err)) { toast("Cannot open " + relative(path) + ": " + err, true); return nullptr; }  // not known does not mean new
+        if (!there) {
             d = std::make_shared<Document>();
             d->path = path;
             if (isNotebook(path)) d->makeNotebook(); else d->setText("");
@@ -345,8 +365,15 @@ Editor* App::openFile(const std::string& raw, std::optional<Range> at, bool acti
     return e;
 }
 // Tabs belong to their folder: the ones of the last folder are put away, the ones this folder had come back.
-void App::openFolder(const std::string& raw) {
+void App::openFolder(const std::string& raw, bool ready) {
+    if (remote::is(raw) && !ready) return openRemote(raw);
+    remoteTurn_++;
     std::string path = absolutePath(raw);
+    if (path == root_ && remote::is(path)) {  // connected again
+        lastFileCheck_ = 0;
+        eachHost([&](auto& h) { h.folder(path); });
+        reindex();
+    }
     if (path == root_) { sideOn_.clear(); tree_.open = true; refreshTree(); return; }
     if (!root_.empty()) {
         for (auto& d : docs()) if (!confirmClose(*d)) return;
@@ -401,9 +428,22 @@ void App::openFolder(const std::string& raw) {
     updateTitle();
     touch();
 }
-Editor* App::openPath(const std::string& p) {
+Editor* App::openPath(const std::string& p, bool ready) {
     Editor* e = nullptr;
-    if (isDir(p)) openFolder(p);
+    if (std::string in = remote::inner(p), why; remote::is(p) && !ready && (startsWith(in, "/~") || in == "/?" || !remote::known(p))) {
+        if (startsWith(in, "/~") || in == "/?" || !remote::answers(remote::host(p), why)) openAddress(p);
+        else {
+            std::vector<std::string> want = {p};
+            for (std::string s = p; want.size() < 3;) {  // it may end with a line and a column
+                size_t c = s.rfind(':');
+                if (c == s.npos || c + 1 >= s.size() || s.find_first_not_of("0123456789", c + 1) != s.npos) break;
+                s.resize(c);
+                want.push_back(s);
+            }
+            remote::warm(want, [this, p, a = alive()] { if (!a.expired()) openPath(p, true); });
+        }
+    }
+    else if (isDir(p)) openFolder(p);
     else {
         if (tree_.automatic) tree_.open = tree_.automatic = false;
         // Accept file:line:col like most command line tools print it.
@@ -415,8 +455,8 @@ Editor* App::openPath(const std::string& p) {
             nums.insert(nums.begin(), atoi(path.c_str() + c + 1));
             path.resize(c);
         }
-        if (nums.empty() || !fileExists(path)) e = openFile(p);
-        else { Pos at{std::max(nums[0] - 1, 0), nums.size() > 1 ? std::max(nums[1] - 1, 0) : 0}; e = openFile(path, Range{at, at}); }
+        if (nums.empty() || !fileExists(path)) e = openFile(p, {}, true, ready);
+        else { Pos at{std::max(nums[0] - 1, 0), nums.size() > 1 ? std::max(nums[1] - 1, 0) : 0}; e = openFile(path, Range{at, at}, true, ready); }
     }
     focus_ = Focus::Editor;
     touch();
@@ -429,7 +469,7 @@ void App::newFile(const std::string& lang) {
     show(d);
     focus_ = Focus::Editor;
 }
-bool App::save(Editor& e, bool as) {
+bool App::save(Editor& e, bool as, const std::string& to) {
     auto d = e.doc;
     if (d->view) { toast("This page only shows changes"); return false; }
     if (d->binary) { if (as) toast("Pictures cannot be saved under another name. Duplicate the file in the tree instead"); return !as; }
@@ -437,12 +477,30 @@ bool App::save(Editor& e, bool as) {
     std::string old = d->path;
     if (fresh) {
         std::string dir = !d->path.empty() ? dirName(d->path) : root_;
-        std::string p = platform_.saveDialog(dir, d->name());
+        if (to.empty() && remote::is(dir)) {  // the dialogs of the system show this computer only
+            const std::string h = remote::host(dir), in = remote::inner(dir);
+            prompt("Save on " + h + " as", in + (in.back() == '/' ? "" : "/") + d->name(), [this, h, in, as, w = std::weak_ptr<Document>(d)](const std::string& v) {
+                std::string name = trim(v), why;
+                if (startsWith(name, "~/")) name = remote::about(h).home + name.substr(1);
+                if (name.empty() || name.back() == '/') return;
+                const std::string p = remote::outer(h, sys::isAbsolute(remote::outer(h, name)) && (name[0] == '/' || name.find(":/") == 1) ? name : in + "/" + name);
+                if (!remote::look(dirName(p), why)) return toast("Cannot save: " + why, true);
+                if (!isDir(dirName(p))) return toast("There is no folder " + remote::inner(dirName(p)) + " on " + h, true);
+                if (fileExists(p) && platform_.confirm("Replace " + nameOf(p) + "?", "There is already a file with this name on " + h + ".", {"Replace", "Cancel"}) != 0) return;
+                auto d = w.lock();
+                for (auto& x : panes_) for (auto& t : x.tabs) if (t->doc == d) { save(*t, as, p); return; }
+            });
+            return false;
+        }
+        std::string p = !to.empty() ? to : platform_.saveDialog(dir, d->name());
         if (p.empty()) return false;
         if (d->notebook && !isNotebook(p)) p += ".ipynb";
         if (auto other = findDoc(p); other && other != d) { toast(d->name() + " cannot replace a file that is open in another tab", true); return false; }
         detach(*d);
         d->path = p;
+    } else if (std::string why; remote::is(d->path) && !remote::look(dirName(d->path), why)) {  // what is remembered may be old, and must not decide this
+        toast("Cannot save " + d->name() + ": " + why, true);
+        return false;
     } else if (fileExists(d->path) && d->changedOnDisk() && platform_.confirm(d->name() + " changed on disk", "Another program changed this file after you opened it. Overwrite those changes?", {"Overwrite", "Cancel"}) != 0) return false;
     auto own = [&](int which, bool setting) { int n = guests_ ? guests_->option(*d, which) : -1; if (n < 0 && plugins_) n = plugins_->option(*d, which); return n < 0 ? setting : n > 0; };
     if (own(NIB_OPT_TRIM_TRAILING, config_.settings.trimTrailing)) e.trimTrailing();
@@ -820,7 +878,10 @@ void App::openPalette(PMode m, const std::string& text) {
     if (m != PMode::Prompt) pal_.input->setCursor(pal_.input->doc->end());
     pal_.sel = 0;
     pal_.scroll = 0;
+    if (auto f = std::move(pal_.dismissed)) f();
     pal_.done = nullptr;
+    pal_.dismissed = nullptr;
+    pal_.other = nullptr;
     pal_.title.clear();
     pal_.themeBefore.clear();
     pal_.loading = pal_.enter = pal_.secret = false;
@@ -844,6 +905,9 @@ void App::closePalette(bool cancelled) {
         for (auto& t : config_.themes) if (t.name == pal_.themeBefore) (t.dark ? config_.dark : config_.light) = t;
     pal_.open = false;
     if (focus_ == Focus::Palette) focus_ = Focus::Editor;
+    auto dismissed = std::move(pal_.dismissed);
+    pal_.dismissed = nullptr;
+    if (cancelled && dismissed) dismissed();
     touch();
 }
 void App::fillPalette(const std::string& text) {
@@ -955,7 +1019,10 @@ void App::refreshPalette() {
             rank(pal_.all, true);
             break;
         case PMode::Symbols:
-        case PMode::Places: rank(pal_.all, true); break;
+        case PMode::Places:
+            rank(pal_.all, true);
+            if (pal_.other) if (auto x = pal_.other(q)) pal_.shown.push_back(std::move(*x));
+            break;
         case PMode::Prompt: break;
     }
     pal_.sel = 0;
@@ -998,12 +1065,13 @@ void App::updateFind(bool jump) {
 void App::startSearch(bool again) {
     int gen = ++search_.gen;
     search_.stale = indexing_ && files_.empty();  // typed before the files are known: repeated then
-    if (search_.job) search_.job->cancel = true;
+    if (search_.job) search_.job->stop();
     std::string q = search_.query->doc->text();
     if (!again) { search_.sel = 0; search_.scroll = 0; search_.note.clear(); search_.dropped.clear(); }
     search_.title.clear();
     if (q.empty() || root_.empty()) { search_.hits.clear(); search_.running = false; return touch(); }
     if (std::string err = Finder(q, search_.opt).error; !err.empty()) { search_.hits.clear(); search_.running = false; search_.title = err; return touch(); }
+    if (std::string why; remote::is(root_) && !remote::answers(remote::host(root_), why)) { search_.hits.clear(); search_.running = false; search_.title = why; return touch(); }
     search_.running = true;
     platform_.after(140, [this, gen, q, a = alive()] {
         if (a.expired() || gen != search_.gen) return;
@@ -1020,7 +1088,7 @@ void App::startSearch(bool again) {
             if (a.expired() || gen != search_.gen) return;
             for (auto& x : h) if (!dropped(x)) search_.hits.push_back(std::move(x));
             std::sort(search_.hits.begin(), search_.hits.end(), [](auto& x, auto& y) { return x.path != y.path ? x.path < y.path : x.line != y.line ? x.line < y.line : x.start < y.start; });
-            if (done) search_.running = false;
+            if (done) { search_.running = false; if (search_.job) search_.title = search_.job->error; }
             touch();
         }, 5000, std::move(open));
     });
@@ -1185,7 +1253,9 @@ int App::startTerminal(Dock dock) {
     Box grid = dock == Dock::Pane ? pane().code.inset(10) : panel(Dock::Bottom).grid;
     int cols = std::max(20, int(grid.w / term_.cell)), rows = std::max(4, int(grid.h / term_.line));
     if (grid.w <= 0) { cols = 100; rows = 16; }
-    auto t = Terminal::start(config_.settings.shell, cwd, cols, rows, err, {"NIB_WINDOW=" + (inbox_ ? inbox_->folder() : "")}, platform_.commands());
+    if (remote::is(cwd) && !remote::answers(remote::host(cwd), err)) { toast("No terminal: " + err, true); return -1; }
+    // The shell in the settings and the nib command are those of this computer
+    auto t = remote::is(cwd) ? Terminal::start("", cwd, cols, rows, err, {}, "") : Terminal::start(config_.settings.shell, cwd, cols, rows, err, {"NIB_WINDOW=" + (inbox_ ? inbox_->folder() : "")}, platform_.commands());
     if (!t) { toast(err, true); return -1; }
     t->onUpdate = [this] { touch(); };
     t->onExit = [this, raw = t.get(), a = alive()] {
@@ -1195,6 +1265,7 @@ int App::startTerminal(Dock dock) {
     static int count = 0;
     static const auto run = std::chrono::system_clock::now().time_since_epoch().count();
     term_.tabs.push_back({t, dock});
+    term_.tabs.back().host = remote::host(cwd);
     term_.tabs.back().id = std::to_string(run) + "-" + std::to_string(++count);
     return (int)term_.tabs.size() - 1;
 }
@@ -1345,6 +1416,10 @@ void App::refreshTree() {
     tree_.rows.clear();
     if (root_.empty()) return;
     std::function<void(const std::string&, int)> walk = [&](const std::string& dir, int depth) {
+        if (!remote::known(dir)) {  // it follows once it was read
+            if (treeAsked_.insert(dir).second) remote::warm({dir}, [this, dir, a = alive()] { if (a.expired()) return; treeAsked_.erase(dir); if (remote::known(dir)) refreshTree(); });
+            return;
+        }
         for (auto& f : listDir(dir)) {
             if (excluded(f.name, config_.settings.exclude)) continue;
             std::string p = dir + "/" + f.name;
@@ -1491,7 +1566,7 @@ void App::transfer(const std::vector<std::string>& all, const std::string& dir, 
             for (auto& d : docs()) unsaved |= d->dirty() && (d->path == to || startsWith(d->path, to + "/"));
             if (unsaved) { toast(name + " in " + nameOf(dir) + " has unsaved changes", true); continue; }
             if (platform_.confirm("Replace " + name + " in " + nameOf(dir) + "?", "There is already one with this name. It goes to the " + words::kTrash + ".", {"Replace", "Cancel"}) != 0) continue;
-            if (!platform_.trash(to)) { toast("Cannot move the old " + name + " to the " + words::kTrash, true); continue; }
+            if (!trash(to)) { toast("Cannot move the old " + name + " to the " + words::kTrash, true); continue; }
             closeTabsOf(to);
         } else if (move && ask && platform_.confirm("Move " + name + " to " + nameOf(dir) + "?", "", {"Move", "Cancel"}) != 0) continue;
         if (!(move ? sys::move(from, to, err) : sys::duplicate(from, to, err))) { toast("Cannot " + std::string(move ? "move " : "copy ") + name + ": " + err, true); continue; }
@@ -1535,6 +1610,7 @@ void App::setActive(bool on) {
     touch();
 }
 bool App::prepareQuit() {
+    if (!heldItems_.empty()) { heldRoot_.clear(); restoreUnsaved(std::move(heldItems_)); heldItems_.clear(); }  // the way to their computer was not found
     for (auto& d : docs()) if (!confirmClose(*d)) return false;
     saveSession();
     if (unsaved_) unsaved_->finish();
@@ -1744,6 +1820,9 @@ void App::tick(double now) {
     if (on != blinkOn_ && active_) { blinkOn_ = on; touch(); }
     if (toast_.until && now > toast_.until) { toast_.until = 0; touch(); }
     readInbox();
+    std::vector<std::string> due;
+    for (auto& [h, a] : again_) if (now >= a.at) due.push_back(h);
+    for (auto& h : due) connectAgain(h, true);
     if (now >= keepNext_) { keepNext_ = now + 1; keepUnsaved(); }
     if (!active_ || now - lastFileCheck_ < 1.5) return;
     lastFileCheck_ = now;
@@ -1752,7 +1831,8 @@ void App::tick(double now) {
     trimNotes(false);
     // A new virtual environment or another pinned version restarts the Python servers.
     for (auto& d : docs()) {
-        if (d->lang->id != "python" || d->path.empty()) continue;
+        if (d->lang->id != "python" || d->path.empty() || infos_[d.get()].pythonKey.empty()) continue;
+        if (std::string why; remote::is(d->path) && !remote::answers(remote::host(d->path), why)) continue;
         std::string r = pythonRoot(d->path, root_), k = r + pythonEnv(r).signature();
         if (infos_[d.get()].pythonKey != k) { detach(*d); attach(d); }
     }
@@ -2244,18 +2324,19 @@ void App::registerCommands() {
         auto all = fileTargets();
         if (all.empty()) if (auto p = fileTarget(); !p.empty()) all.push_back(p);
         std::string out;
-        for (auto& p : all) out += (out.empty() ? "" : "\n") + (relative && startsWith(p, root_ + "/") ? p.substr(root_.size() + 1) : p);
+        for (auto& p : all) out += (out.empty() ? "" : "\n") + (relative && startsWith(p, root_ + "/") ? p.substr(root_.size() + 1) : remote::inner(p));
         if (out.empty()) return;
         platform_.setClipboard(out);
         toast(all.size() > 1 ? std::to_string(all.size()) + " paths copied" : "Path copied");
     };
     add("copyFilePath", "Copy Path", [copyPaths] { copyPaths(false); });
     add("copyRelativeFilePath", "Copy Relative Path", [copyPaths] { copyPaths(true); });
-    add("revealFileInOS", words::kReveal, [this] { if (auto p = fileTarget(); !p.empty()) platform_.reveal(p); });
+    add("revealFileInOS", words::kReveal, [this] { if (auto p = fileTarget(); remote::is(p)) toast(nameOf(p) + " is on " + remote::host(p)); else if (!p.empty()) platform_.reveal(p); });
     add("openInDefaultProgram", "Open in Default Program", [this] {
         std::vector<std::string> files;
         for (auto& p : fileTargets()) if (!isDir(p)) files.push_back(p);
         if (files.empty()) return toast("Choose a file first");
+        if (remote::is(files[0])) return toast("Programs on this computer cannot open files on " + remote::host(files[0]));
         if (files.size() > 5 && platform_.confirm("Open " + std::to_string(files.size()) + " files in their default programs?", "", {"Open", "Cancel"}) != 0) return;
         opened_.clear();
         for (auto& p : files) {
@@ -2274,7 +2355,7 @@ void App::registerCommands() {
         prompt("New file, relative to the project", rel, [this](const std::string& v) {
             std::string name = sys::typed(trim(v));
             if (name.empty() || name.back() == '/') return;
-            std::string p = sys::isAbsolute(name) ? name : root_ + "/" + name;
+            std::string p = !sys::isAbsolute(name) ? root_ + "/" + name : remote::is(root_) ? remote::outer(remote::host(root_), name) : name;
             if (fileExists(p)) return void(openFile(p));
             sys::makeFolders(dirName(p));
             if (!writeTextFile(p, "")) return toast("Cannot create " + name, true);
@@ -2339,8 +2420,8 @@ void App::registerCommands() {
     add("deleteFile", "Move File to " + words::kTrash, [this] {
         auto all = fileTargets();
         const bool one = all.size() == 1;
-        if (all.empty() || platform_.confirm("Move " + (one ? nameOf(all[0]) : std::to_string(all.size()) + " items") + " to the " + words::kTrash + "?", "You can restore " + std::string(one ? "it" : "them") + " from the " + words::kTrash + ".", {words::kMoveToTrash, "Cancel"}) != 0) return;
-        for (auto& p : all) if (platform_.trash(p)) closeTabsOf(p); else toast("Cannot move " + nameOf(p) + " to the " + words::kTrash, true);
+        if (all.empty() || platform_.confirm("Move " + (one ? nameOf(all[0]) : std::to_string(all.size()) + " items") + " to the " + words::kTrash + "?", "You can restore " + std::string(one ? "it" : "them") + " from the " + (remote::is(all[0]) ? "trash on " + remote::host(all[0]) : words::kTrash) + ".", {words::kMoveToTrash, "Cancel"}) != 0) return;
+        for (auto& p : all) if (trash(p)) closeTabsOf(p); else toast("Cannot move " + nameOf(p) + " to the " + words::kTrash, true);
         refreshTree(); reindex();
     });
     add("list.selectAll", "", [this] { if (focus_ == Focus::Tree) for (auto& r : tree_.rows) tree_.picked.insert(r.path); touch(); });
@@ -2549,6 +2630,8 @@ std::string App::debugState() const {
         if (auto* e = editor()) j.set("indent", std::to_string(e->opt.tabSize) + (e->opt.insertSpaces ? " spaces" : " tab"));
     }
     j.set("panes", (int)panes_.size());
+    if (std::string h = remote::host(root_); !h.empty()) { static const char* s[] = {"off", "connecting", "on", "lost"}; j.set("remote", h + " " + s[(int)remote::state(h)]); }
+    if (pal_.open) j.set("paletteTitle", pal_.title);
     j.set("opened", opened_);
     { std::vector<std::string> n; for (auto& p : panes_) { std::string t; for (int i = 0; i < (int)p.tabs.size(); i++) t += (i ? "," : "") + std::string(i == p.active ? "*" : "") + (p.tabs[i]->term ? "terminal" : p.tabs[i]->doc->name()); n.push_back(t); } j.set("grid", grid_.describe(n)); }
     if (auto* e = editor()) {

@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v5
       - name: Build
         run: |
-          python3 tests/ci.py Configure cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+          python3 tests/ci.py Configure cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNIB_HELPERS=ON "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
           python3 tests/ci.py Build cmake --build build -j4
       - name: Disk image
         id: image

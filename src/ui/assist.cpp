@@ -7,6 +7,7 @@
 #include "app.h"
 #include "programs.h"
 #include "text.h"
+#include "tools.h"
 
 // ---------------------------------------------------------------- parameters
 
@@ -399,32 +400,15 @@ void App::findSymbols(const std::string& q) {
     // Lisp
     std::vector<std::string> files;
     std::map<std::string, std::string> open;
-    for (auto& f : files_) if (std::string l = lower(f); endsWith(l, ".lisp") || endsWith(l, ".cl") || endsWith(l, ".lsp") || endsWith(l, ".asd")) { if (files.size() < 4000) files.push_back(f); }
+    for (auto& f : files_) if (isLispFile(f) && files.size() < 4000) files.push_back(f);
     if (files.empty()) return;
     for (auto& d : docs()) if (d->dirty() && startsWith(d->path, root_ + "/")) open[d->path.substr(root_.size() + 1)] = d->text();
     std::thread([this, put, files, open, root = root_, want = lower(q), a = alive()] {
-        struct Def { std::string name, form, path; Pos at; };
-        std::vector<Def> found;
-        for (auto& f : files) {
-            std::string text, err;
-            if (auto o = open.find(f); o != open.end()) text = o->second;
-            else if (auto info = sys::fileInfo(root + "/" + f); !info || info->size > 4 << 20 || !sys::readFile(root + "/" + f, text, err)) continue;
-            int n = 0;
-            for (auto& line : ::split(text, '\n')) {
-                size_t b = line.find_first_not_of(" \t");
-                if (b != std::string::npos && startsWith(lower(line.substr(b, 4)), "(def")) {
-                    size_t sp = line.find(' ', b), from = sp == std::string::npos ? sp : line.find_first_not_of(" (", sp), to = from == std::string::npos ? from : line.find_first_of(" ()\r", from);
-                    int score;
-                    if (from != std::string::npos) if (std::string name = line.substr(from, to == std::string::npos ? to : to - from); fuzzyMatch(want, name, score)) found.push_back({name, line.substr(b + 1, sp - b - 1), f, {n, (int)from}});
-                }
-                n++;
-                if (found.size() > 2000) break;
-            }
-        }
+        auto found = lispDefinitions(root, files, open, want);
         postMain([this, put, found, root, a] {
             if (a.expired()) return;
             std::vector<PItem> v;
-            for (auto& d : found) v.push_back({d.name, d.form, d.path, {}, [this, path = root + "/" + d.path, at = d.at] { pushPlace(); if (auto* e = openFile(path)) { e->setCursor(at); revealCaret(*e, true); } }, nullptr});
+            for (auto& d : found) v.push_back({d.name, d.form, d.path, {}, [this, path = root + "/" + d.path, at = Pos{d.line, d.column}] { pushPlace(); if (auto* e = openFile(path)) { e->setCursor(at); revealCaret(*e, true); } }, nullptr});
             put(std::move(v));
         });
     }).detach();

@@ -93,4 +93,5 @@ public:
 private:
     struct Shared;
     std::shared_ptr<Shared> io_;
+    std::shared_ptr<class Shell> shell_;
 };

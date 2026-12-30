@@ -7,6 +7,8 @@
 #include "../core/programs.h"
 #include "../core/project.h"
 #include "../core/python.h"
+#include "../core/remote.h"
+#include "../core/tools.h"
 #include "../core/system.h"
 #include "kit.h"
 
@@ -43,7 +45,7 @@ struct Debug {
     std::map<int, std::vector<Value>> inside;
     std::map<std::string, Value> watched;
     std::set<std::string> openOnes;      // names of what is unfolded, with those they are in
-    std::string temporary;
+    std::string temporary, place;        // place: where the programs run, also without an open folder
     Break untilHere;
 
     std::map<int, std::function<void()>> pressed;
@@ -61,8 +63,17 @@ struct Debug {
     void request(const std::string& command, Json args, std::function<void(const Json& body, const std::string& error)> f = nullptr) {
         const int id = seq++;
         if (f) waiting[id] = std::move(f);
+        // The adapter knows the files where it runs as its own
+        if (remote::is(place) && (command == "launch" || command == "attach" || command == "setBreakpoints")) args = thereOf(std::move(args));
         write(Json::object({{"seq", id}, {"type", "request"}, {"command", command}, {"arguments", std::move(args)}}));
     }
+    Json thereOf(Json j) const {
+        if (j.isString()) j.s = remote::innerArguments(remote::host(place), {j.s})[0];
+        for (auto& x : j.a) x = thereOf(std::move(x));
+        for (auto& [k, v] : j.o) v = thereOf(std::move(v));
+        return j;
+    }
+    std::string outside(const std::string& path) const { return path.empty() || !remote::is(place) ? path : besides(place, path); }
     void received(const std::string& s) {
         in += s;
         while (true) {
@@ -119,7 +130,7 @@ struct Debug {
             if (kind != "telemetry") print(b["output"].str());
         } else if (name == "breakpoint") {
             const Json& x = b["breakpoint"];
-            std::string path = x["source"]["path"].str();
+            std::string path = outside(x["source"]["path"].str());
             for (auto& k : breaks) if (k.path == path && k.line == x["line"].integer() - 1) { k.verified = x["verified"].boolean(); }
             mark();
         } else if (name == "exited") { if (b["exitCode"].integer() || !config.python) print("The program ended with " + std::to_string(b["exitCode"].integer()) + "\n"); }
@@ -138,7 +149,7 @@ struct Debug {
         std::string name = baseName(file);
         size_t dot = name.rfind('.');
         for (auto& [k, v] : std::vector<std::pair<std::string, std::string>>{{"${workspaceFolder}", root}, {"${workspaceRoot}", root}, {"${fileDirname}", file.empty() ? root : dirName(file)}, {"${fileBasenameNoExtension}", name.substr(0, dot)},
-                 {"${fileBasename}", name}, {"${relativeFile}", startsWith(file, root + "/") ? file.substr(root.size() + 1) : file}, {"${file}", file}, {"${userHome}", sys::home()}, {"${cwd}", root}, {"${pathSeparator}", "/"}})
+                 {"${fileBasename}", name}, {"${relativeFile}", startsWith(file, root + "/") ? file.substr(root.size() + 1) : file}, {"${file}", file}, {"${userHome}", homeOf(root.empty() ? file : root)}, {"${cwd}", root}, {"${pathSeparator}", "/"}})
             for (size_t p = 0; (p = s.find(k, p)) != s.npos; p += v.size()) s.replace(p, k.size(), v);
         return s;
     }
@@ -180,23 +191,8 @@ struct Debug {
             x.launch = Json::object({{"request", "launch"}, {"program", file}, {"cwd", root.empty() ? dirName(file) : root}});
             r.push_back(x);
         }
-        // Programs in build folders
         std::vector<std::string> found;
-        int left = 20000;
-        std::function<void(const std::string&, int, bool)> walk = [&](const std::string& dir, int deep, bool built) {
-            if (deep > 8) return;
-            for (auto& f : listDir(dir)) {
-                if (--left < 0) return;
-                std::string p = dir + "/" + f.name;
-                if (f.dir) {
-                    if (f.name == "CMakeFiles" || f.name == "_deps" || f.name == "node_modules" || f.name == "Testing" || f.name[0] == '.') continue;
-                    if (built && endsWith(f.name, ".app")) { std::string x = p + "/Contents/MacOS/" + f.name.substr(0, f.name.size() - 4); if (fileExists(x)) found.push_back(x); continue; }
-                    if (endsWith(f.name, ".dSYM")) continue;
-                    walk(p, deep + 1, built || fileExists(p + "/CMakeCache.txt") || f.name == "build" || f.name == "bin" || f.name == "out" || f.name == "builddir");
-                } else if (built && isProgram(p)) found.push_back(p);
-            }
-        };
-        if (!root.empty()) walk(root, 0, false);
+        if (!root.empty()) found = builtPrograms(root);
         for (auto& p : found) {
             Config x;
             x.name = p.substr(root.size() + 1);
@@ -214,14 +210,6 @@ struct Debug {
         }
         return r;
     }
-    static bool isProgram(const std::string& p) {
-        std::string n = baseName(p);
-        if (sys::kWindows) return endsWith(lower(n), ".exe");
-        if (n.find('.') != n.npos || findProgram(p).empty()) return false;
-        std::string h(4, 0);
-        std::ifstream(sys::native(p), std::ios::binary).read(h.data(), 4);
-        return h == "\x7f" "ELF" || h == "\xcf\xfa\xed\xfe" || h == "\xca\xfe\xba\xbe";
-    }
     void choose(std::vector<Config> all, const std::string& title) {
         Block b;
         std::vector<NibItem> v;
@@ -233,6 +221,8 @@ struct Debug {
         if (adapter || building) { if (ask) toast("Stop what is running first"); return; }
         if (!d) d = nib_front();
         std::string file = info(d, NIB_INFO_PATH), language = info(d, NIB_INFO_LANGUAGE);
+        if (!root.empty() && !file.empty() && remote::host(root) != remote::host(file)) { file.clear(); language.clear(); }  // it is on another computer than the project
+        place = root.empty() ? dirName(file) : root;
         auto all = choices(file, language);
         if (all.empty()) return toast("There is nothing to start. Open a Python, C or C++ file, build the project, or write a .vscode/launch.json");
         std::string last = stored("choice");
@@ -250,8 +240,9 @@ struct Debug {
         command("workbench.action.files.saveAll");
         if (!shown) command("workbench.view.debug.show");
         if (!c.compile.empty()) {
-            temporary = sys::tempFolder("nib-debug");
-            std::string out = temporary + "/" + (sys::kWindows ? "program.exe" : "program");
+            temporary = workFolder(place, "nib-debug");
+            if (temporary.empty()) { idle(); return toast("Could not create a temporary folder", true); }
+            std::string out = temporary + "/" + (systemOf(place) == "windows" ? "program.exe" : "program");
             Args a = c.compile;
             a.push_back(out);
             config.launch.set("program", out);
@@ -272,27 +263,28 @@ struct Debug {
     Args found(const char* key) {
         Args a;
         for (auto& x : settingOf(key).a) a.push_back(x.str());
-        return a;
+        return toolFor(place, a);
     }
     Args lldb() {
         if (Args a = found("debug.lldbDap"); !a.empty()) return a;
         std::vector<std::string> all = {"lldb-dap", "lldb-vscode"};
-        std::string xcode = sys::realPath("/var/db/xcode_select_link");
-        for (auto& d : {xcode + "/usr/bin", std::string("/Library/Developer/CommandLineTools/usr/bin"), std::string("/Applications/Xcode.app/Contents/Developer/usr/bin"), std::string("/opt/homebrew/opt/llvm/bin"), std::string("/usr/local/opt/llvm/bin"), std::string("C:/Program Files/LLVM/bin")}) all.push_back(d + "/lldb-dap" + (sys::kWindows ? ".exe" : ""));
+        std::string xcode = remote::is(place) ? "/var/db/xcode_select_link" : sys::realPath("/var/db/xcode_select_link");
+        for (auto& d : {xcode + "/usr/bin", std::string("/Library/Developer/CommandLineTools/usr/bin"), std::string("/Applications/Xcode.app/Contents/Developer/usr/bin"), std::string("/opt/homebrew/opt/llvm/bin"), std::string("/usr/local/opt/llvm/bin"), std::string("C:/Program Files/LLVM/bin")}) all.push_back(d + "/lldb-dap" + (systemOf(place) == "windows" ? ".exe" : ""));
         for (int v = 25; v > 14; v--) all.push_back("lldb-dap-" + std::to_string(v));
-        for (auto& p : all) if (std::string f = findProgram(p); !f.empty()) return {f};
+        if (std::string f = findTool(place, all); !f.empty()) return {f};
         return {};
     }
-    std::string ownPython() { return info(0, NIB_INFO_OWN) + "/debugpy" + (sys::kWindows ? "/Scripts/python.exe" : "/bin/python"); }
+    std::string own() { return (remote::is(place) ? homeOf(place) + "/.nib" : info(0, NIB_INFO_OWN)) + "/debugpy"; }
+    std::string ownPython() { return own() + (systemOf(place) == "windows" ? "/Scripts/python.exe" : "/bin/python"); }
     void launch() {
         python = config.python;
         if (!python) {
             Args a = lldb();
-            if (a.empty()) { idle(); return toast(sys::kWindows ? "The debugger needs lldb-dap, which is part of LLVM" : std::string("The debugger needs lldb-dap. ") + sys::installHint("llvm"), true); }
+            if (a.empty()) { idle(); return toast(systemOf(place) == "windows" ? "The debugger needs lldb-dap, which is part of LLVM" : "The debugger needs lldb-dap" + (remote::is(place) ? " on " + remote::host(place) : "") + ". " + toolHint(place, "llvm"), true); }
             return connect(a);
         }
         if (Args a = found("debug.pythonAdapter"); !a.empty()) return connect(a);
-        std::string file = config.launch["program"].str(), exe = config.launch["python"].str(projectPython(file, root));
+        std::string file = config.launch["program"].str(), exe = config.launch["python"].str(projectPython(file.empty() ? "" : besides(place, remote::inner(file)), root));
         if (exe.empty()) { idle(); return toast("No Python found", true); }
         // debugpy: in the project's Python, or in a place that is Nib's own
         std::string own = ownPython(), a = joinArgs({exe, "-c", "import importlib.util,sys; sys.exit(importlib.util.find_spec('debugpy') is None)"});
@@ -303,15 +295,15 @@ struct Debug {
             if (status == 0) return connect({exe, "-m", "debugpy.adapter"});
             if (fileExists(own)) return connect({own, "-m", "debugpy.adapter"});
             idle();
-            std::string q = "Install debugpy to debug Python?", detail = "It is the debugger that Python programs need. pip downloads it from pypi.org into a folder of Nib's own, so your project stays as it is.", b = "Install debugpy\nCancel";
+            std::string q = "Install debugpy to debug Python?", detail = std::string("It is the debugger that Python programs need. pip downloads it from pypi.org into a folder of Nib's own") + (remote::is(place) ? " on " + remote::host(place) : "") + ", so your project stays as it is.", b = "Install debugpy\nCancel";
             asked[nextAsk] = [this, exe](int i, std::string) { if (i == 0) install(exe); };
             nib_ask(nextAsk++, q.data(), (uint32_t)q.size(), detail.data(), (uint32_t)detail.size(), b.data(), (uint32_t)b.size());
         });
     }
     std::map<int, std::function<void(int, std::string)>> runs;
-    void after(const std::string& args, std::function<void(int, std::string)> f, int ms = 20000) { int id = nib_run(root.data(), (uint32_t)root.size(), args.data(), (uint32_t)args.size(), "", 0, ms, NIB_RUN_ERRORS); runs[id] = std::move(f); }
+    void after(const std::string& args, std::function<void(int, std::string)> f, int ms = 20000) { int id = nib_run(place.data(), (uint32_t)place.size(), args.data(), (uint32_t)args.size(), "", 0, ms, NIB_RUN_ERRORS); runs[id] = std::move(f); }
     void install(const std::string& exe) {
-        std::string dir = info(0, NIB_INFO_OWN) + "/debugpy";
+        std::string dir = own();
         toast("Installing debugpy\u2026");
         after(joinArgs({exe, "-m", "venv", dir}), [this](int status, std::string out) {
             if (status) return toast("debugpy could not be installed: " + trim(out), true);
@@ -323,7 +315,8 @@ struct Debug {
         }, 120000);
     }
     void connect(const Args& a) {
-        std::string s = joinArgs(a), dir = config.launch["cwd"].str(root);
+        std::string s = joinArgs(a), dir = config.launch["cwd"].str(place);
+        if (remote::is(place)) dir = besides(place, remote::inner(dir));
         in.clear(); waiting.clear(); seq = 1;
         ready = stopped = ending = launched = false;
         thread = frame = 0;
@@ -340,7 +333,7 @@ struct Debug {
                 if (python) {
                     l.set("type", "python"); l.set("console", "internalConsole"); l.set("redirectOutput", true); l.set("subProcess", false);
                     if (!l.find("justMyCode")) l.set("justMyCode", setting("debug.justMyCode"));
-                    if (!l.find("python")) l.set("python", Json::array({Json(projectPython(l["program"].str(), root))}));
+                    if (!l.find("python")) l.set("python", Json::array({Json(projectPython(l["program"].str().empty() ? "" : besides(place, remote::inner(l["program"].str())), root))}));
                     else if (l["python"].isString()) l.set("python", Json::array({l["python"]}));
                 }
                 if (l["args"].isString()) { Json v = Json::array(); for (auto& x : ::split(l["args"].str(), ' ')) if (!x.empty()) v.a.push_back(x); l.set("args", v); }
@@ -375,7 +368,7 @@ struct Debug {
         if (adapter) nib_end(adapter);
         adapter = 0; ready = stopped = false;
         waiting.clear(); threads.clear(); stack.clear(); scopes.clear(); inside.clear(); watched.clear(); filters.clear();
-        if (!temporary.empty()) { sys::removeFile(temporary + "/program"); sys::removeFile(temporary + "/program.exe"); }
+        if (!temporary.empty()) { dropFolder(temporary); temporary.clear(); }
         for (auto& b : breaks) b.verified = true;
         idle();
         mark();
@@ -387,7 +380,7 @@ struct Debug {
         request("stackTrace", Json::object({{"threadId", thread}, {"startFrame", 0}, {"levels", 100}}), [this, go, asked](const Json& b, const std::string&) {
             if (!stopped || asked != thread) return;
             stack.clear();
-            for (auto& f : b["stackFrames"].a) stack.push_back({f["id"].integer(), f["line"].integer(), f["name"].str(), f["source"]["sourceReference"].integer() ? "" : f["source"]["path"].str()});
+            for (auto& f : b["stackFrames"].a) stack.push_back({f["id"].integer(), f["line"].integer(), f["name"].str(), f["source"]["sourceReference"].integer() ? "" : outside(f["source"]["path"].str())});
             // The first one that has a text here
             int best = 0;
             for (int i = 0; i < (int)stack.size(); i++) if (!stack[i].path.empty() && fileExists(stack[i].path)) { best = i; break; }

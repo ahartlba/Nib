@@ -6,14 +6,6 @@
 #include "editor.h"
 #include "text.h"
 
-bool isNotebook(const std::string& path) { return path.size() > 6 && lower(path.substr(path.size() - 6)) == ".ipynb"; }
-
-static std::string joined(const Json& j) {
-    if (j.isString()) return j.s;
-    std::string r;
-    for (auto& x : j.a) r += x.str();
-    return r;
-}
 static Json listed(const std::string& s) {
     Json j = Json::array();
     for (size_t b = 0; b < s.size();) {
@@ -24,77 +16,7 @@ static Json listed(const std::string& s) {
     }
     return j;
 }
-// Jupyter sorts the names in its files.
-static void put(Json& o, const std::string& key, Json v) {
-    if (o.find(key)) { o.set(key, std::move(v)); return; }
-    auto at = std::find_if(o.o.begin(), o.o.end(), [&](auto& m) { return m.first > key; });
-    o.o.insert(at, {key, std::move(v)});
-}
 static void drop(Json& o, const std::string& key) { std::erase_if(o.o, [&](auto& m) { return m.first == key; }); }
-static bool goodKey(const std::string& s) {
-    return !s.empty() && s.size() <= 64 && std::all_of(s.begin(), s.end(), [](unsigned char c) { return isalnum(c) || c == '-' || c == '_'; });
-}
-
-std::string Notebook::newKey() {
-    static std::mt19937 rng{std::random_device{}()};
-    while (true) {
-        char b[9];
-        snprintf(b, sizeof b, "%08x", (unsigned)rng());
-        if (!records.count(b)) return b;
-    }
-}
-Notebook::Record& Notebook::record(const std::string& key) {
-    auto it = records.find(key);
-    if (it != records.end()) return it->second;
-    auto& r = records[key];
-    r.json = Json::object({{"metadata", Json::object()}, {"source", Json::array()}});
-    return r;
-}
-void Notebook::setField(const std::string& key, const std::string& name, Json v) { put(record(key).json, name, std::move(v)); }
-void Notebook::describePython(const std::string& version) {
-    Json m = root_["metadata"].isObject() ? root_["metadata"] : Json::object();
-    if (m.find("kernelspec") || m.find("language_info")) return;
-    put(m, "kernelspec", Json::object({{"display_name", "Python 3"}, {"language", "python"}, {"name", "python3"}}));
-    put(m, "language_info", Json::object({{"file_extension", ".py"}, {"mimetype", "text/x-python"}, {"name", "python"}, {"version", version}}));
-    put(root_, "metadata", m);
-}
-
-bool Notebook::load(const std::string& file, std::string& text, std::string& error) {
-    text.clear();
-    records.clear();
-    if (trim(file).empty()) root_ = Json::object({{"cells", Json::array()}, {"metadata", Json::object()}, {"nbformat", 4}, {"nbformat_minor", 5}});
-    else {
-        root_ = Json::parse(file, &error);
-        if (!error.empty()) return false;
-        indent_ = 0;
-        size_t nl = file.find('\n'), k = nl == std::string::npos ? nl : file.find_first_not_of(' ', nl + 1);
-        if (k != std::string::npos && k < file.size() - 1) indent_ = std::max(1, (int)(k - nl - 1));
-        newline_ = file.back() == '\n';
-        crlf_ = nl != std::string::npos && nl && file[nl - 1] == '\r';
-    }
-    const Json* cells = root_.find("cells");
-    if (!root_.isObject() || !cells || !cells->isArray()) { error = root_.find("worksheets") ? "it was written by an old version of Jupyter" : "it has no list of cells"; return false; }
-    if (root_["nbformat"].integer() != 4) { error = "its format is version " + root_["nbformat"].dump() + ", not 4"; return false; }
-    std::vector<Json> list = cells->a;
-    root_.set("cells", Json::array());
-    int n = 0;
-    for (auto& c : list) {
-        if (!c.isObject()) { error = "cell " + std::to_string(n + 1) + " is damaged"; return false; }
-        std::string type = c["cell_type"].str(), key = c["id"].str(), source = joined(c["source"]);
-        if (!goodKey(key) || records.count(key)) key = "n" + std::to_string(n);
-        while (records.count(key)) key += "x";
-        n++;
-        if (source.find(std::string("\n") + kMark) != std::string::npos || marker(source)) { error = "it contains control characters"; return false; }
-        auto& r = records[key];
-        r.list = !c["source"].isString();
-        if (c.find("source")) c.set("source", Json::array());
-        r.json = std::move(c);
-        if (!text.empty()) text += '\n';
-        text += mark(type == "code" ? 'c' : type == "markdown" ? 'm' : 'r', key) + "\n" + source;
-    }
-    if (!n) { std::string key = newKey(); record(key); text = mark('c', key) + "\n"; }
-    return true;
-}
 std::string Notebook::language() const {
     const Json& m = root_["metadata"];
     std::string l = lower(m["language_info"]["name"].str(m["kernelspec"]["language"].str("python")));
@@ -115,18 +37,18 @@ std::string Notebook::dump(const Document& d) const {
         Json j = it != records.end() && !again ? it->second.json : Json::object({{"metadata", Json::object()}, {"source", Json::array()}});
         std::string was = j["cell_type"].str(), source = cellSource(d, c);
         std::string type = c.type == 'c' ? "code" : c.type == 'm' ? "markdown" : was == "code" || was == "markdown" || was.empty() ? "raw" : was;
-        if (was != type) put(j, "cell_type", type);
+        if (was != type) Notebook::put(j, "cell_type", type);
         if (c.type == 'c') {
-            if (!j.find("execution_count")) put(j, "execution_count", Json());
-            if (!j.find("outputs")) put(j, "outputs", Json::array());
+            if (!j.find("execution_count")) Notebook::put(j, "execution_count", Json());
+            if (!j.find("outputs")) Notebook::put(j, "outputs", Json::array());
         } else if (type != was) { drop(j, "execution_count"); drop(j, "outputs"); }
         if (named && !j.find("id")) {
             std::string id = c.key;
             for (int i = 1; again && !ids.insert(id = c.key.substr(0, 50) + "-" + std::to_string(i)).second;) i++;
-            put(j, "id", id);
+            Notebook::put(j, "id", id);
         }
         bool asList = it == records.end() || it->second.list;
-        put(j, "source", asList ? listed(source) : Json(source));
+        Notebook::put(j, "source", asList ? listed(source) : Json(source));
         list.push_back(std::move(j));
     }
     out.set("cells", Json::array(std::move(list)));
@@ -141,16 +63,6 @@ std::string Notebook::dump(const Document& d) const {
 }
 
 std::string cellTitle(std::string_view m) { return m.size() > 1 && m[1] == 'c' ? "Code cell" : m.size() > 1 && m[1] == 'm' ? "Markdown cell" : "Raw cell"; }
-std::vector<std::string> notebookLines(std::string file) {
-    if (trim(file).empty()) return {};
-    Notebook n;
-    std::string text, error;
-    if (n.load(file, text, error)) file = std::move(text);
-    auto lines = split(file, '\n');
-    for (auto& l : lines) if (!l.empty() && l.back() == '\r') l.pop_back();
-    if (lines.size() > 1 && lines.back().empty() && !error.empty()) lines.pop_back();
-    return lines;
-}
 std::string cellSource(const Document& d, const Notebook::Cell& c) {
     std::string s;
     for (int l = c.first; l <= c.last; l++) { if (l > c.first) s += '\n'; s += d.line(l); }

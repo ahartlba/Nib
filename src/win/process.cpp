@@ -166,14 +166,23 @@ static int exitCode(HANDLE process) {
     return (int)code;
 }
 
-struct Process::State {
+namespace {
+struct State {
     Child child;
     std::mutex m;
     std::condition_variable cv;
     std::deque<std::string> queue;
     bool closing = false, dead = false;
 };
-std::shared_ptr<Process> Process::start(const std::vector<std::string>& argv, const std::string& cwd, Output out, std::function<void(int)> exited, std::string& error, bool withErrors) {
+struct Running : Process {
+    std::shared_ptr<State> s_;
+    ~Running() override { if (s_) { closeInput(); kill(); } }
+    void write(std::string data) override;
+    void closeInput() override;
+    void kill() override;
+};
+}
+std::shared_ptr<Process> Process::startHere(const std::vector<std::string>& argv, const std::string& cwd, Output out, std::function<void(int)> exited, std::string& error, bool withErrors) {
     auto s = std::make_shared<State>();
     if (!spawn(argv, cwd, s->child, error, withErrors)) return nullptr;
     std::thread([s, out, exited] {
@@ -199,25 +208,24 @@ std::shared_ptr<Process> Process::start(const std::vector<std::string>& argv, co
         }
         s->child.in.close();
     }).detach();
-    auto p = std::make_shared<Process>();
+    auto p = std::make_shared<Running>();
     p->s_ = s;
     return p;
 }
-void Process::write(std::string d) {
+void Running::write(std::string d) {
     { std::lock_guard l(s_->m); s_->queue.push_back(std::move(d)); }
     s_->cv.notify_all();
 }
-void Process::closeInput() {
+void Running::closeInput() {
     { std::lock_guard l(s_->m); s_->closing = true; }
     s_->cv.notify_all();
 }
-void Process::kill() {
+void Running::kill() {
     std::lock_guard l(s_->m);
     if (!s_->dead) TerminateJobObject(s_->child.job.h, 1);
 }
-Process::~Process() { if (s_) { closeInput(); kill(); } }
 
-void runAsync(std::vector<std::string> argv, std::string cwd, std::string input, std::function<void(int, std::string)> done, int timeoutMs, bool withErrors) {
+void runHere(std::vector<std::string> argv, std::string cwd, std::string input, std::function<void(int, std::string)> done, int timeoutMs, bool withErrors) {
     std::thread([=] {
         Child c;
         std::string err;

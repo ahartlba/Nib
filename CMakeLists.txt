@@ -40,8 +40,8 @@ endif()
 
 add_library(nibcore STATIC ${NIB_SYSTEM}
   src/core/commands.cpp src/core/config.cpp src/core/document.cpp src/core/editor.cpp src/core/git.cpp src/core/graph.cpp src/core/grid.cpp src/core/inbox.cpp src/core/json.cpp
-  src/core/lisplint.cpp src/core/lsp.cpp src/core/notebook.cpp src/core/fold.cpp src/core/page.cpp src/core/plugins.cpp src/core/project.cpp src/core/python.cpp
-  src/core/formula.cpp src/core/syntax.cpp src/core/terminal.cpp src/core/snippet.cpp src/core/texlint.cpp src/core/texpreview.cpp src/core/text.cpp src/core/wasm.cpp src/core/unsaved.cpp src/core/wrap.cpp
+  src/core/lisplint.cpp src/core/lsp.cpp src/core/notebook.cpp src/core/notefile.cpp src/core/search.cpp src/core/finder.cpp src/core/fold.cpp src/core/folders.cpp src/core/page.cpp src/core/plugins.cpp src/core/project.cpp src/core/python.cpp src/core/remote.cpp src/core/route.cpp src/core/wire.cpp
+  src/core/formula.cpp src/core/syntax.cpp src/core/terminal.cpp src/core/snippet.cpp src/core/texlint.cpp src/core/texpreview.cpp src/core/text.cpp src/core/tools.cpp src/core/wasm.cpp src/core/unsaved.cpp src/core/wrap.cpp
   src/plugins/bookmarks.c src/plugins/editorconfig.c src/plugins/todo.c src/plugins/git.cpp src/plugins/vim.cpp src/plugins/markdown.cpp src/plugins/tests.cpp src/plugins/debug.cpp)
 target_include_directories(nibcore PUBLIC src/core)
 if(WIN32)
@@ -112,7 +112,7 @@ foreach(group ${NIB_TESTS})
   add_test(NAME ${group} COMMAND nib_tests ${group})
 endforeach()
 
-set(NIB_UI src/ui/app.cpp src/ui/assist.cpp src/ui/graph.cpp src/ui/kernel.cpp src/ui/lang.cpp src/ui/notebook.cpp src/ui/picture.cpp src/ui/side.cpp src/ui/script.cpp src/ui/slash.cpp src/ui/view.cpp)
+set(NIB_UI src/ui/app.cpp src/ui/assist.cpp src/ui/graph.cpp src/ui/kernel.cpp src/ui/lang.cpp src/ui/notebook.cpp src/ui/picture.cpp src/ui/remote.cpp src/ui/side.cpp src/ui/script.cpp src/ui/slash.cpp src/ui/view.cpp)
 
 # The nib command, inside of the app
 add_executable(nibcli src/cli/main.cpp)
@@ -124,6 +124,81 @@ target_link_libraries(nibcli PRIVATE nibcore)
 set_target_properties(nibcli PROPERTIES OUTPUT_NAME nib RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/cli)
 if(WIN32 OR LINUX)
   set_target_properties(nibcli PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Nib/bin RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/Nib/bin)
+endif()
+
+# What Nib starts on other computers over ssh. It is the same for all of them, so it is built for every system here, with a
+# compiler that can do that: Zig, as a ready-made package. Without it, Nib works but can connect to nothing.
+option(NIB_HELPERS "Build the helpers for SSH, with Zig (downloaded, 100 MB)" OFF)
+set(NIB_ZIG "" CACHE FILEPATH "Zig, if it is there already")
+if(NOT NIB_ZIG AND EXISTS ${CMAKE_SOURCE_DIR}/build/zig/ziglang/zig)
+  set(NIB_ZIG ${CMAKE_SOURCE_DIR}/build/zig/ziglang/zig)
+endif()
+if(NIB_HELPERS AND NOT NIB_ZIG)
+  include(FetchContent)
+  set(host https://files.pythonhosted.org/packages)
+  if(WIN32)
+    set(url ${host}/c8/6c/2013114fa780f0cf490cdc98bdd5bf7dce706a5dbd86e50ec4132cf7d4b1/ziglang-0.17.1-py3-none-win_amd64.whl)
+    set(sha 69c3dfc3aff6a297ec4017aa904782c0e450eb988982d7f675d83edce27526fb)
+  elseif(LINUX)
+    set(url ${host}/59/e3/2a34676370a11c36b7cd04ffb2439c1089c0530cf4b01408c77cf7f8d9c3/ziglang-0.17.1-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.musllinux_1_1_x86_64.whl)
+    set(sha ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54)
+  else()
+    set(url ${host}/ea/e1/4a9a97324fcf2d292c14a2e0121ea0df86c01d0c307ea24fa35aebaccd15/ziglang-0.17.1-py3-none-macosx_13_0_arm64.whl)
+    set(sha 09953b6af7f64168b915180a42774f520f92d86ef6331b28e33915c7e1f0bb23)
+  endif()
+  FetchContent_Declare(zig URL ${url} URL_HASH SHA256=${sha} DOWNLOAD_NAME zig.zip DOWNLOAD_EXTRACT_TIMESTAMP ON)
+  FetchContent_MakeAvailable(zig)
+  set(NIB_ZIG ${zig_SOURCE_DIR}/ziglang/zig${CMAKE_EXECUTABLE_SUFFIX})
+  if(NOT WIN32)
+    file(CHMOD ${NIB_ZIG} PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+  endif()
+endif()
+set(NIB_HELPER_FILES)
+if(NIB_ZIG)
+  set(core finder folders json notefile search remote route text tools wire)
+  list(TRANSFORM core PREPEND src/core/)
+  list(TRANSFORM core APPEND .cpp)
+  file(GLOB headers ${CMAKE_SOURCE_DIR}/src/core/*.h ${CMAKE_SOURCE_DIR}/src/win/win.h ${CMAKE_SOURCE_DIR}/sdk/*.h)
+  file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/helpers)
+  foreach(t linux-x86_64 linux-aarch64 windows-x86_64.exe macos-aarch64 macos-x86_64)
+    string(REGEX REPLACE "^([a-z]+)-([a-z0-9_]+)([.]exe)?$" "\\1;\\2" parts ${t})
+    list(GET parts 0 system)
+    list(GET parts 1 processor)
+    set(files src/helper/main.cpp ${core})
+    set(options -Os -s -std=c++20 -Isrc/core)
+    if(system STREQUAL "windows")
+      set(target ${processor}-windows.win10_rs5-gnu)
+      list(APPEND files src/win/process.cpp src/win/system.cpp src/win/terminal.cpp)
+      list(APPEND options -DUNICODE -D_UNICODE -DNOMINMAX -municode -lole32 -lshell32 -luser32 -ladvapi32)
+    else()
+      list(APPEND files src/posix/process.cpp src/posix/system.cpp src/posix/terminal.cpp)
+      if(system STREQUAL "linux")
+        set(target ${processor}-linux-musl)
+        list(APPEND files src/linux/desktop.cpp)
+        list(APPEND options -static)
+      else()
+        set(target ${processor}-macos.13.0)
+      endif()
+    endif()
+    set(out ${CMAKE_BINARY_DIR}/helpers/${t})
+    add_custom_command(OUTPUT ${out} DEPENDS ${files} ${headers} VERBATIM WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+      COMMAND ${CMAKE_COMMAND} -E env ZIG_GLOBAL_CACHE_DIR=${CMAKE_BINARY_DIR}/helpers-cache ${NIB_ZIG} c++ -target ${target} ${options} ${files} -o ${out}
+      COMMENT "Building the helper for ${t}")
+    list(APPEND NIB_HELPER_FILES ${out})
+  endforeach()
+  # What Zig links into them
+  get_filename_component(zig_lib ${NIB_ZIG} DIRECTORY)
+  foreach(l libc/musl/COPYRIGHT=musl libc/mingw/COPYING=mingw-w64 libcxx/LICENSE.TXT=libcxx)
+    string(REPLACE "=" ";" l ${l})
+    list(GET l 0 from)
+    list(GET l 1 to)
+    configure_file(${zig_lib}/lib/${from} ${CMAKE_BINARY_DIR}/helper-licenses/${to}.txt COPYONLY)
+  endforeach()
+  add_custom_target(helpers DEPENDS ${NIB_HELPER_FILES})
+  target_compile_definitions(nib_tests PRIVATE HELPERS="${CMAKE_BINARY_DIR}/helpers" FAKE_SSH="${CMAKE_SOURCE_DIR}/tests/fake_ssh.py" NIB_PROGRAM="$<TARGET_FILE:nibcli>")
+  add_dependencies(nib_tests helpers nibcli)
+  add_test(NAME remote COMMAND nib_tests remote)
+  add_test(NAME realssh COMMAND nib_tests realssh)
 endif()
 
 # The window. Another system adds its own block here.
@@ -139,11 +214,16 @@ if(APPLE)
       COMMAND ${CMAKE_COMMAND} -E copy ${WASMTIME_DIR}/LICENSE $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Resources/licenses/wasmtime.txt)
   endif()
   # A new nib command is bundled and signed too, which happens after linking
-  set_target_properties(Nib PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/src/mac/Info.plist.in LINK_DEPENDS $<TARGET_FILE:nibcli>)
+  set_target_properties(Nib PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/src/mac/Info.plist.in LINK_DEPENDS "$<TARGET_FILE:nibcli>;${NIB_HELPER_FILES}")
+  if(NIB_HELPER_FILES)
+    set(BUNDLE_HELPERS COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_BINARY_DIR}/helpers $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Resources/helpers
+      COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_BINARY_DIR}/helper-licenses $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Resources/licenses)
+  endif()
   add_custom_command(TARGET Nib POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/resources $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Resources
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/LICENSE $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Resources/LICENSE.txt
     ${BUNDLE_WASMTIME}
+    ${BUNDLE_HELPERS}
     COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Helpers
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:nibcli> $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Helpers/nib
     COMMAND codesign --force --sign - $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Helpers/nib
@@ -190,6 +270,11 @@ else()
     set(BUNDLE_WASMTIME COMMAND ${CMAKE_COMMAND} -E copy ${WASMTIME_LIB} $<TARGET_FILE_DIR:Nib>/${WASMTIME_AS}
       COMMAND ${CMAKE_COMMAND} -E copy ${WASMTIME_DIR}/LICENSE $<TARGET_FILE_DIR:Nib>/resources/licenses/wasmtime.txt)
   endif()
+  if(NIB_HELPER_FILES)
+    set_target_properties(Nib PROPERTIES LINK_DEPENDS "${NIB_HELPER_FILES}")
+    set(BUNDLE_HELPERS COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_BINARY_DIR}/helpers $<TARGET_FILE_DIR:Nib>/resources/helpers
+      COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_BINARY_DIR}/helper-licenses $<TARGET_FILE_DIR:Nib>/resources/licenses)
+  endif()
   add_custom_command(TARGET Nib POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/resources $<TARGET_FILE_DIR:Nib>/resources
     COMMAND ${CMAKE_COMMAND} -E rm -f $<TARGET_FILE_DIR:Nib>/resources/Nib.icns
@@ -200,10 +285,14 @@ else()
     COMMAND ${CMAKE_COMMAND} -E copy ${lunasvg_SOURCE_DIR}/plutovg/LICENSE $<TARGET_FILE_DIR:Nib>/resources/licenses/plutovg.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${lunasvg_SOURCE_DIR}/plutovg/source/FTL.TXT $<TARGET_FILE_DIR:Nib>/resources/licenses/freetype.txt
     ${BUNDLE_WASMTIME}
+    ${BUNDLE_HELPERS}
     COMMENT "Copying fonts and licences")
 endif()
 
 add_dependencies(Nib nibcli)
+if(NIB_HELPER_FILES)
+  add_dependencies(Nib helpers)
+endif()
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)

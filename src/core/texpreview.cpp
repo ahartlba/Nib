@@ -6,6 +6,7 @@
 #include "config.h"
 #include "programs.h"
 #include "project.h"
+#include "remote.h"
 #include "system.h"
 #include "text.h"
 
@@ -196,7 +197,7 @@ void runTex(const std::string& source, const TexSetup& s, std::function<void(std
     std::vector<std::string> cmd = {"max_print_line=1000"};
     if (s.engine == "lualatex") { cmd.push_back("TEXMFVAR=" + cache); cmd.push_back("TEXMFCACHE=" + cache); }
     for (auto& a : {prog, std::string("-no-shell-escape"), std::string("-interaction=nonstopmode"), "-output-directory=" + where, where + "/p.tex"}) cmd.push_back(a);
-    runAsync(sys::confined(cmd, {where, cache}), dirExists(s.folder) ? s.folder : where, "", [=](int status, std::string out) {
+    runAsync(sys::confined(cmd, {where, cache}), !remote::is(s.folder) && dirExists(s.folder) ? s.folder : where, "", [=](int status, std::string out) {
         std::string error, pdf = where + "/p.pdf";
         for (auto& l : split(out, '\n')) {
             if (l.empty() || l[0] != '!') continue;

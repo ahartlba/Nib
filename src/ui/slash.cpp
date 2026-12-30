@@ -109,9 +109,11 @@ void App::runSlash(const std::string& name, const std::string& args) {
         values["python"] = p;
     }
 
+    for (auto& [name, v] : values) if (name != "relativeFile") v = remote::inner(v);  // as the programs over there know them
+
     // One terminal is kept for commands. While a program still runs in it, the next command gets another.
     int at = -1, pi, ti;
-    for (int i = 0; i < (int)term_.tabs.size(); i++) if (auto& v = term_.tabs[i]; v.commands && !v.waiting && !v.t->exited && !v.t->busy() && (v.dock != Dock::Pane || findTab(v.t.get(), pi, ti))) at = i;
+    for (int i = 0; i < (int)term_.tabs.size(); i++) if (auto& v = term_.tabs[i]; v.commands && v.host == remote::host(root_) && !v.waiting && !v.t->exited && !v.t->busy() && (v.dock != Dock::Pane || findTab(v.t.get(), pi, ti))) at = i;
     Focus before = focus_ == Focus::Terminal ? Focus::Editor : focus_;
     bool fresh = at < 0;
     if (fresh) {

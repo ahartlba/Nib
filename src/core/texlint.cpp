@@ -5,6 +5,8 @@
 #include "programs.h"
 #include "system.h"
 #include "text.h"
+#include "tools.h"
+#include "remote.h"
 
 std::vector<Diagnostic> parseChktex(const std::string& report) {
     std::vector<Diagnostic> out;
@@ -31,14 +33,16 @@ std::vector<Diagnostic> parseChktex(const std::string& report) {
     if (located) std::erase_if(out, [](auto& d) { return d.code == "17"; });
     return out;
 }
-void lintTex(const std::string& chktex, const std::string& text, std::function<void(std::vector<Diagnostic>, std::string)> done) {
-    std::string prog = findProgram(chktex);
-    if (prog.empty()) return done({}, "chktex is not installed, so LaTeX files are not checked. " + sys::installHint("latex"));
+void lintTex(const std::string& chktex, const std::string& text, std::function<void(std::vector<Diagnostic>, std::string)> done, const std::string& at) {
+    auto missing = [=] { return "chktex is not installed" + (remote::is(at) ? " on " + remote::host(at) : "") + ", so LaTeX files are not checked. " + toolHint(at, "latex"); };
+    if (!remote::is(at) && findProgram(chktex).empty()) return done({}, missing());
     std::string in = text;
     std::replace(in.begin(), in.end(), '\t', ' ');  // chktex counts a tab as eight columns
     // Runs outside the project, whose own .chktexrc could make chktex write files.
-    runAsync({prog, "-q", "-I0", "-f", "%l|%c|%d|%n|%m\n"}, "/", in, [=](int status, std::string out) {
+    const std::string where = !remote::is(at) ? "/" : systemOf(at) == "windows" ? homeOf(at) : remote::outer(remote::host(at), "/");
+    runAsync(toolFor(where, {chktex, "-q", "-I0", "-f", "%l|%c|%d|%n|%m\n"}), where, in, [=](int status, std::string out) {
         if (status == -2) return done({}, "chktex took too long on this file");
+        if (status == -1 && remote::is(at)) return lintTex(chktex, text, [done, missing](std::vector<Diagnostic> d, std::string error) { done(std::move(d), error.empty() ? "" : missing()); }, "");  // the one here does as well
         done(parseChktex(out), "");
     }, 10000);
 }

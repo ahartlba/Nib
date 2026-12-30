@@ -23,12 +23,15 @@
 #include "project.h"
 #include "programs.h"
 #include "python.h"
+#include "remote.h"
+#include "wire.h"
 #include "system.h"
 #include "terminal.h"
 #include "unsaved.h"
 #include "texlint.h"
 #include "texpreview.h"
 #include "text.h"
+#include "tools.h"
 
 static int fails = 0, checks = 0;
 #define CHECK(c) (checks++, (c) ? void() : (fails++, void(printf("%s:%d FAILED %s\n", __FILE__, __LINE__, #c))))
@@ -2030,6 +2033,426 @@ static void testVim(const std::string& tmp) {
     host->configure({}, {{"vim.enabled", Json(false)}});
     CHECK(settle() && pump([&] { return !host->hasKeys(); }, 1000) && !host->wantsText() && !host->hasKeys());
 }
+static void testRegexThreads() {  // several files are searched at once
+    std::atomic<int> wrong{0};
+    std::vector<std::thread> pool;
+    for (int t = 0; t < 8; t++) pool.emplace_back([&] {
+        for (int k = 0; k < 400; k++) {
+            Finder f("N[e]+dle ([0-9]+)$", {true, false, true});
+            size_t a, b;
+            for (int i = 0; i < 40; i++) wrong += !f.next("Needle " + std::to_string(i), 0, a, b) + f.next(std::string(100, ' ') + "needles", 0, a, b);
+        }
+    });
+    for (auto& t : pool) t.join();
+    SAME(wrong.load(), 0);
+}
+#ifdef HELPERS
+static void testRemotePaths() {
+    for (std::string p : {"nib-ssh://me@box:22/a b/\xc3\xbc#?.c", "nib-ssh://box/C:/x/y.py"}) EQ(uriToPath(pathToUri(p)), p);
+    EQ(pathToUri("nib-ssh://box/a b"), "nib-ssh://box/a%20b");
+    {
+        Json j = Json::parse(R"({"uri": "file:///a", "text": "file:///b", "changes": {"file:///c": [{"newText": "file:///d"}]}, "n": ["file:///e", "file://"]})"), was = j;
+        changeUris(j, "file://", "nib-ssh://box");
+        EQ(j.dump(), Json::parse(R"({"uri": "nib-ssh://box/a", "text": "file:///b", "changes": {"nib-ssh://box/c": [{"newText": "file:///d"}]}, "n": ["nib-ssh://box/e", "file://"]})").dump());
+        changeUris(j, "nib-ssh://box", "file://");
+        EQ(j.dump(), was.dump());
+    }
+    const std::string h = "nib-ssh://me@box:22";
+    CHECK(remote::is(h) && remote::is(h + "/a") && !remote::is("nib-ssh://") && !remote::is("/a"));
+    EQ(remote::host(h + "/a/b"), "me@box:22"); EQ(remote::host("/a"), "");
+    EQ(remote::inner(h + "/a/b"), "/a/b"); EQ(remote::inner(h), "/"); EQ(remote::inner(h + "/"), "/"); EQ(remote::inner(h + "//a//b/"), "/a/b"); EQ(remote::inner("/a"), "/a");
+    EQ(remote::inner(h + "/C:/a"), "C:/a"); EQ(remote::inner(h + "/C:"), "C:/"); EQ(remote::inner(h + "/c:x"), "/c:x");
+    EQ(remote::outer("box", "/a/b"), "nib-ssh://box/a/b"); EQ(remote::outer("box", "/"), "nib-ssh://box"); EQ(remote::outer("box", "C:/a"), "nib-ssh://box/C:/a"); EQ(remote::outer("box", "C:/"), "nib-ssh://box/C:");
+    CHECK(sys::isAbsolute(h + "/a") && sys::isRoot(h) && sys::isRoot(h + "/C:") && !sys::isRoot(h + "/a"));
+    EQ(dirName(h + "/a/b"), h + "/a"); EQ(dirName(h + "/a"), h); EQ(dirName(h), h);
+    for (auto* good : {"box", "me@box.example.org", "me@box:2222", "10.0.0.1", "me@[::1]:22", "WORK\\me@box"}) CHECK(remote::validHost(good));
+    for (auto* bad : {"", "-oProxyCommand=x", "me@-x", "a b", "a;b", "a/b", "a$b", "a\nb"}) CHECK(!remote::validHost(bad));
+    std::string raw("a\0b", 3), all = packFrame(Json::object({{"op", "x"}}), raw) + packFrame(Json::object({{"n", 2}}));
+    FrameReader r;
+    std::vector<Frame> got;
+    for (char c : all) CHECK(r.feed(&c, 1, got));
+    CHECK(got.size() == 2 && got[0].head["op"].str() == "x" && got[0].data == raw && got[1].head["n"].integer() == 2 && got[1].data.empty());
+    CHECK(!FrameReader().feed("\xff\xff\xff\xff\xff\xff\xff\xff", 8, got));
+}
+// The real ssh and the real server for it, which ssh starts itself, so nothing listens on the network. Its home is a folder of
+// the test. On macOS only root may begin a session, so there it ends once the key was accepted.
+static void testRealSsh(const std::string& dir) {
+    const std::string server = findProgram("/usr/sbin/sshd"), home = dir + "/ssh home", keys = dir + "/keys";
+    if (sys::kWindows || server.empty() || findProgram("ssh-keygen").empty()) { printf("skipped: no server for ssh here\n"); return; }
+    std::string err, text, why;
+    CHECK(sys::makeFolder(home, err) && sys::makeFolder(keys, err) && sys::saveFile(home + "/a.txt", "far\n", err));
+    int made = 0;
+    for (std::string k : {"server", "plain", "locked"})
+        runAsync({"ssh-keygen", "-q", "-t", "ed25519", "-N", k == "locked" ? "open sesame" : "", "-f", keys + "/" + k}, "", "", [&](int status, std::string) { CHECK(status == 0); made++; });
+    CHECK(pump([&] { return made == 3; }, 20000));
+    std::string plain, locked;
+    CHECK(sys::readFile(keys + "/plain.pub", plain, err) && sys::readFile(keys + "/locked.pub", locked, err));
+    CHECK(sys::saveFile(keys + "/allowed", plain + locked, err));
+    CHECK(sys::saveFile(keys + "/enter", "#!/bin/sh\nHOME='" + home + "' exec /bin/sh -c \"$SSH_ORIGINAL_COMMAND\"\n", err));
+    CHECK(sys::saveFile(keys + "/config", "HostKey \"" + keys + "/server\"\nAuthorizedKeysFile \"" + keys + "/allowed\"\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nPidFile none\nForceCommand /bin/sh '" + keys + "/enter'\n", err));
+    int confirms = 0, secrets = 0;
+    std::string secret = "open sesame";
+    bool session = true;
+    auto connect = [&](const std::string& key, bool quiet) {
+        remote::Options o;
+        sys::removeFile(keys + "/log");
+        o.arguments = {"-F", "none", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", keys + "/" + key, "-o", "UserKnownHostsFile=\"" + keys + "/known\"", "-o", "GlobalKnownHostsFile=none",
+                       "-o", "ProxyCommand=" + server + " -i -f '" + keys + "/config' -E '" + keys + "/log'"};
+        o.helpers = HELPERS;
+        o.ask = NIB_PROGRAM;
+        o.quiet = quiet;
+        o.question = [&](const remote::Question& q, auto answer) {
+            if (q.kind == remote::Question::Install) return answer("yes");
+            if (q.kind == remote::Question::Confirm) { confirms++; return answer("yes"); }
+            secrets++;
+            answer(secret);
+        };
+        bool done = false, ok = false;
+        remote::connect("nib.test", o, [&](bool y, std::string w) { ok = y; why = w; done = true; });
+        CHECK(pump([&] { return done; }, 40000));
+        sys::readFile(keys + "/log", text, err);
+        if (sys::kMac && !ok && text.find("Accepted publickey") != text.npos && text.find("Could not create new audit session") != text.npos) { session = false; return true; }
+        return ok;
+    };
+    CHECK(!connect("plain", true) && remote::refused(why) && confirms == 0);  // the host is not known, and nobody is asked
+    if (!connect("plain", false)) { printf("%s\n%s\n", why.c_str(), text.c_str()); CHECK(false); return; }
+    CHECK(confirms == 1 && secrets == 0);
+    if (session) CHECK(remote::about("nib.test").system == sys::kSystem && sys::readFile(remote::outer("nib.test", sys::realPath(home)) + "/a.txt", text, err) && text == "far\n" && isDir(home + "/.nib/helper"));
+    remote::disconnect("nib.test");
+    CHECK(connect("plain", true) && confirms == 1);
+    remote::disconnect("nib.test");
+    CHECK(!connect("locked", true) && remote::refused(why) && secrets == 0);
+    CHECK(connect("locked", false) && secrets == 1);
+    remote::disconnect("nib.test");
+    secret = "wrong";
+    CHECK(!connect("locked", false) && remote::refused(why));
+}
+static void testRemote(const std::string& dir) {
+    testRemotePaths();
+    for (auto [typed, path] : std::vector<std::pair<std::string, std::string>>{
+             {"box", "nib-ssh://box/?"}, {"me@box:2222", "nib-ssh://me@box:2222/?"}, {"box:", "nib-ssh://box/~"}, {"box:~", "nib-ssh://box/~"}, {"box:~/a b", "nib-ssh://box/~/a b"}, {"box:work/x", "nib-ssh://box/~/work/x"},
+             {"box:/srv/www/", "nib-ssh://box/srv/www"}, {"box:/", "nib-ssh://box"}, {"box:2222:/srv", "nib-ssh://box:2222/srv"}, {"box:2222:x", "nib-ssh://box:2222/~/x"}, {"box:/a.cpp:12:3", "nib-ssh://box/a.cpp:12:3"},
+             {"win:C:\\Users\\me", "nib-ssh://win/C:/Users/me"}, {"win:c:/x", "nib-ssh://win/c:/x"}, {"[::1]", "nib-ssh://[::1]/?"}, {"me@[::1]:2222:/x", "nib-ssh://me@[::1]:2222/x"}, {"ssh://me@box:22/srv", "nib-ssh://me@box:22/srv"}, {"ssh://box", "nib-ssh://box/?"},
+             {"-oProxyCommand=x", ""}, {"a b:/x", ""}, {":/x", ""}, {"", ""}, {"[::1", ""}})
+        EQ(remote::typedAddress(typed), path);
+    std::string err, home = dir + "/far home", text;
+    CHECK(sys::makeFolder(home, err) && sys::makeFolder(home + "/p", err) && sys::makeFolder(home + "/p/sub", err));
+    CHECK(sys::saveFile(home + "/p/a.txt", "one\n", err) && sys::saveFile(home + "/p/sub/b.txt", "two", err));
+    std::set<std::string> already;  // of a Nib that runs
+    for (auto& e : sys::entries(dirName(dir))) already.insert(e.name);
+    int asked = 0, lost = 0, changes = 0;
+    std::optional<std::string> reply = "yes";
+    std::string question, version = "OpenSSH_9.9p2";
+    bool quiet = false;
+    auto connect = [&](const std::string& host, std::string& why) {
+        remote::Options o;
+        o.quiet = quiet;
+        o.program = "NIB_FAKE_HOME=" + home;
+        o.arguments = {"NIB_FAKE_VERSION=" + version, findProgram(sys::kWindows ? "python" : "python3"), FAKE_SSH};
+        o.helpers = HELPERS;
+        o.ask = NIB_PROGRAM;
+        o.question = [&](const remote::Question& q, auto answer) { asked++; if (q.kind != remote::Question::Install || reply) question = q.text; answer(q.kind == remote::Question::Install && reply ? "yes" : reply); };
+        o.lost = [&] { lost++; };
+        bool done = false, ok = false;
+        remote::connect(host, o, [&](bool y, std::string w) { ok = y; why = w; done = true; });
+        CHECK(pump([&] { return done; }, 40000));
+        return ok;
+    };
+    std::string why;
+    CHECK(!connect("gone", why) && why.find("Could not resolve hostname gone") != why.npos && remote::state("gone") == remote::State::Off);
+    CHECK(!connect("-x", why) && !why.empty());
+    reply.reset();
+    CHECK(!connect("box", why) && why.empty() && asked == 1);  // the helper was not wanted
+    CHECK(!fileExists(home + "/.nib"));
+    CHECK(!sys::fileInfo("nib-ssh://box/") && !sys::readFile("nib-ssh://box/x", text, err) && err == "not connected to box");
+    reply = "yes";
+    if (!connect("box", why)) { printf("%s\n", why.c_str()); CHECK(false); return; }
+    CHECK(asked == 2 && remote::state("box") == remote::State::On && remote::about("box").system == sys::kSystem);
+    EQ(sys::realPath(remote::about("box").home), sys::realPath(home));
+
+    // Files, through the functions everything uses
+    remote::onChange([&] { changes++; });
+    const std::string p = remote::outer("box", sys::realPath(home)) + "/p";
+    CHECK(!remote::known(p) && isDir(p) && isDir(p + "/sub") && !isDir(p + "/a.txt") && fileExists(p + "/a.txt") && !fileExists(p + "/nothing") && !fileExists(p + "/no/thing"));
+    auto l = listDir(p);
+    CHECK(remote::known(p) && l.size() == 2 && l[0].name == "sub" && l[0].dir && l[1].name == "a.txt" && !l[1].dir);
+    CHECK(sys::readFile(p + "/a.txt", text, err) && text == "one\n" && absolutePath(p + "/sub/../a.txt") == p + "/a.txt");
+    auto before = sys::fileInfo(p + "/a.txt");
+    std::string odd("\0\xff\r\n\"x", 6);
+    odd += std::string(300000, 'z');
+    CHECK(sys::saveFile(p + "/a.txt", odd, err));
+    auto after = sys::fileInfo(p + "/a.txt");
+    CHECK(before && after && after->size == (long long)odd.size() && after->modified != before->modified);
+    CHECK(sys::readFile(p + "/a.txt", text, err) && text == odd && sys::readFile(home + "/p/a.txt", text, err) && text == odd);
+    CHECK(sys::saveFile(p + "/new name \u00e4.txt", "x", err) && fileExists(p + "/new name \u00e4.txt") && fileExists(home + "/p/new name \u00e4.txt"));
+    CHECK(sys::makeFolder(p + "/f", err) && !sys::makeFolder(p + "/f", err) && !err.empty() && isDir(p + "/f"));
+    sys::makeFolders(p + "/f/g/h");
+    CHECK(isDir(p + "/f/g/h") && sys::duplicate(p + "/a.txt", p + "/f/c.txt", err) && !sys::duplicate(p + "/a.txt", p + "/f/c.txt", err) && sys::move(p + "/f/c.txt", p + "/f/d.txt", err));
+    CHECK(!fileExists(p + "/f/c.txt") && fileExists(p + "/f/d.txt") && sys::duplicate(p + "/f", p + "/f2", err) && isDir(p + "/f2/g/h"));
+    CHECK(remote::erase(p + "/f", err) && !fileExists(p + "/f") && !fileExists(home + "/p/f") && fileExists(home + "/p/f2/d.txt"));
+    // From here to there and back
+    CHECK(sys::duplicate(home + "/p/f2", p + "/f3", err) && isDir(p + "/f3/g/h") && sys::duplicate(p + "/f3", home + "/back", err) && sys::readFile(home + "/back/d.txt", text, err) && text == odd);
+    CHECK(!sys::move(p + "/a.txt", home + "/a.txt", err) && fileExists(p + "/a.txt"));
+    // What somebody else does there
+    changes = 0;
+    CHECK(listDir(p + "/sub").size() == 1 && sys::here::saveFile(home + "/p/sub/other.txt", "from outside", err));
+    CHECK(pump([&] { return listDir(p + "/sub").size() == 2; }, 5000) && pump([&] { return changes > 0; }, 1000) && sys::readFile(p + "/sub/other.txt", text, err) && text == "from outside");
+    CHECK(sys::here::saveFile(home + "/p/sub/other.txt", "changed", err));
+    CHECK(pump([&] { return sys::readFile(p + "/sub/other.txt", text, err) && text == "changed"; }, 5000));
+    CHECK(sys::here::saveFile(home + "/p/sub/third.txt", "", err) && remote::look(p + "/sub", err) && fileExists(p + "/sub/third.txt"));
+    bool warm = false;
+    const std::string q = remote::outer("box", sys::realPath(home) + "/back");
+    remote::warm({q, q + "/d.txt", q + "/none"}, [&] { warm = true; });
+    CHECK(pump([&] { return warm; }, 5000) && remote::known(q) && remote::known(q + "/d.txt"));
+    std::vector<std::string> files;
+    bool done = false;
+    indexFiles(p, {"f2", "f3"}, [&](auto f) { files = f; done = true; });
+    CHECK(pump([&] { return done; }, 20000) && files.size() == 5 && files[0] == "a.txt" && files[2] == "sub/b.txt");
+
+    // Searching happens over there, in the files of the last list, and finds the same as here
+    auto look = [&](const std::string& root, const std::vector<std::string>& in, const std::string& q, FindOptions opt = {}, std::map<std::string, std::string> open = {}, int limit = 5000) {
+        std::vector<SearchHit> hits;
+        done = false;
+        auto job = searchFiles(root, in, q, opt, [&](auto h, bool all) { hits.insert(hits.end(), h.begin(), h.end()); done = all; }, limit, std::move(open));
+        CHECK(pump([&] { return done; }, 20000));
+        std::sort(hits.begin(), hits.end(), [](auto& a, auto& b) { return std::tie(a.path, a.line, a.start) < std::tie(b.path, b.line, b.start); });
+        std::string r = job->error;
+        for (auto& h : hits) r += h.path + ":" + std::to_string(h.line) + ":" + std::to_string(h.start) + "-" + std::to_string(h.end) + "+" + std::to_string(h.offset) + " " + h.text + "\n";
+        return r;
+    };
+    auto list = [&](const std::vector<std::string>& exclude = {}) { done = false; indexFiles(p + "/many", exclude, [&](auto f) { files = f; done = true; }); CHECK(pump([&] { return done; }, 20000)); return files; };
+    const std::string near = home + "/p/many";
+    CHECK(sys::makeFolder(near, err) && sys::makeFolder(near + "/deep", err));
+    for (int i = 0; i < 300; i++) CHECK(sys::here::saveFile(near + (i % 2 ? "/deep/f" : "/f") + std::to_string(i) + ".txt", "Needle " + std::to_string(i) + "\n" + std::string(100, ' ') + "needles\xff\n" + (i == 7 ? "needle\tn\xc3\xa4hen" : ""), err));
+    CHECK(sys::here::saveFile(near + "/zero.bin", std::string("needle\0", 7), err));
+    CHECK(sys::here::saveFile(near + "/n.ipynb", R"({"cells": [{"cell_type": "code", "id": "a", "metadata": {}, "outputs": [], "source": ["x = 1\n", "needle = 2"]}], "metadata": {}, "nbformat": 4, "nbformat_minor": 5})", err));
+    CHECK(list().size() == 302);
+    for (auto& [q, o] : std::vector<std::pair<std::string, FindOptions>>{{"needle", {}}, {"needle", {true, false, false}}, {"needle", {false, true, false}}, {"N[e]+dle ([0-9]+)$", {true, false, true}}, {"n\xc3\xa4hen", {}}, {"not there", {}}})
+        EQ(look(p + "/many", files, q, o), look(near, files, q, o));
+    CHECK(look(p + "/many", files, "needle").find("n.ipynb:2:0-6+0 needle = 2") != std::string::npos);
+    EQ(look(p + "/many", files, "needle 4", {}, {{"f4.txt", "nothing"}, {"f400.txt", "needle 4"}, {"f2.txt", "a needle 4"}}).substr(0, 25), "deep/f41.txt:0:0-8+0 Need");
+    EQ(look(p + "/many", files, "needle 299", {}, {{"f2.txt", "a needle 299"}}), "deep/f299.txt:0:0-10+0 Needle 299\nf2.txt:0:2-12+0 a needle 299\n");
+    { auto r = look(p + "/many", files, "needle", {}, {{"f2.txt", "needle needle"}}, 50); CHECK(std::count(r.begin(), r.end(), '\n') >= 50 && std::count(r.begin(), r.end(), '\n') < 120); }
+    {
+        bool called = false;
+        auto job = searchFiles(p + "/many", files, "needle", {}, [&](auto, bool) { called = true; });
+        job->stop();
+        pump([] { return false; }, 300);
+        CHECK(!called);
+    }
+    // The list: only what is new comes over
+    CHECK(sys::here::saveFile(near + "/a new.txt", "needle", err) && sys::here::saveFile(near + "/zz.txt", "needle", err));
+    sys::here::removeFile(near + "/f0.txt");
+    list();
+    CHECK(files.size() == 303 && files[0] == "a new.txt" && files.back() == "zz.txt" && std::is_sorted(files.begin(), files.end()) && !std::binary_search(files.begin(), files.end(), std::string("f0.txt")));
+    CHECK(list().size() == 303 && look(p + "/many", files, "needle", {true, true, false}).find("a new.txt:0:0-6") == 0);
+    CHECK(list({"deep"}).size() == 153 && look(p + "/many", files, "Needle 1", {true, false, false}).find("deep") == std::string::npos && list().size() == 303);
+    // Replacing
+    {
+        std::map<std::string, std::vector<SearchHit>> by;
+        std::vector<SearchHit> hits;
+        done = false;
+        searchFiles(p + "/many", files, "Needle 2", {true, false, false}, [&](auto h, bool all) { for (auto& x : h) by[x.path].push_back(x); done = all; });
+        CHECK(pump([&] { return done; }, 9000) && by.size() == 111 - 0);
+        std::vector<FileReplaced> r;
+        done = false;
+        replaceInFiles(p + "/many", by, "Needle 2", {true, false, false}, "Pin 2", [&](auto x) { r = std::move(x); done = true; });
+        CHECK(pump([&] { return done; }, 9000) && r.size() == by.size() && std::all_of(r.begin(), r.end(), [](auto& x) { return x.count == 1 && x.error.empty() && startsWith(x.after, "Pin 2"); }));
+        CHECK(sys::here::readFile(near + "/f2.txt", text, err) && startsWith(text, "Pin 2\n"));
+    }
+
+    // Programs
+    const std::string python = sys::kWindows ? "python" : "python3";
+    auto run = [&](std::vector<std::string> argv, std::string in = "", int ms = 20000) {
+        done = false;
+        int code = 0;
+        runAsync(argv, p + "/sub", in, [&](int c, std::string o) { code = c; text = o; done = true; }, ms, true);
+        CHECK(pump([&] { return done; }, 25000));
+        return code;
+    };
+    CHECK(run({python, "-c", "import sys, os; print(os.path.basename(os.getcwd()), sys.stdin.read(), open(sys.argv[1]).read()); open('made', 'w'); sys.exit(3)", p + "/sub/b.txt"}, "in\xc3\xa4") == 3);
+    EQ(trim(text), "sub in\xc3\xa4 two");
+    CHECK(fileExists(p + "/sub/made"));  // known at once, and not a second later
+    CHECK(run({"VALUE=7", python, "-c", "import os; print(os.environ['VALUE'])"}) == 0 && trim(text) == "7");
+    CHECK(run({"no-such-program"}) == -1 && text.find("not installed") != text.npos);
+    CHECK(run({python, "-c", "import time; time.sleep(30)"}, "", 300) == -2);
+    text.clear();
+    std::mutex lock;
+    int status = -7;
+    auto proc = Process::start({python, "-u", "-c", "import sys\nfor l in sys.stdin: print('got', l.strip())\nsys.exit(0)"}, p, [&](const char* s, size_t n) { std::lock_guard g(lock); text.append(s, n); }, [&](int s) { std::lock_guard g(lock); status = s; }, err);
+    CHECK(proc != nullptr);
+    if (proc) {
+        proc->write("a\n"); proc->write("b\n"); proc->closeInput();
+        CHECK(pump([&] { std::lock_guard g(lock); return status == 0; }, 9000) && text.find("got a") != text.npos && text.find("got b") != text.npos);
+    }
+    CHECK(!Process::start({"no-such-program"}, p, [](const char*, size_t) {}, nullptr, err) && err.find("not installed") != err.npos);
+
+    // A terminal
+    auto t = Terminal::start("", p, 80, 24, err);
+    CHECK(t != nullptr);
+    if (t) {
+        EQ(t->name, shellName());
+        auto shown = [&](const std::string& what) { for (int i = 0; i < t->screen.lineTotal(); i++) if (rowText(t->screen.lineAt(i)).find(what) != std::string::npos) return true; return false; };
+        pump([] { return false; }, 700);
+        t->write("echo in-$((40+2)) 2>&1\r");
+        if (!sys::kWindows) CHECK(pump([&] { return shown("in-42"); }, 9000));
+        CHECK(!t->busy());
+        t->write(python + " -c \"import time; [print('x' * 70) for i in range(60000)]; print('all' + 'done'); time.sleep(2)\"\r");
+        CHECK(pump([&] { return shown("alldone"); }, 30000) && t->busy());  // more than what may be on its way at once
+        t->resize(100, 30);
+        CHECK(pump([&] { return !t->busy(); }, 9000));
+        t->write("exit\r");
+        CHECK(pump([&] { return t->exited; }, 9000));
+        t.reset();
+    }
+
+    // Tools and project files, which are looked for over there: the same answers as here
+    {
+        const std::string q = home + "/q", far = remote::outer("box", q);
+        auto put = [&](const std::string& f, const std::string& t) { sys::here::makeFolders(dirName(q + "/" + f)); CHECK(sys::here::saveFile(q + "/" + f, t, err)); };
+        put("tests/test_a.py", "import unittest\ndef test_one(): pass\nclass TestB(unittest.TestCase):\n    def test_two(self): pass\n");
+        put("tests/other.py", "def test_no(): pass\n");
+        put("skipped/test_c.py", "def test_no(): pass\n");
+        put("out/CMakeCache.txt", "");
+        put("out/CTestTestfile.cmake", "");
+        put("lisp/a.lisp", "(defun area (w) w)\n  (defmacro with-area (x) x)\n");
+        put("lisp/b.lisp", "(defvar *area* 1)\n");
+        put(".venv/pyvenv.cfg", "version = 3.12.1\n");
+        std::string program;
+        if (sys::kWindows) put("out/tool.exe", "x"), program = q + "/out/tool.exe";
+        else { program = q + "/out/tool"; CHECK(sys::here::duplicate(NIB_PROGRAM, program, err)); }
+        auto show = [&](const std::string& root) {
+            std::string r;
+            auto t = findTests(root, {"skipped"});
+            CHECK(t.has_value());
+            if (t) {
+                for (auto& f : t->python) { r += f.path + ":"; for (auto& x : f.tests) r += " " + x.name + "@" + std::to_string(x.line); r += "\n"; }
+                for (auto& b : t->builds) r += b + "\n";
+            }
+            for (auto& x : builtPrograms(root)) r += x + "\n";
+            for (auto& d : lispDefinitions(root, {"lisp/a.lisp", "lisp/b.lisp"}, {{"lisp/b.lisp", "\n(defun new-area () 1)"}}, "area")) r += d.name + " " + d.form + " " + d.path + " " + std::to_string(d.line) + ":" + std::to_string(d.column) + "\n";
+            return r;
+        };
+        done = false;
+        indexFiles(far, {}, [&](auto) { done = true; });
+        CHECK(pump([&] { return done; }, 9000));
+        std::string here = show(q), there = show(far);
+        for (size_t i = 0; (i = there.find("nib-ssh://box", i)) != there.npos;) there.erase(i, 13);
+        auto lines = [](std::string s) { auto v = split(s, '\n'); std::sort(v.begin(), v.end()); return v; };
+        if (lines(here) != lines(there)) printf("here:\n%s\nthere:\n%s\n", here.c_str(), there.c_str());
+        CHECK(lines(here) == lines(there) && here.find("TestB::test_two@3") != here.npos && here.find(nameOf(program) + "\n") != here.npos && here.find("new-area defun lisp/b.lisp 1:7") != here.npos);
+        CHECK(systemOf(far) == sys::kSystem && homeOf(far) == remote::outer("box", remote::about("box").home));
+        CHECK(fileExists(findTool(far, {"no-such-program", python})) && findTool(far, {"no-such-program"}).empty());  // the PATH over there may be another
+        CHECK(toolFor(far, {"/no/such/clangd", "-x"}) == std::vector<std::string>({sys::kWindows ? "/no/such/clangd" : "clangd", "-x"}) && toolFor(q, {"/no/such/clangd"})[0] == "/no/such/clangd");
+        EQ(besides(far, "a/b.py"), far + "/a/b.py");
+        EQ(besides(far, "/a/b.py"), "nib-ssh://box/a/b.py");
+        EQ(besides(far, "C:/a.py"), "nib-ssh://box/C:/a.py");
+        auto env = pythonEnv(far);
+        CHECK(env.version == "3.12" && env.source == far + "/.venv/pyvenv.cfg" && findPython(far, "9.9").empty() && findPython(q, "3.12").empty() == findPython(far, "3.12").empty());
+        std::string work = workFolder(far, "nib-debug");
+        CHECK(remote::is(work) && isDir(work) && sys::here::isAbsolute(remote::inner(work)));
+        CHECK(sys::saveFile(work + "/program", "x", err));
+        dropFolder(work);
+        CHECK(!sys::here::fileInfo(remote::inner(work)));
+        CHECK(toolHint(far, "ruff").empty() == sys::installHint("ruff").empty());
+
+        // Linters. What a file of Lisp does while it is compiled must not reach anything over there
+        if (!sys::kWindows && !findProgram("sbcl").empty() && sys::canConfine()) {
+            std::vector<Diagnostic> got;
+            done = false;
+            lintLisp("sbcl", RES "/lint/lint.lisp", "(eval-when (:compile-toplevel) (with-open-file (s \"" + q + "/broken\" :direction :output) (print 1 s)))\n(defun g () (nope 2))\n", [&](auto d, auto e) { got = d; EQ(e, ""); done = true; }, far + "/a.lisp");
+            CHECK(pump([&] { return done; }, 15000) && !got.empty() && !sys::here::fileInfo(q + "/broken"));
+        }
+        if (!findProgram("chktex").empty()) {
+            size_t n = 0;
+            done = false;
+            lintTex("chktex", "\\section{One\n", [&](auto d, auto e) { n = d.size(); EQ(e, ""); done = true; }, far + "/a.tex");
+            CHECK(pump([&] { return done; }, 15000) && n);
+        }
+        // A language server over there
+        if (!findProgram("clangd").empty()) {
+            put("src/a b.h", "struct Mesh { int sides; };\n");
+            put("src/a.cpp", "");
+            const std::string text = "#include \"a b.h\"\nint main() { Mesh m; int x = \"nib-ssh://box/no\"; }\n", path = far + "/src/a.cpp";
+            Document d;
+            d.setText(text);
+            auto c = std::make_shared<LspClient>("clangd", std::vector<std::string>{"clangd"}, far);
+            std::string said, where;
+            c->onDiagnostics = [&](auto& p, int, auto list) { if (p == path) for (auto& x : parseDiagnostics(d, list, "")) said += x.message; };
+            CHECK(c->start(err));
+            c->openDoc(path, "cpp", text);
+            CHECK(pump([&] { return said.find("annot initialize") != said.npos; }, 25000));
+            c->request("textDocument/definition", Json::object({{"textDocument", Json::object({{"uri", pathToUri(path)}})}, {"position", lspPos(d, {1, 14})}}), [&](const Json& r, const std::string&) { where = uriToPath((r.isArray() ? r.a.empty() ? Json() : r.a[0] : r)["uri"].str("?")); if (where.empty()) where = "?"; });
+            CHECK(pump([&] { return !where.empty(); }, 9000));
+            EQ(where, far + "/src/a b.h");
+            c->shutdown();
+        }
+    }
+
+    // The way there breaks
+    CHECK(list().size() == 303);
+    auto keep = sys::fileInfo(p + "/a.txt");
+    done = false;
+    int code = 0;
+    runAsync({python, "-c", "import time; time.sleep(30)"}, p, "", [&](int c, std::string) { code = c; done = true; }, 60000);
+    CHECK(sys::here::saveFile(home + "/cut", "", err) && pump([&] { return lost == 1 && done; }, 5000) && code == -1);
+    CHECK(remote::state("box") == remote::State::Lost && !sys::saveFile(p + "/a.txt", "", err) && err == "not connected to box");
+    CHECK(keep && fileExists(p + "/a.txt") && listDir(p).size() == 6 && !remote::look(p, err));  // what is known stays
+    CHECK(list().size() == 303 && look(p + "/many", files, "needle") == "not connected to box");
+    asked = 0;
+    CHECK(connect("box", why) && asked == 0 && sys::readFile(p + "/sub/b.txt", text, err) && text == "two");  // the helper is there by now
+    remote::disconnect("box");
+    CHECK(remote::state("box") == remote::State::Off && !fileExists(p));
+
+    // What ssh wants to know
+    reply = "open sesame";
+    CHECK(connect("asks", why) && asked == 1 && question == "me@asks's password: ");
+    remote::disconnect("asks");
+    reply = "wrong";
+    CHECK(!connect("asks", why) && why.find("Permission denied") != why.npos);
+    reply.reset();
+    CHECK(!connect("asks", why));
+    reply = "yes";
+    CHECK(connect("new", why) && question.find("SHA256:abc") != question.npos);
+    remote::disconnect("new");
+    // An ssh that can only ask in a terminal is not left waiting there
+    asked = 0;
+    version = "OpenSSH_for_Windows_8.1p1, LibreSSL 3.0.2";
+    CHECK(!connect("asks", why) && asked == 0 && remote::refused(why) && why.find("older than 8.4") != why.npos);
+    CHECK(connect("box", why));
+    version = "OpenSSH_8.4p1";
+    reply = "open sesame";
+    CHECK(connect("asks", why) && asked == 1);
+    remote::disconnect("asks");
+
+    // After a loss, what was seen stays until there is a new connection, also while one is tried in vain
+    const int before2 = lost;
+    CHECK(isDir(p + "/sub") && sys::saveFile(home + "/down", "x", err) && sys::saveFile(home + "/cut", "", err) && pump([&] { return lost == before2 + 1; }, 9000));
+    quiet = true;
+    CHECK(!connect("box", why) && why.find("refused") != why.npos && !remote::refused(why) && remote::state("box") == remote::State::Lost && remote::known(p + "/sub") && isDir(p + "/sub"));
+    CHECK(sys::saveFile(home + "/down", "", err));
+    bool first = true;  // somebody who asks for it goes before a quiet attempt
+    remote::Options slow;
+    slow.program = "NIB_FAKE_HOME=" + home;
+    slow.arguments = {findProgram(sys::kWindows ? "python" : "python3"), FAKE_SSH};
+    slow.helpers = HELPERS;
+    slow.quiet = true;
+    remote::connect("box", slow, [&](bool y, std::string w) { first = y || !w.empty(); });
+    CHECK(remote::state("box") == remote::State::Connecting && remote::known(p + "/sub"));
+    quiet = false;
+    CHECK(connect("box", why) && !first && remote::state("box") == remote::State::On && !remote::known(p + "/sub") && isDir(p + "/sub"));
+    remote::disconnect("box");
+    CHECK(remote::state("box") == remote::State::Off);
+    // No folder with a question of ssh stays behind
+    std::string left;
+    CHECK(pump([&] {
+        left.clear();
+        for (auto& e : sys::entries(dirName(dir))) if (startsWith(e.name, "nib-ssh-") && !already.count(e.name)) left += " " + e.name;
+        return left.empty();
+    }, 5000));
+    if (!left.empty()) printf("left:%s\n", left.c_str());
+}
+#endif
 // Usage: nib_tests [group...]. Groups are independent, so ctest -j runs them side by side.
 int main(int argc, char** argv) {
 #ifdef SIGPIPE
@@ -2041,9 +2464,13 @@ int main(int argc, char** argv) {
     std::vector<std::string> groups(argv + 1, argv + argc);
     if (groups.empty()) groups = {"unit", "git", "shell", "lisp", "tex", "clangd", "pyright-langserver", "ruff", "bench"};
     for (auto& g : groups) {
-        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testFStrings(); testRandomEdits(); testWrap(); testDiff(); testNotebook(dir); testTabOut(); testFolding(); testSnippets(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); testPatterns(); testGraph(); testMerge(); testInbox(dir); testUnsaved(dir); testReplaceInFiles(dir + "/replace"); testPlugins(dir); testVim(dir); testGuests(dir); }
+        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testRegexThreads(); testFStrings(); testRandomEdits(); testWrap(); testDiff(); testNotebook(dir); testTabOut(); testFolding(); testSnippets(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); testPatterns(); testGraph(); testMerge(); testInbox(dir); testUnsaved(dir); testReplaceInFiles(dir + "/replace"); testPlugins(dir); testVim(dir); testGuests(dir); }
         else if (g == "git") testGit(dir);
         else if (g == "shell") testShell(dir);
+#ifdef HELPERS
+        else if (g == "remote") testRemote(dir);
+        else if (g == "realssh") testRealSsh(dir);
+#endif
         else if (g == "lisp") testLisp();
         else if (g == "tex") testTex();
         else if (g == "formulas") testFormulas();

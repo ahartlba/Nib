@@ -1,6 +1,7 @@
 #pragma once
 #include <ctime>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -50,6 +51,25 @@ bool duplicate(const std::string& from, const std::string& to, std::string& erro
 void removeFile(const std::string& path);
 void removeEmptyFolder(const std::string& path);
 
+// The same for this computer only. The functions above also take paths on another one, see remote.h.
+namespace here {
+std::string realPath(const std::string& path);
+std::optional<FileInfo> fileInfo(const std::string& path);
+std::vector<Entry> entries(const std::string& folder);
+bool readFile(const std::string& path, std::string& out, std::string& error);
+bool saveFile(const std::string& path, const std::string& text, std::string& error);
+bool replaceFile(const std::string& from, const std::string& to);
+bool makeFolder(const std::string& path, std::string& error);
+void makeFolders(const std::string& path);
+bool move(const std::string& from, const std::string& to, std::string& error);
+bool duplicate(const std::string& from, const std::string& to, std::string& error);
+void removeFile(const std::string& path);
+void removeEmptyFolder(const std::string& path);
+bool isAbsolute(const std::string& path);
+bool isRoot(const std::string& folder);
+std::string typed(const std::string& path);
+}
+
 // A regular expression with the system's matcher: extended syntax plus \d \w \s \b. Not safe to share between threads.
 class Regex {
 public:
@@ -71,6 +91,10 @@ void* symbol(void* library, const char* name);
 bool localTime(std::time_t t, std::tm& out);
 // Held until the last copy is gone, also when the process ends in any way. Null while somebody else has it.
 std::shared_ptr<void> lockFile(const std::string& path);
+// Hands a short secret from one program to another on this computer, without a file that holds it. The one who waits calls
+// ready once it listens, and gives up when goOn says no.
+bool hearSecret(const std::string& path, const std::function<void()>& ready, const std::function<bool()>& goOn, std::string& secret);
+bool tellSecret(const std::string& path, const std::string& secret);
 int processId();
 bool processRuns(int id);
 // Makes a program known to every terminal. Says what was done, or why not. Folders: where a link may go, for tests.
