@@ -2337,7 +2337,7 @@ static void testRemote(const std::string& dir) {
         indexFiles(far, {}, [&](auto) { done = true; });
         CHECK(pump([&] { return done; }, 9000));
         std::string here = show(q), there = show(far);
-        for (size_t i = 0; (i = there.find("nib-ssh://box", i)) != there.npos;) there.erase(i, 13);
+        for (size_t i = 0; (i = there.find("nib-ssh://box", i)) != there.npos;) there.erase(i, sys::kWindows ? 14 : 13);  // …/C:/x
         auto lines = [](std::string s) { auto v = split(s, '\n'); std::sort(v.begin(), v.end()); return v; };
         if (lines(here) != lines(there)) printf("here:\n%s\nthere:\n%s\n", here.c_str(), there.c_str());
         CHECK(lines(here) == lines(there) && here.find("TestB::test_two@3") != here.npos && here.find(nameOf(program) + "\n") != here.npos && here.find("new-area defun lisp/b.lisp 1:7") != here.npos);
@@ -2408,6 +2408,8 @@ static void testRemote(const std::string& dir) {
     reply = "open sesame";
     CHECK(connect("asks", why) && asked == 1 && question == "me@asks's password: ");
     remote::disconnect("asks");
+    asked = 0;
+    CHECK(!connect("noshell", why) && asked == 1);  // it is tried once more, as Windows, without asking again
     reply = "wrong";
     CHECK(!connect("asks", why) && why.find("Permission denied") != why.npos);
     reply.reset();

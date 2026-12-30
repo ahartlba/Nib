@@ -90,6 +90,7 @@ struct Link : std::enable_shared_from_this<Link> {
     enum Step { Shell, Want, Sending, Greeting, Talking } step = Shell;
     std::string heard, helper, folder;  // folder: for what ssh says and asks
     std::shared_ptr<Process> ssh;
+    std::map<std::string, std::string> answers, earlier;  // to what ssh asked, until there is a connection. earlier: to the first ssh of two
     About about;
     bool loose = false, windows = false, told = false, old = false;  // loose: README and readme are the same there. old: ssh asks only in terminals
     FrameReader reader;
@@ -360,9 +361,23 @@ void Link::listen() {
                 std::string text, error, file = self->folder + "/" + e.name;
                 if (!sys::here::readFile(file, text, error)) continue;
                 Json j = Json::parse(text);
+                {
+                    // Only the first ssh shows that it is Windows over there. The second one is not told by asking again
+                    std::unique_lock l(self->m);
+                    if (auto a = self->earlier.find(j["text"].str()); a != self->earlier.end()) {
+                        const std::string again = a->second;
+                        self->earlier.erase(a);  // if it asks once more, it was a code that is good for one time
+                        l.unlock();
+                        sys::tellSecret(file.substr(0, file.size() - 4), "+" + again);
+                        continue;
+                    }
+                }
                 Question q{j["confirm"].boolean() ? Question::Confirm : Question::Secret, j["text"].str()};
                 postMain([self, q, file] {
-                    auto reply = [file](std::optional<std::string> a) { sys::tellSecret(file.substr(0, file.size() - 4), a ? "+" + *a : "-"); };
+                    auto reply = [self, q, file](std::optional<std::string> a) {
+                        if (a) { std::lock_guard g(self->m); if (!self->told) self->answers[q.text] = *a; }
+                        sys::tellSecret(file.substr(0, file.size() - 4), a ? "+" + *a : "-");
+                    };
                     if (self->o.question) self->o.question(q, reply); else reply({});
                 });
             }
@@ -379,6 +394,8 @@ void Link::finish(bool ok, const std::string& why) {
         std::scoped_lock g(all, m);
         if (told) return;
         told = true;
+        answers.clear();
+        earlier.clear();
         if (auto it = attempts.find(host); it != attempts.end() && it->second.get() == this) attempts.erase(it);
         if (ok) before = std::exchange(links[host], shared_from_this());
         state = ok ? State::On : State::Off;
@@ -398,7 +415,7 @@ void Link::ended(int status) {
         std::string log, error, said;
         sys::here::readFile(folder + "/log", log, error);
         bool again;
-        { std::lock_guard g(m); again = step == Shell && !own && !told && !o.windows && !windows; if (again) windows = true; }
+        { std::lock_guard g(m); again = step == Shell && !own && !told && !o.windows && !windows; if (again) { windows = true; earlier.swap(answers); } }
         if (again) return begin();
         if (step == Sending || step == Greeting) said = trim(heard);
         for (auto& l : split(log, '\n')) {

@@ -2,7 +2,7 @@
 """Stands in for ssh in the tests: runs the command on this computer, with NIB_FAKE_HOME as the home folder.
 
 The name of the host says what happens: "asks" wants the password "open sesame", "new" asks whether the host is the right one,
-"gone" cannot be reached, and "slow" is 40 ms away in each direction. A file named "cut" in the home folder ends the connection,
+"noshell" wants the password too and has no sh, "gone" cannot be reached, and "slow" is 40 ms away in each direction. A file named "cut" in the home folder ends the connection,
 and while there is something in one named "down", there is no new one.
 """
 import os, queue, subprocess, sys, threading, time
@@ -36,10 +36,14 @@ if os.path.exists(down) and os.path.getsize(down):
     fail(f"ssh: connect to host {host} port 22: Connection refused")
 if host == "gone":
     fail("ssh: Could not resolve hostname gone: nodename nor servname provided, or not known")
-if host == "asks" and ask("me@asks's password: ") != "open sesame":
-    fail("me@asks: Permission denied (publickey,password).")
+if host in ("asks", "noshell") and ask(f"me@{host}'s password: ") != "open sesame":
+    fail(f"me@{host}: Permission denied (publickey,password).")
 if host == "new" and ask("The authenticity of host 'new (10.0.0.1)' can't be established.\nED25519 key fingerprint is SHA256:abc.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ") != "yes":
     fail("Host key verification failed.")
+
+if host == "noshell":
+    print("this computer knows no such command")
+    sys.exit(1)
 
 env = {k: v for k, v in os.environ.items() if not k.startswith(("NIB_", "SSH_"))}
 env.update(HOME=home, USERPROFILE=home, ZDOTDIR=home)
@@ -84,7 +88,10 @@ if slow:
     back.start()
 while child.poll() is None:
     if os.path.exists(os.path.join(home, "cut")):
-        child.kill()
+        if os.name == "nt":  # with the helper, which PowerShell started
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            child.kill()
         os.remove(os.path.join(home, "cut"))
         fail("Connection to box closed by remote host.")
     time.sleep(0.03)

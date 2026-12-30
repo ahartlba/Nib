@@ -906,6 +906,8 @@ def run(nib, name, shots):
                 json.dump({"notebook.python": sys.executable.replace("\\", "/")}, h)
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", proj]
         subprocess.run(git + ["init", "-q", "-b", "main"], check=True)
+        for k, v in (("gc.auto", "0"), ("maintenance.auto", "false")):  # nothing in the background while the folder is copied or removed
+            subprocess.run(git + ["config", k, v], check=True)
         subprocess.run(git + ["config", "core.autocrlf", "false"], check=True)
         subprocess.run(git + ["add", "-A"], check=True)
         subprocess.run(git + ["commit", "-qm", "init"], check=True)
@@ -1055,7 +1057,7 @@ def run(nib, name, shots):
             with open(proj + "/tools/try.py", "w", newline="\n") as h:
                 h.write("import os\n\n\ndef twice(v): return v * 2\nx: int = 'a'\nprint(  twice(x) )\n")
         if name.startswith("ssh"):
-            shutil.copytree(proj, d + "/far/demo", symlinks=True)
+            shutil.copytree(proj, d + "/far/demo", symlinks=True, ignore=shutil.ignore_patterns("*.lock"))
             for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
                 subprocess.run(["git", "-C", d + "/far/demo", "config", k, v], check=True)
             os.makedirs(d + "/cfg", exist_ok=True)
