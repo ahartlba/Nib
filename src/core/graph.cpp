@@ -1,6 +1,7 @@
 #include "graph.h"
 #include <algorithm>
 #include <climits>
+#include <cstdlib>
 #include <unordered_map>
 #include "project.h"
 #include "text.h"

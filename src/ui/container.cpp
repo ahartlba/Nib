@@ -171,7 +171,6 @@ void App::startContainer(const std::string& name, std::function<void(bool)> then
         };
         if (start || made["fresh"].boolean()) each("start", "Running postStartCommand");
         each("attach", "Running postAttachCommand");
-        if (steps.empty()) return then(true);
         runSteps(steps, [this, name, then](bool ok) {
             if (Json m = boxNotes()["made"][name]; ok && m["fresh"].boolean()) { m.set("fresh", false); noteBox("made", name, m); }
             then(ok);

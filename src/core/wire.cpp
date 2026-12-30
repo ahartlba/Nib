@@ -1,4 +1,5 @@
 #include "wire.h"
+#include <cstdint>
 
 static void number(std::string& s, uint32_t n) { for (int i = 0; i < 4; i++) s += (char)(n >> i * 8 & 255); }
 static uint32_t number(const char* p) { uint32_t n = 0; for (int i = 0; i < 4; i++) n |= (uint32_t)(unsigned char)p[i] << i * 8; return n; }

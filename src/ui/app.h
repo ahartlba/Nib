@@ -540,6 +540,8 @@ private:
     void focusEditor() { if (!pal_.open) focus_ = Focus::Editor; }  // for what arrives late: an open palette keeps the keys
     void tabMenu(int pane, int tab);
     std::string tabName(const Editor& e) const;
+    std::string terminalName(int i) const;
+    void followTerminal();
     void refreshTree();
     void activateTree(int row);
 

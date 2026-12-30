@@ -26,5 +26,7 @@ public:
     static bool alive(const std::string& folder);
     static std::string post(const std::string& folder, const Request& q, std::string& error);  // the file without its ending, or ""
 private:
+    void remove(const std::string& file);
     std::string folder_;
+    std::vector<std::string> gone_;  // files that could not be removed yet
 };

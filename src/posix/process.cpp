@@ -25,9 +25,10 @@ static std::string searchPath() {
     std::string home = h ? h : "", r = p ? p : "/usr/bin:/bin";
 #ifdef __APPLE__
     for (std::string d : {std::string("/opt/homebrew/bin"), std::string("/usr/local/bin"), std::string("/Library/TeX/texbin"), home + "/.local/bin", home + "/.cargo/bin", std::string("/opt/homebrew/opt/llvm/bin"), std::string("/usr/local/opt/llvm/bin"),
-                          std::string("/Library/Developer/CommandLineTools/usr/bin"), std::string("/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin")})
+                          std::string("/Library/Developer/CommandLineTools/usr/bin"), std::string("/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin"),
+                          home + "/.docker/bin", std::string("/Applications/Docker.app/Contents/Resources/bin"), home + "/.orbstack/bin", home + "/.rd/bin", std::string("/opt/podman/bin")})
 #else
-    for (std::string d : {home + "/.local/bin", home + "/.cargo/bin", home + "/.npm-global/bin", std::string("/usr/local/bin"), std::string("/usr/bin"), std::string("/bin"), std::string("/snap/bin")})
+    for (std::string d : {home + "/.local/bin", home + "/.cargo/bin", home + "/.npm-global/bin", std::string("/usr/local/bin"), std::string("/usr/bin"), std::string("/bin"), std::string("/snap/bin"), home + "/.docker/bin", home + "/.rd/bin"})
 #endif
         if ((":" + r + ":").find(":" + d + ":") == std::string::npos) r += ":" + d;
     return r;

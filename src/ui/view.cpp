@@ -1194,14 +1194,14 @@ void App::drawTerminal(Canvas& c, Dock dock) {
         auto& tb = term_.tabs[i];
         term_.active = i;
         focus_ = Focus::Terminal;
-        grab(m, tb.t->screen.title.empty() ? tb.t->name : tb.t->screen.title, nullptr, "", nullptr);
+        grab(m, terminalName(i), nullptr, "", nullptr);
         dnd_.term = tb.t;
         dnd_.all = all;
     };
     hot({b.x, b.y, b.w, 38}, [take, front](const Mouse& m) { take(m, front, true); }, false);
     for (int i = 0; i < (int)term_.tabs.size(); i++) {
         if (term_.tabs[i].dock != dock) continue;
-        std::string n = term_.tabs[i].t->screen.title.empty() ? term_.tabs[i].t->name : term_.tabs[i].t->screen.title;
+        std::string n = terminalName(i);
         n = fit(c, fontUi_, n, 180);
         float w = c.measure(fontUi_, n) + 38;
         if (tx + w > b.right() - 70) break;

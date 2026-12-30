@@ -376,6 +376,7 @@ void App::openFolder(const std::string& raw, bool ready) {
         reindex();
     }
     if (path == root_) { sideOn_.clear(); tree_.open = true; refreshTree(); return; }
+    const bool moved = remote::host(path) != remote::host(root_);
     if (!root_.empty()) {
         for (auto& d : docs()) if (!confirmClose(*d)) return;
         layouts_[root_] = layout();
@@ -427,6 +428,7 @@ void App::openFolder(const std::string& raw, bool ready) {
     search_.stale = true;  // repeated once the files here are known
     focus_ = Focus::Editor;
     updateTitle();
+    if (moved && term_.open && docked()) followTerminal();
     offerContainer();
     touch();
 }
@@ -775,10 +777,10 @@ void App::reindex() {
         if (root != root_) return reindex();
         const bool news = files_.empty() || f != files_;
         files_ = std::move(f);
+        if (indexAgain_) reindex();  // before the search, which then knows that more may come
         if (search_.stale && news) startSearch(true);
         if (pal_.open && pal_.mode == PMode::Files) refreshPalette();
         touch();
-        if (indexAgain_) reindex();
     });
 }
 
@@ -1079,8 +1081,9 @@ void App::startSearch(bool again) {
     if (std::string err = Finder(q, search_.opt).error; !err.empty()) { search_.hits.clear(); search_.running = false; search_.title = err; return touch(); }
     if (std::string why; remote::is(root_) && !remote::answers(remote::host(root_), why)) { search_.hits.clear(); search_.running = false; search_.title = why; return touch(); }
     search_.running = true;
-    platform_.after(140, [this, gen, q, a = alive()] {
+    platform_.after(140, [this, gen, q, again, a = alive()] {
         if (a.expired() || gen != search_.gen) return;
+        if (!again) { search_.stale = true; reindex(); }  // files can have come since the search was opened
         search_.hits.clear();
         search_.asked = q;
         search_.askedOpt = search_.opt;
@@ -1337,7 +1340,28 @@ void App::settleFocus() {
     }
     if (auto* t = pane().terminal(); t && focus_ == Focus::Editor) { focus_ = Focus::Terminal; term_.active = terminalIndex(t); }
 }
-std::string App::tabName(const Editor& e) const { return !e.term ? e.doc->name() : e.term->screen.title.empty() ? e.term->name : e.term->screen.title; }
+std::string App::tabName(const Editor& e) const { return !e.term ? e.doc->name() : terminalName(terminalIndex(e.term.get())); }
+// With where it runs, if that is not where the open folder is
+std::string App::terminalName(int i) const {
+    if (i < 0) return "";
+    auto& v = term_.tabs[i];
+    const std::string n = v.t->screen.title.empty() ? v.t->name : v.t->screen.title;
+    return v.host == remote::host(root_) ? n : n + (v.host.empty() ? " (this computer)" : " (" + remote::shown(v.host) + ")");
+}
+// The panel shows a terminal of the computer or container the folder is on. Those of others go on in their tabs.
+void App::followTerminal() {
+    const std::string here = remote::host(root_);
+    Dock dock = Dock::Bottom;
+    int found = -1;
+    for (int i = 0; i < (int)term_.tabs.size(); i++) {
+        auto& v = term_.tabs[i];
+        if (v.dock == Dock::Pane) continue;
+        dock = v.dock;
+        if (v.host == here && (found < 0 || i == term_.active)) found = i;
+    }
+    if (found < 0) found = startTerminal(dock);
+    if (found >= 0) term_.active = found;
+}
 void App::closeTerminal(int i) {
     if (i < 0 || i >= (int)term_.tabs.size()) return;
     Dock dock = term_.tabs[i].dock;
@@ -1393,7 +1417,7 @@ void App::toggleTerminal() {
     } else {
         problems_.open = false;
         if (!docked()) { newTerminal(); return; }
-        if (auto* v = term(); !v || v->dock == Dock::Pane) for (int i = 0; i < (int)term_.tabs.size(); i++) if (term_.tabs[i].dock != Dock::Pane) term_.active = i;
+        followTerminal();
         term_.open = true;
         focus_ = Focus::Terminal;
     }

@@ -5,10 +5,17 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
+#include <filesystem>
+#include <fstream>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <thread>
+#ifdef __APPLE__
+#include <sys/stat.h>
+#endif
 #include "inbox.h"
 #include "config.h"
 #include "editor.h"
@@ -1294,6 +1301,28 @@ static void testInbox(const std::string& dir) {
         got = box.take();
         CHECK(got.size() == 1 && got[0].second.paths.empty() && box.take().empty());
     }
+    {  // something holds the request, like a virus scanner on Windows. It counts once, and the sender still waits
+        Inbox box(state);
+        const std::string held = Inbox::post(box.folder(), {{"/e"}, true, false}, err);
+#ifdef _WIN32
+        auto hold = std::make_unique<std::ifstream>(std::filesystem::path(held + ".json"));
+#elif defined(__APPLE__)
+        chflags((held + ".json").c_str(), UF_IMMUTABLE);
+#endif
+        auto got = box.take();
+        CHECK(got.size() == 1 && got[0].second.wait && fileExists(held + ".open"));
+        CHECK(box.take().empty());
+#ifdef _WIN32
+        CHECK(fileExists(held + ".json"));
+        hold.reset();
+#elif defined(__APPLE__)
+        CHECK(fileExists(held + ".json"));
+        chflags((held + ".json").c_str(), 0);
+#endif
+        CHECK(box.take().empty() && !fileExists(held + ".json") && fileExists(held + ".open"));
+        if (!got.empty()) box.done(got[0].first);
+        CHECK(!fileExists(held + ".open"));
+    }
     CHECK(Inbox::all(state).empty() && sys::entries(state + "/windows").empty());
     if (sys::kWindows) return;
     // The link for other terminals: made, renewed, and never in place of something else
@@ -2102,6 +2131,16 @@ static void testDevbox(const std::string& dir) {
     for (std::string h : {"container=web", "container=a.b_c-1"}) CHECK(remote::validHost(h) && remote::container(h) == remote::shown(h));
     for (std::string h : {"container=", "container=-x", "container=a b", "container=a/b", "container=a;b"}) CHECK(!remote::validHost(h));
     CHECK(remote::container("me@box").empty() && remote::shown("me@box") == "me@box");
+#ifndef _WIN32
+    // Docker Desktop is only on the path of terminals. Apps that the Finder starts have to know where it is
+    const std::string home = getenv("HOME") ? getenv("HOME") : "", bin = dir + "/.docker/bin";
+    std::filesystem::create_directories(bin);
+    CHECK(sys::saveFile(bin + "/nib-docker", "#!/bin/sh\n", err));
+    std::filesystem::permissions(bin + "/nib-docker", std::filesystem::perms::owner_all);
+    setenv("HOME", dir.c_str(), 1);
+    EQ(findProgram("nib-docker"), bin + "/nib-docker");
+    setenv("HOME", home.c_str(), 1);
+#endif
 }
 #ifdef HELPERS
 static void testRemotePaths() {

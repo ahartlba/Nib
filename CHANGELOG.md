@@ -18,6 +18,9 @@
 - Plots further down a notebook no longer stay blank when they are scrolled to, and plots on the screen no longer flash after a while in another app
 - Search patterns such as `[\]x]` find what they should on macOS
 - New files are found by search and quick open also when they appear while the folder is being read
+- The search finds files that appeared after it was opened
+- Docker is found when Nib is started from the Finder
+- The terminal panel follows the folder: on another computer or in a container it shows a terminal from there, and tabs say where the others run
 - Leaving Nib while it connects over SSH no longer leaves an empty folder among the temporary files
 - Completion for C and C++ no longer stays with plain words when clangd takes long to start
 - Searching in files with a pattern no longer misses a result now and then on macOS

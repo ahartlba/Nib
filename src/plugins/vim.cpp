@@ -2,6 +2,7 @@
 // each after everything the last one led to is done, so what this reads of a file is always how it is now.
 // A command makes at most one edit. What needs Nib to do something first continues with a step of its own, see "feed".
 #include <algorithm>
+#include <cstdlib>
 #include <deque>
 #include <set>
 #include "../core/editor.h"

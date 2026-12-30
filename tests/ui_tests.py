@@ -592,6 +592,9 @@ S = {
     # Files that come while the folder is being read, which takes long
     "searchlate": ("notes/a.txt", [], [
         ["until", "\"status\": \"main", 8000], ["wait", 1000], ["write", "notes/late.txt", "zig\n"], ["key", "shift+cmd+f"], ["write", "notes/later.txt", "zig\n"], ["text", "zig"], ["until", "\"hits\": 2", 8000]]),
+    # A file that comes between opening the search and typing
+    "searchnew": ("notes/a.txt", [], [
+        ["until", "\"status\": \"main", 8000], ["key", "shift+cmd+f"], ["wait", 1500], ["write", "notes/later.txt", "zig\n"], ["text", "zig"], ["until", "\"hits\": 1", 8000]]),
     "wrap": ("notes/a.txt", [], [
         ["write", "long.txt", LONG], ["open", "long.txt"], ["wait", 200], ["expect", "rows", 6], ["key", "alt+z"], ["wait", 200], ["expect", "rows", 16], ["shot", "wrap"],
         # Up, down, Home and End go by what is seen
@@ -623,11 +626,11 @@ S["ssh"] = (M, [], [
     ["key", "cmd+b"], ["run", "remote.connect"], ["until", "choose a host, or type user@host", 500], ["text", "me@box"], ["until", "\"Connect to me@box\"", 500], ["shot", "ssh-host"], ["answer", 1], ["key", "enter"], ["wait", 1500],
     ["answer", 0], ["run", "remote.connect"], ["text", "me@box"], ["key", "enter"], ["until", "Folder on me@box: ", 20000], ["until", "\"demo\"", 100], ["shot", "ssh-folder"], ["text", "demo"], ["key", "enter"], ["until", "/far/demo\"", 3000], ["key", "enter"],
     ["until", "me@box on", 5000], ["run", "workbench.view.explorer"], ["until", "\"README.md\"", 3000], ["shot", "ssh-tree"],
-    ["key", "cmd+p"], ["text", "main.cpp"], ["until", "\"main.cpp\"", 5000], ["key", "enter"], ["until", "int twice(int value)", 3000], ["text", "// from afar\n"], ["expect", "dirty", True], ["key", "cmd+s"], ["until", "\"dirty\": false", 3000], ["until", "\"git\": \"A-", 8000],
+    ["key", "cmd+p"], ["text", "main.cpp"], ["until", "\"palette\": [\n  \"main.cpp\"", 5000], ["key", "enter"], ["until", "int twice(int value)", 3000], ["text", "// from afar\n"], ["expect", "dirty", True], ["key", "cmd+s"], ["until", "\"dirty\": false", 3000], ["until", "\"git\": \"A-", 8000],
     ["far", "src/main.cpp", "// changed over there\n"], ["until", "// changed over there", 8000],
     ["far", "new.txt", "x"], ["until", "\"new.txt\"", 6000],
     ["key", "cmd+j"], ["wait", 1500], ["text", "echo $((6*7))-$PWD"], ["key", "enter"], ["until", "far/demo", 8000], ["shot", "ssh-terminal"], ["key", "cmd+j"],
-    ["key", "cmd+p"], ["text", "steps.py"], ["until", "\"steps.py\"", 3000], ["key", "enter"], ["until", "class Step", 3000], ["key", "cmd+end"], ["text", "print('sum', 40 + 2)\n"], ["key", "cmd+p"], ["text", "/run"], ["key", "enter"], ["until", "sum 42", 15000], ["expect", "dirty", False], ["shot", "ssh-run"],
+    ["key", "cmd+p"], ["text", "steps.py"], ["until", "\"palette\": [\n  \"steps.py\"", 3000], ["key", "enter"], ["until", "class Step", 3000], ["key", "cmd+end"], ["text", "print('sum', 40 + 2)\n"], ["key", "cmd+p"], ["text", "/run"], ["key", "enter"], ["until", "sum 42", 15000], ["expect", "dirty", False], ["shot", "ssh-run"],
     ["run", "workbench.view.testing.focus"], ["text", "# more\n"], ["far", "../cut", ""], ["until", "The connection to me@box is gone", 9000], ["key", "cmd+s"], ["until", "not connected", 1000], ["run", "remote.reconnect"], ["until", "me@box on", 20000], ["key", "cmd+s"], ["until", "\"dirty\": false", 3000], ["expect", "file", "steps.py"],
     ["run", "remote.disconnect"], ["wait", 200], ["expect", "tabs", 0], ["shot", "ssh-off"]])
 # Containers: one that is there, and the one a project describes. The stand-in for Docker runs things on this computer
@@ -635,16 +638,22 @@ S["boxattach"] = (M, [], [
     ["key", "cmd+b"], ["run", "container.attach"], ["until", "Attach to a container", 9000], ["expect", "palette", ["web", "old"]], ["shot", "box-choose"], ["answer", 1], ["key", "enter"], ["wait", 1500], ["expect", "palette", []],
     ["answer", 0], ["run", "container.attach"], ["until", "Attach to a container", 9000], ["text", "old"], ["key", "enter"], ["until", "Folder on old: ", 20000], ["text", "demo"], ["key", "enter"], ["until", "/far/demo\"", 3000], ["key", "enter"], ["until", "container=old on", 5000],
     ["run", "workbench.view.explorer"], ["until", "\"README.md\"", 3000], ["shot", "box-tree"], ["run", "container.local"], ["until", "is not one of this computer in a container", 500],
-    ["key", "cmd+p"], ["text", "main.cpp"], ["until", "\"main.cpp\"", 5000], ["key", "enter"], ["until", "int twice(int value)", 3000], ["text", "// in here\n"], ["key", "cmd+s"], ["until", "\"dirty\": false", 3000],
+    ["key", "cmd+p"], ["text", "main.cpp"], ["until", "\"palette\": [\n  \"main.cpp\"", 5000], ["key", "enter"], ["until", "int twice(int value)", 3000], ["text", "// in here\n"], ["key", "cmd+s"], ["until", "\"dirty\": false", 3000],
     ["run", "container.stop"], ["until", "Stopped old", 9000], ["expect", "tabs", 0]])
 S["boxproject"] = (M, [], [
     ["until", "This folder has a dev container", 3000], ["wait", 300], ["answer", 1], ["run", "container.reopen"], ["until", "Runs in the container:\\necho once for $BOX_USER >> made.txt\\necho started $MORE >> made.txt\\n", 500], ["until", "is made from made, and can change the files in", 500], ["wait", 300],
     ["answer", 0], ["run", "container.reopen"], ["until", " on\"", 30000], ["until", "\"README.md\"", 5000], ["shot", "box-project"],
-    ["key", "cmd+p"], ["text", "made.txt"], ["until", "\"made.txt\"", 5000], ["key", "enter"], ["until", "once for dev\\nstarted 34\\n", 3000],
-    ["key", "cmd+p"], ["text", "steps.py"], ["until", "\"steps.py\"", 3000], ["key", "enter"], ["until", "class Step", 3000], ["key", "cmd+end"], ["text", "import os; print('in', os.environ['BOX_USER'])\n"], ["key", "cmd+p"], ["text", "/run"], ["key", "enter"], ["until", "in dev", 15000], ["shot", "box-run"],
+    ["key", "cmd+p"], ["text", "made.txt"], ["until", "\"palette\": [\n  \"made.txt\"", 5000], ["key", "enter"], ["until", "once for dev\\nstarted 34\\n", 3000],
+    ["key", "cmd+p"], ["text", "steps.py"], ["until", "\"palette\": [\n  \"steps.py\"", 3000], ["key", "enter"], ["until", "class Step", 3000], ["key", "cmd+end"], ["text", "import os; print('in', os.environ['BOX_USER'])\n"], ["key", "cmd+p"], ["text", "/run"], ["key", "enter"], ["until", "in dev", 15000], ["shot", "box-run"],
     ["far", "../cut", ""], ["until", "is gone", 9000], ["until", " on\"", 20000],
     ["run", "container.rebuild"], ["until", " on\"", 30000], ["wait", 1500], ["until", " on\"", 20000],
     ["run", "container.local"], ["wait", 300], ["until", "\"status\": \"main", 5000], ["run", "container.reopen"], ["until", " on\"", 20000]])
+# A terminal that was open before stays on this computer, and the panel shows one in the container
+S["boxterminal"] = (M, [], [
+    ["key", "cmd+j"], ["wait", 1200], ["text", "echo $((6*7))-$BOX_USER-here"], ["key", "enter"], ["until", "42--here\\n", 9000],
+    ["answer", 0], ["run", "container.reopen"], ["until", " on\"", 30000], ["expect", "terminals", "2 bottom 288"], ["wait", 1200], ["shot", "box-terminals"],
+    ["key", "cmd+j"], ["key", "cmd+j"], ["expect", "terminals", "2 bottom 288"], ["text", "echo $((6*7))-$BOX_USER-there"], ["key", "enter"], ["until", "42-dev-there\\n", 9000],
+    ["key", "cmd+j"], ["run", "container.local"], ["wait", 300], ["key", "cmd+j"], ["until", "42--here\\n", 1000], ["expect", "terminals", "2 bottom 288"]])
 S["boxfails"] = (M, [], [
     ["answer", 0], ["wait", 300], ["run", "container.reopen"], ["until", "Building the image did not work: ERROR: failed to build: no such thing", 20000], ["shot", "box-fails"], ["run", "container.log"], ["until", "Step 1/2 : FROM debian", 3000], ["expect", "file", "container.log"],
     ["write", ".devcontainer/Dockerfile", "FROM debian\n"], ["run", "container.reopen"], ["until", " on\"", 30000]])
@@ -652,7 +661,7 @@ S["boxnew"] = (M, [], [
     ["answer", 0], ["run", "container.reopen"], ["until", "Which image is the container made from?", 9000], ["shot", "box-image"], ["text", "far"], ["until", "\"Use far\"", 500], ["key", "enter"], ["until", "devcontainer.json", 3000], ["expect", "file", "devcontainer.json"]])
 # With the real Docker, only where NIB_DOCKER_IMAGE names an image: built from a Dockerfile, and as a service of Compose
 REAL = [["until", "This folder has a dev container", 3000], ["wait", 300], ["answer", 0], ["run", "container.reopen"], ["until", " on\"", 100000], ["until", "\"README.md\"", 9000],
-    ["key", "cmd+p"], ["text", "made.txt"], ["until", "\"made.txt\"", 9000], ["key", "enter"], ["until", "built\\nLinux\\n", 5000], ["key", "cmd+end"], ["text", "from nib\n"], ["key", "cmd+s"], ["until", "\"dirty\": false", 5000],
+    ["key", "cmd+p"], ["text", "made.txt"], ["until", "\"palette\": [\n  \"made.txt\"", 9000], ["key", "enter"], ["until", "built\\nLinux\\n", 5000], ["key", "cmd+end"], ["text", "from nib\n"], ["key", "cmd+s"], ["until", "\"dirty\": false", 5000],
     ["key", "cmd+j"], ["wait", 1500], ["text", "echo $((6*7))-$(uname) && cat made.txt"], ["key", "enter"], ["until", "42-Linux\\n", 9000], ["until", "from nib\\n", 1000], ["shot", "box-real"], ["key", "cmd+j"],
     ["key", "shift+cmd+f"], ["text", "from nib"], ["until", "\"hits\": 1", 9000], ["key", "escape"], ["write", "outside.txt", "x"], ["until", "\"outside.txt\"", 9000]]
 S["boxreal"] = (M, [], REAL + [["run", "container.rebuild"], ["until", "\"remote\": \"container=", 1000], ["until", "Building the image", 9000], ["until", " on\"", 100000], ["wait", 1500], ["until", " on\"", 100000], ["run", "container.stop"], ["until", "Stopped nib-demo", 30000]])
@@ -661,7 +670,7 @@ S["boxcompose"] = (M, [], REAL + [["run", "container.stop"], ["until", "Stopped 
 S["sshlost"] = (M, [], [
     ["answer", 0], ["run", "remote.connect"], ["text", "asks"], ["key", "enter"], ["until", "me@asks's password:", 20000], ["key", "escape"], ["wait", 800],
     ["run", "remote.connect"], ["text", "asks"], ["key", "enter"], ["until", "me@asks's password:", 20000], ["text", "open sesame"], ["shot", "ssh-password"], ["key", "enter"], ["until", "Folder on asks: ", 20000], ["text", "demo"], ["key", "enter"], ["until", "/far/demo\"", 3000], ["key", "enter"], ["until", "asks on", 5000],
-    ["key", "cmd+p"], ["text", "main.cpp"], ["until", "\"main.cpp\"", 5000], ["key", "enter"], ["until", "int twice(int value)", 3000], ["text", "// kept\n"], ["far", "../cut", ""], ["until", "The connection to asks is gone", 9000], ["key", "cmd+s"], ["until", "Cannot save main.cpp: not connected", 1000], ["expect", "dirty", True], ["shot", "ssh-lost"],
+    ["key", "cmd+p"], ["text", "main.cpp"], ["until", "\"palette\": [\n  \"main.cpp\"", 5000], ["key", "enter"], ["until", "int twice(int value)", 3000], ["text", "// kept\n"], ["far", "../cut", ""], ["until", "The connection to asks is gone", 9000], ["key", "cmd+s"], ["until", "Cannot save main.cpp: not connected", 1000], ["expect", "dirty", True], ["shot", "ssh-lost"],
     ["until", "cannot connect to asks again without asking you", 9000], ["expect", "palette", []], ["expect", "dirty", True], ["wait", 1500], ["crash"]])
 # Git, files and pictures on one that is 40 ms away
 S["sshgit"] = (M, [], [
@@ -729,6 +738,7 @@ MAC_ONLY = {"lisp", "latex", "texpreview", "notebookmaths", "notebookmathsmd"} |
 NEEDS = {"debuglldb": "c++", "lisp": "sbcl", "latex": "chktex", "texpairs": "digestif", "texpreview": "pdflatex", "notebookmaths": "pdflatex", "notebookmathsmd": "pdflatex"}
 # Steps that differ, by scenario: what is there, what takes its place.
 INSTEAD = {
+    "boxterminal": [(["text", "echo $((6*7))-$BOX_USER-here"], [["text", "echo \"$(6*7)-$env:BOX_USER-here\""]]), (["text", "echo $((6*7))-$BOX_USER-there"], [["text", "echo \"$(6*7)-$env:BOX_USER-there\""]])],
     "ssh": [(["text", "echo $((6*7))-$PWD"], [["text", "echo \"$(6*7)-$PWD\""]]), (["until", "far/demo", 8000], [["until", "42-C:" if WINDOWS else "far/demo", 26000]])],
     "typing": [(["key", "ctrl+k"], [])],
     "filepick": [(["key", "shift+alt+cmd+c"], [["key", "ctrl+shift+alt+c"]])],
@@ -1108,7 +1118,7 @@ def run(nib, name, shots):
                             ("compose.yml", "services:\n  app:\n    build: {context: ., dockerfile: Dockerfile}\n    volumes: ['..:/work']\n")):
                 with open(f"{proj}/.devcontainer/{n}", "w") as h:
                     h.write(text)
-        if name == "boxproject":
+        if name in ("boxproject", "boxterminal"):
             os.makedirs(proj + "/.devcontainer")
             with open(proj + "/.devcontainer/devcontainer.json", "w") as h:
                 json.dump({"name": "Demo", "image": "made", "workspaceFolder": d.replace("\\", "/") + "/far/demo", "postCreateCommand": "echo once for $BOX_USER >> made.txt", "postStartCommand": "echo started $MORE >> made.txt"}, h)
@@ -1166,12 +1176,13 @@ def run(nib, name, shots):
             with open(script, "w") as h:
                 json.dump(prepare(for_ctrl(name, AGAIN[name]) if CTRL else AGAIN[name]), h)
             r = subprocess.run(args[:-2], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60 if SLOW else 30, env=env, stdin=subprocess.DEVNULL)
-        return r.returncode == 0 and "script ok" in r.stdout, f"exit code {r.returncode:#x}\n" + (r.stdout + r.stderr)[-int(os.environ.get("NIB_TAIL", 3500)):], time.time() - began
+        first = "".join(l + "\n" for l in r.stdout.splitlines() if l.startswith(("TIMEOUT", "step ")))[:1500]  # the end alone does not say how it began
+        return r.returncode == 0 and "script ok" in r.stdout, f"exit code {r.returncode:#x}\n{first}----\n" + (r.stdout + r.stderr)[-int(os.environ.get("NIB_TAIL", 3500)):], time.time() - began
     except subprocess.TimeoutExpired as e:
         return False, "timed out\n" + str(e.stdout)[-1500:], 55
     finally:
         if name in ("boxreal", "boxcompose"):  # only what belongs to this folder
-            mine = subprocess.run(["docker", "ps", "-aq", "--filter", f"label=dev.nib.folder={proj}", "--format", "{{.Names}}"], capture_output=True, text=True).stdout.split()
+            mine = subprocess.run(["docker", "ps", "-a", "--filter", f"label=dev.nib.folder={proj}", "--format", "{{.Names}}"], capture_output=True, text=True).stdout.split()
             for n in mine:
                 subprocess.run(["docker", "rm", "-f", n], capture_output=True)
                 subprocess.run(["docker", "network", "rm", n + "_default"], capture_output=True)

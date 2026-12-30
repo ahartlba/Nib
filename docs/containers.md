@@ -39,6 +39,7 @@ Nib does not know `features`, the ports of other services, and what stands in `c
 
 ## Good to know
 
+- Terminals that were open before go on on your computer. Their tabs say so, and the panel shows one in the container.
 - On Linux, files that programs in the container write belong to the user in there, often `root`. `remoteUser` changes that.
 - Folders on another computer cannot be opened in a container there.
 - `containers.arguments` goes before every command, for example `["--context", "work"]`. Both settings are only read from your own settings, never from a project.

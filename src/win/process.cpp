@@ -20,7 +20,7 @@ static std::vector<std::string> searchPath() {
     for (auto& d : split(variable(L"PATH"), ';')) { std::erase(d, '"'); add(d); }
     // Installers often change the path only for programs started later.
     std::string files = variable(L"ProgramFiles"), local = variable(L"LOCALAPPDATA"), home = sys::home();
-    for (auto& d : {files + "/Git/cmd", files + "/LLVM/bin", files + "/Steel Bank Common Lisp", files + "/MiKTeX/miktex/bin/x64", files + "/nodejs", local + "/Programs/MiKTeX/miktex/bin/x64", local + "/Microsoft/WinGet/Links", variable(L"APPDATA") + "/npm", home + "/.local/bin", home + "/.cargo/bin"})
+    for (auto& d : {files + "/Git/cmd", files + "/LLVM/bin", files + "/Steel Bank Common Lisp", files + "/MiKTeX/miktex/bin/x64", files + "/nodejs", files + "/Docker/Docker/resources/bin", local + "/Programs/MiKTeX/miktex/bin/x64", local + "/Microsoft/WinGet/Links", variable(L"APPDATA") + "/npm", home + "/.local/bin", home + "/.cargo/bin"})
         if (isDir(sys::typed(d))) add(d);
     return r;
 }
