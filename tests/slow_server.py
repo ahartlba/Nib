@@ -3,7 +3,7 @@ import json
 import sys
 
 read, write = sys.stdin.buffer, sys.stdout.buffer
-asked = 0
+asked, late = 0, int(sys.argv[1]) if len(sys.argv) > 1 else 0  # so many more guesses
 while True:
     size = 0
     while line := read.readline().strip():
@@ -23,8 +23,9 @@ while True:
         asked += 1
         # Names the index knows, with and without plain words, then the members.
         guesses = {1: [("Mesh", 7), ("main", 3), ("value", 1)], 2: [("Mesh", 7), ("twice", 3)]}
-        names = guesses.get(asked, [("sides", 5), ("size", 2)])
-        result = {"isIncomplete": asked in guesses, "items": [{"label": n, "kind": k} for n, k in names]}
+        guess = 1 if asked <= late else asked - late
+        names = guesses.get(guess, [("sides", 5), ("size", 2)])
+        result = {"isIncomplete": guess in guesses, "items": [{"label": n, "kind": k} for n, k in names]}
     body = json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result}).encode()
     write.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
     write.flush()

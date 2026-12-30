@@ -762,17 +762,21 @@ void App::dropFiles(const std::vector<std::string>& paths, const Mouse& m) {
     touch();
 }
 void App::reindex() {
-    if (root_.empty() || indexing_) return;
+    if (root_.empty()) return;
+    if (indexing_) { indexAgain_ = true; return; }
     indexing_ = true;
+    indexAgain_ = false;
     std::string root = root_;
     indexFiles(root_, config_.settings.exclude, [this, root, a = alive()](auto f) {
         if (a.expired()) return;
         indexing_ = false;
         if (root != root_) return reindex();
+        const bool news = files_.empty() || f != files_;
         files_ = std::move(f);
-        if (search_.stale) startSearch();
+        if (search_.stale && news) startSearch(true);
         if (pal_.open && pal_.mode == PMode::Files) refreshPalette();
         touch();
+        if (indexAgain_) reindex();
     });
 }
 
@@ -1064,7 +1068,7 @@ void App::updateFind(bool jump) {
 }
 void App::startSearch(bool again) {
     int gen = ++search_.gen;
-    search_.stale = indexing_ && files_.empty();  // typed before the files are known: repeated then
+    search_.stale = indexing_;  // repeated if that finds other files
     if (search_.job) search_.job->stop();
     std::string q = search_.query->doc->text();
     if (!again) { search_.sel = 0; search_.scroll = 0; search_.note.clear(); search_.dropped.clear(); }

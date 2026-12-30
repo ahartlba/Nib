@@ -764,6 +764,10 @@ void App::askSuggestions(int attempt, int waited) {
         auto isMember = [](const SItem& i) { return i.kind == 2 || i.kind == 4 || i.kind == 5 || i.kind == 10 || i.kind == 24; };
         bool guess = d->lang->family == Lang::CLike && (v.empty() || std::any_of(v.begin(), v.end(), [](const SItem& i) { return i.kind == 1; }) || (r["isIncomplete"].boolean() && member && std::none_of(v.begin(), v.end(), isMember)));
         if (guess && attempt < 60) return again();
+        if (attempt > 60 && (guess || sug_.moved)) {  // the plain words are there already, and maybe one is being chosen
+            if (guess && attempt < 240) again();
+            return;
+        }
         std::set<std::string> have;
         for (auto& i : v) have.insert(i.insert);
         // Server results replace plain words, except keywords.
@@ -771,6 +775,7 @@ void App::askSuggestions(int attempt, int waited) {
         sug_.all = std::move(v);
         filterSuggestions();
         if (sug_.shown.empty() && sug_.open) { if (sug_.manual) toast("No suggestions"); closeSuggest(); }
+        if (guess && sug_.open) again();  // the first start can take clangd long: its answer replaces the words
         touch();
     });
 }

@@ -139,6 +139,8 @@ S = {
     # Zooming leaves the left edge of the text where it is
     "zoomleft": (M, [], [["move", 500, 300], ["wait", 100], ["same", "textLeft"], ["shot", "zoom-1"], ["pinch", 0.5], ["wait", 100], ["same", "textLeft"], ["shot", "zoom-2"], ["pinch", -0.5], ["wait", 100], ["same", "textLeft"], ["open", "nb/report.ipynb"], ["wait", 100], ["same", "textLeft", "nb"], ["pinch", 0.6], ["wait", 100], ["same", "textLeft", "nb"], ["shot", "zoom-3"]]),
     # The first answers are guesses, as from clangd while it reads the headers
+    # Its first start on a computer can take clangd longer than Nib waits before it shows the guesses
+    "slowerserver": (M, [], [["key", "ctrl+g"], ["text", "9"], ["key", "enter"], ["key", "cmd+enter"], ["text", "m."], ["until", "\"Mesh\"", 20000], ["until", "\"sides\"", 20000], ["key", "escape"], ["wait", 500], ["expect", "suggest", []]]),
     "slowserver": (M, [], [
         ["key", "ctrl+g"], ["text", "9"], ["key", "enter"], ["key", "cmd+enter"], ["text", "m."], ["until", "\"sides", 5000], ["key", "tab"], ["until", "m.sides", 500]]),
     "navigate": (M, [], [
@@ -587,6 +589,9 @@ S = {
         # Leaves out the first, replaces the second, then the other file
         ["click", 972, 216], ["wait", 100], ["expect", "hits", 4], ["click", 931, 216], ["until", "\"replaced\": \"Replaced 1 result in 1 file\"", 3000], ["expect", "hits", 3], ["move", 500, 241], ["wait", 100], ["shot", "replace-file"], ["click", 910, 241], ["until", "\"replaced\": \"Replaced 2 results in 1 file\"", 3000], ["expect", "hits", 1],
         ["click", 899, 163], ["until", "\"replaced\": \"\"", 3000], ["until", "Took back the replacement in 1 file", 1000], ["until", "\"hits\": 4", 3000], ["key", "escape"], ["open", "notes/one.txt"], ["expect", "text", "zig\nzag\nzig\n"], ["open", "notes/two.txt"], ["expect", "text", "zig\nzig\n"]]),
+    # Files that come while the folder is being read, which takes long
+    "searchlate": ("notes/a.txt", [], [
+        ["until", "\"status\": \"main", 8000], ["wait", 1000], ["write", "notes/late.txt", "zig\n"], ["key", "shift+cmd+f"], ["write", "notes/later.txt", "zig\n"], ["text", "zig"], ["until", "\"hits\": 2", 8000]]),
     "wrap": ("notes/a.txt", [], [
         ["write", "long.txt", LONG], ["open", "long.txt"], ["wait", 200], ["expect", "rows", 6], ["key", "alt+z"], ["wait", 200], ["expect", "rows", 16], ["shot", "wrap"],
         # Up, down, Home and End go by what is seen
@@ -697,6 +702,7 @@ MAC_ONLY = {"lisp", "latex", "texpreview", "notebookmaths", "notebookmathsmd"} |
 NEEDS = {"debuglldb": "c++", "lisp": "sbcl", "latex": "chktex", "texpairs": "digestif", "texpreview": "pdflatex", "notebookmaths": "pdflatex", "notebookmathsmd": "pdflatex"}
 # Steps that differ, by scenario: what is there, what takes its place.
 INSTEAD = {
+    "ssh": [(["text", "echo $((6*7))-$PWD"], [["text", "echo \"$(6*7)-$PWD\""]]), (["until", "far/demo", 8000], [["until", "42-C:" if WINDOWS else "far/demo", 26000]])],
     "typing": [(["key", "ctrl+k"], [])],
     "filepick": [(["key", "shift+alt+cmd+c"], [["key", "ctrl+shift+alt+c"]])],
     "filekeys": [(["key", "cmd+down"], [["key", "ctrl+down"]]), (["key", "alt+cmd+c"], [["key", "shift+alt+c"]]), (["key", "shift+alt+cmd+c"], [["key", "ctrl+shift+alt+c"]])],
@@ -1042,10 +1048,10 @@ def run(nib, name, shots):
         if name in ("assist", "snippets"):
             with open(proj + "/src/try.cpp", "w", newline="\n") as h:
                 h.write("// Try it\n  area\n  arena\n  volume\n")
-        if name in ("slowserver", "assist", "snippets"):
+        if name in ("slowserver", "slowerserver", "assist", "snippets"):
             os.makedirs(d + "/cfg")
             with open(d + "/cfg/settings.json", "w") as h:
-                json.dump({"languages": {"cpp": {"servers": [[sys.executable.replace("\\", "/"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "slow_server.py" if name == "slowserver" else "assist_server.py").replace("\\", "/")]]}}}, h)
+                json.dump({"languages": {"cpp": {"servers": [[sys.executable.replace("\\", "/"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "slow_server.py" if name.startswith("slow") else "assist_server.py").replace("\\", "/")] + (["66"] if name == "slowerserver" else [])]}}}, h)
         if name == "gitscm":
             subprocess.run(["git", "init", "-q", "--bare", d + "/remote.git"], check=True)
             subprocess.run(git + ["remote", "add", "origin", d + "/remote.git"], check=True)
@@ -1053,6 +1059,12 @@ def run(nib, name, shots):
         if name == "treescroll":
             for i in range(60):
                 open(os.path.join(proj, f"zz{i:02}.txt"), "w").close()
+        if name == "searchlate":
+            os.makedirs(d + "/slow")
+            if not WINDOWS:  # the list of files is late, and already old by then
+                with open(d + "/slow/git", "w") as h:
+                    h.write(f"""#!/bin/sh\n'{shutil.which("git")}' "$@"\ncode=$?\ncase "$*" in *ls-files*) sleep 0.7;; esac\nexit $code\n""")
+                os.chmod(d + "/slow/git", 0o755)
         if name == "sshlang":
             with open(proj + "/tools/try.py", "w", newline="\n") as h:
                 h.write("import os\n\n\ndef twice(v): return v * 2\nx: int = 'a'\nprint(  twice(x) )\n")
@@ -1093,6 +1105,8 @@ def run(nib, name, shots):
             for rc, more in ((".zprofile", ""), (".zshrc", "PS1='%1~ %% '\n")):
                 with open(f"{d}/shell/{rc}", "w") as h:
                     h.write(f"[ -f ~/{rc} ] && . ~/{rc}\n{more}")
+        if name == "searchlate":
+            env["PATH"] = d + "/slow" + os.pathsep + env["PATH"]
         if name.startswith("ssh"):
             env["NIB_FAKE_HOME"] = d + "/far"
         if name.startswith("notebook") or name == "sshrun":

@@ -569,7 +569,7 @@ private:
     std::vector<std::pair<std::string, Pos>> closed_;
     std::vector<std::string> files_, recent_, folders_;
     std::map<std::string, Json> layouts_;  // of the folders opened before
-    bool indexing_ = false;
+    bool indexing_ = false, indexAgain_ = false;  // again: something changed while the folder was read
 
     struct Place { std::string path; std::weak_ptr<Document> doc; Pos pos; };
     std::vector<Place> back_, forward_;
