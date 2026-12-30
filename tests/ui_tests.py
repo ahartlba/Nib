@@ -630,6 +630,33 @@ S["ssh"] = (M, [], [
     ["key", "cmd+p"], ["text", "steps.py"], ["until", "\"steps.py\"", 3000], ["key", "enter"], ["until", "class Step", 3000], ["key", "cmd+end"], ["text", "print('sum', 40 + 2)\n"], ["key", "cmd+p"], ["text", "/run"], ["key", "enter"], ["until", "sum 42", 15000], ["expect", "dirty", False], ["shot", "ssh-run"],
     ["run", "workbench.view.testing.focus"], ["text", "# more\n"], ["far", "../cut", ""], ["until", "The connection to me@box is gone", 9000], ["key", "cmd+s"], ["until", "not connected", 1000], ["run", "remote.reconnect"], ["until", "me@box on", 20000], ["key", "cmd+s"], ["until", "\"dirty\": false", 3000], ["expect", "file", "steps.py"],
     ["run", "remote.disconnect"], ["wait", 200], ["expect", "tabs", 0], ["shot", "ssh-off"]])
+# Containers: one that is there, and the one a project describes. The stand-in for Docker runs things on this computer
+S["boxattach"] = (M, [], [
+    ["key", "cmd+b"], ["run", "container.attach"], ["until", "Attach to a container", 9000], ["expect", "palette", ["web", "old"]], ["shot", "box-choose"], ["answer", 1], ["key", "enter"], ["wait", 1500], ["expect", "palette", []],
+    ["answer", 0], ["run", "container.attach"], ["until", "Attach to a container", 9000], ["text", "old"], ["key", "enter"], ["until", "Folder on old: ", 20000], ["text", "demo"], ["key", "enter"], ["until", "/far/demo\"", 3000], ["key", "enter"], ["until", "container=old on", 5000],
+    ["run", "workbench.view.explorer"], ["until", "\"README.md\"", 3000], ["shot", "box-tree"], ["run", "container.local"], ["until", "is not one of this computer in a container", 500],
+    ["key", "cmd+p"], ["text", "main.cpp"], ["until", "\"main.cpp\"", 5000], ["key", "enter"], ["until", "int twice(int value)", 3000], ["text", "// in here\n"], ["key", "cmd+s"], ["until", "\"dirty\": false", 3000],
+    ["run", "container.stop"], ["until", "Stopped old", 9000], ["expect", "tabs", 0]])
+S["boxproject"] = (M, [], [
+    ["until", "This folder has a dev container", 3000], ["wait", 300], ["answer", 1], ["run", "container.reopen"], ["until", "Runs in the container:\\necho once for $BOX_USER >> made.txt\\necho started $MORE >> made.txt\\n", 500], ["until", "is made from made, and can change the files in", 500], ["wait", 300],
+    ["answer", 0], ["run", "container.reopen"], ["until", " on\"", 30000], ["until", "\"README.md\"", 5000], ["shot", "box-project"],
+    ["key", "cmd+p"], ["text", "made.txt"], ["until", "\"made.txt\"", 5000], ["key", "enter"], ["until", "once for dev\\nstarted 34\\n", 3000],
+    ["key", "cmd+p"], ["text", "steps.py"], ["until", "\"steps.py\"", 3000], ["key", "enter"], ["until", "class Step", 3000], ["key", "cmd+end"], ["text", "import os; print('in', os.environ['BOX_USER'])\n"], ["key", "cmd+p"], ["text", "/run"], ["key", "enter"], ["until", "in dev", 15000], ["shot", "box-run"],
+    ["far", "../cut", ""], ["until", "is gone", 9000], ["until", " on\"", 20000],
+    ["run", "container.rebuild"], ["until", " on\"", 30000], ["wait", 1500], ["until", " on\"", 20000],
+    ["run", "container.local"], ["wait", 300], ["until", "\"status\": \"main", 5000], ["run", "container.reopen"], ["until", " on\"", 20000]])
+S["boxfails"] = (M, [], [
+    ["answer", 0], ["wait", 300], ["run", "container.reopen"], ["until", "Building the image did not work: ERROR: failed to build: no such thing", 20000], ["shot", "box-fails"], ["run", "container.log"], ["until", "Step 1/2 : FROM debian", 3000], ["expect", "file", "container.log"],
+    ["write", ".devcontainer/Dockerfile", "FROM debian\n"], ["run", "container.reopen"], ["until", " on\"", 30000]])
+S["boxnew"] = (M, [], [
+    ["answer", 0], ["run", "container.reopen"], ["until", "Which image is the container made from?", 9000], ["shot", "box-image"], ["text", "far"], ["until", "\"Use far\"", 500], ["key", "enter"], ["until", "devcontainer.json", 3000], ["expect", "file", "devcontainer.json"]])
+# With the real Docker, only where NIB_DOCKER_IMAGE names an image: built from a Dockerfile, and as a service of Compose
+REAL = [["until", "This folder has a dev container", 3000], ["wait", 300], ["answer", 0], ["run", "container.reopen"], ["until", " on\"", 100000], ["until", "\"README.md\"", 9000],
+    ["key", "cmd+p"], ["text", "made.txt"], ["until", "\"made.txt\"", 9000], ["key", "enter"], ["until", "built\\nLinux\\n", 5000], ["key", "cmd+end"], ["text", "from nib\n"], ["key", "cmd+s"], ["until", "\"dirty\": false", 5000],
+    ["key", "cmd+j"], ["wait", 1500], ["text", "echo $((6*7))-$(uname) && cat made.txt"], ["key", "enter"], ["until", "42-Linux\\n", 9000], ["until", "from nib\\n", 1000], ["shot", "box-real"], ["key", "cmd+j"],
+    ["key", "shift+cmd+f"], ["text", "from nib"], ["until", "\"hits\": 1", 9000], ["key", "escape"], ["write", "outside.txt", "x"], ["until", "\"outside.txt\"", 9000]]
+S["boxreal"] = (M, [], REAL + [["run", "container.rebuild"], ["until", "\"remote\": \"container=", 1000], ["until", "Building the image", 9000], ["until", " on\"", 100000], ["wait", 1500], ["until", " on\"", 100000], ["run", "container.stop"], ["until", "Stopped nib-demo", 30000]])
+S["boxcompose"] = (M, [], REAL + [["run", "container.stop"], ["until", "Stopped nib-demo", 30000], ["wait", 200], ["run", "workbench.action.openRecent"], ["wait", 300], ["key", "enter"], ["until", " on\"", 60000]])
 # A password, what was not saved when the connection was lost, and the same again after a start
 S["sshlost"] = (M, [], [
     ["answer", 0], ["run", "remote.connect"], ["text", "asks"], ["key", "enter"], ["until", "me@asks's password:", 20000], ["key", "escape"], ["wait", 800],
@@ -1068,13 +1095,30 @@ def run(nib, name, shots):
         if name == "sshlang":
             with open(proj + "/tools/try.py", "w", newline="\n") as h:
                 h.write("import os\n\n\ndef twice(v): return v * 2\nx: int = 'a'\nprint(  twice(x) )\n")
-        if name.startswith("ssh"):
+        if name == "boxfails":
+            os.makedirs(proj + "/.devcontainer")
+            for n, text in (("devcontainer.json", json.dumps({"build": {"dockerfile": "Dockerfile"}, "workspaceFolder": d.replace("\\", "/") + "/far/demo"})), ("Dockerfile", "FROM broken\n")):
+                with open(f"{proj}/.devcontainer/{n}", "w") as h:
+                    h.write(text)
+        if name in ("boxreal", "boxcompose"):
+            os.makedirs(proj + "/.devcontainer")
+            j = {"build": {"dockerfile": "Dockerfile"}} if name == "boxreal" else {"dockerComposeFile": "compose.yml", "service": "app", "workspaceFolder": "/work", "overrideCommand": True}
+            for n, text in (("devcontainer.json", json.dumps({**j, "postCreateCommand": "cat /built > made.txt; uname >> made.txt"})),
+                            ("Dockerfile", f"FROM {os.environ['NIB_DOCKER_IMAGE']}\nUSER root\nRUN echo built > /built\n"),
+                            ("compose.yml", "services:\n  app:\n    build: {context: ., dockerfile: Dockerfile}\n    volumes: ['..:/work']\n")):
+                with open(f"{proj}/.devcontainer/{n}", "w") as h:
+                    h.write(text)
+        if name == "boxproject":
+            os.makedirs(proj + "/.devcontainer")
+            with open(proj + "/.devcontainer/devcontainer.json", "w") as h:
+                json.dump({"name": "Demo", "image": "made", "workspaceFolder": d.replace("\\", "/") + "/far/demo", "postCreateCommand": "echo once for $BOX_USER >> made.txt", "postStartCommand": "echo started $MORE >> made.txt"}, h)
+        if name.startswith(("ssh", "box")):
             shutil.copytree(proj, d + "/far/demo", symlinks=True, ignore=shutil.ignore_patterns("*.lock"))
             for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
                 subprocess.run(["git", "-C", d + "/far/demo", "config", k, v], check=True)
             os.makedirs(d + "/cfg", exist_ok=True)
             with open(d + "/cfg/settings.json", "w") as h:
-                json.dump({"testing.buildFirst": False, "testing.python": "unittest", "debug.pythonAdapter": [sys.executable.replace("\\", "/"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "debug_adapter.py").replace("\\", "/")], "ssh.program": sys.executable.replace("\\", "/"), "ssh.arguments": [os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_ssh.py").replace("\\", "/")]}, h)
+                json.dump({"testing.buildFirst": False, "testing.python": "unittest", "debug.pythonAdapter": [sys.executable.replace("\\", "/"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "debug_adapter.py").replace("\\", "/")], "containers.program": sys.executable.replace("\\", "/"), "containers.arguments": [os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_docker.py").replace("\\", "/")], "ssh.program": sys.executable.replace("\\", "/"), "ssh.arguments": [os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_ssh.py").replace("\\", "/")]}, h)
         def prepare(steps):
             real = []
             for s in steps:
@@ -1107,7 +1151,11 @@ def run(nib, name, shots):
                     h.write(f"[ -f ~/{rc} ] && . ~/{rc}\n{more}")
         if name == "searchlate":
             env["PATH"] = d + "/slow" + os.pathsep + env["PATH"]
-        if name.startswith("ssh"):
+        if name in ("boxreal", "boxcompose"):
+            os.makedirs(d + "/cfg", exist_ok=True)
+            with open(d + "/cfg/settings.json", "w") as h:
+                h.write("{}")
+        if name.startswith(("ssh", "box")):
             env["NIB_FAKE_HOME"] = d + "/far"
         if name.startswith("notebook") or name == "sshrun":
             env["PYTHONPATH"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jupyter")
@@ -1122,6 +1170,12 @@ def run(nib, name, shots):
     except subprocess.TimeoutExpired as e:
         return False, "timed out\n" + str(e.stdout)[-1500:], 55
     finally:
+        if name in ("boxreal", "boxcompose"):  # only what belongs to this folder
+            mine = subprocess.run(["docker", "ps", "-aq", "--filter", f"label=dev.nib.folder={proj}", "--format", "{{.Names}}"], capture_output=True, text=True).stdout.split()
+            for n in mine:
+                subprocess.run(["docker", "rm", "-f", n], capture_output=True)
+                subprocess.run(["docker", "network", "rm", n + "_default"], capture_output=True)
+                subprocess.run(["docker", "rmi", n, n + "-app"], capture_output=True)
         shutil.rmtree(d, ignore_errors=True)
 
 
@@ -1146,7 +1200,9 @@ def main():
         names.remove(n)
     helpers = [os.path.join(os.path.dirname(nib), p) for p in ("../Resources/helpers", "resources/helpers")]
     if not any(map(os.path.isdir, helpers)):  # built without -DNIB_HELPERS=ON
-        names = [n for n in names if not n.startswith("ssh")]
+        names = [n for n in names if not n.startswith(("ssh", "box"))]
+    if "NIB_DOCKER_IMAGE" not in os.environ:
+        names = [n for n in names if n not in ("boxreal", "boxcompose")]
     names = names[part - 1::parts] * repeat
     if WINDOWS:
         sys.stdout.reconfigure(encoding="utf-8")

@@ -21,6 +21,7 @@ App::App(Platform& p, std::string dir) : platform_(p), config_(std::move(dir)) {
     find_.query = makeField(); find_.with = makeField(); search_.query = makeField(); search_.with = makeField(); pal_.input = makeField();
     registerCommands();
     registerRemote();
+    registerContainers();
 }
 App::~App() {
     remote::onChange(nullptr);
@@ -39,7 +40,7 @@ std::string App::relative(const std::string& p) const {
     if (!root_.empty() && startsWith(p, root_ + "/")) return p.substr(root_.size() + 1);
     if (remote::is(p)) {
         std::string h = remote::about(remote::host(p)).home, in = remote::inner(p);
-        return remote::host(p) + ":" + (!h.empty() && (in == h || startsWith(in, h + "/")) ? "~" + in.substr(h.size()) : in);
+        return remote::shown(remote::host(p)) + ":" + (!h.empty() && (in == h || startsWith(in, h + "/")) ? "~" + in.substr(h.size()) : in);
     }
     if (auto h = sys::home(); !h.empty() && startsWith(p, h + "/")) return "~" + p.substr(h.size());
     return p;
@@ -277,7 +278,7 @@ void App::restoreSession(const Json& j) {
 void App::updateTitle() {
     auto* e = editor();
     std::string t = pane().front() ? tabName(*pane().front()) : "Nib";
-    if (!root_.empty()) t += " \u2014 " + root_.substr(root_.rfind('/') + 1) + (remote::is(root_) ? " [" + remote::host(root_) + "]" : "");
+    if (!root_.empty()) t += " \u2014 " + root_.substr(root_.rfind('/') + 1) + (remote::is(root_) ? " [" + remote::shown(remote::host(root_)) + "]" : "");
     platform_.windowTitle(t, e && !remote::is(e->doc->path) ? e->doc->path : "", e && e->doc->dirty());
 }
 
@@ -426,6 +427,7 @@ void App::openFolder(const std::string& raw, bool ready) {
     search_.stale = true;  // repeated once the files here are known
     focus_ = Focus::Editor;
     updateTitle();
+    offerContainer();
     touch();
 }
 Editor* App::openPath(const std::string& p, bool ready) {
@@ -2335,12 +2337,12 @@ void App::registerCommands() {
     };
     add("copyFilePath", "Copy Path", [copyPaths] { copyPaths(false); });
     add("copyRelativeFilePath", "Copy Relative Path", [copyPaths] { copyPaths(true); });
-    add("revealFileInOS", words::kReveal, [this] { if (auto p = fileTarget(); remote::is(p)) toast(nameOf(p) + " is on " + remote::host(p)); else if (!p.empty()) platform_.reveal(p); });
+    add("revealFileInOS", words::kReveal, [this] { if (auto p = fileTarget(); remote::is(p)) toast(nameOf(p) + " is on " + remote::shown(remote::host(p))); else if (!p.empty()) platform_.reveal(p); });
     add("openInDefaultProgram", "Open in Default Program", [this] {
         std::vector<std::string> files;
         for (auto& p : fileTargets()) if (!isDir(p)) files.push_back(p);
         if (files.empty()) return toast("Choose a file first");
-        if (remote::is(files[0])) return toast("Programs on this computer cannot open files on " + remote::host(files[0]));
+        if (remote::is(files[0])) return toast("Programs on this computer cannot open files on " + remote::shown(remote::host(files[0])));
         if (files.size() > 5 && platform_.confirm("Open " + std::to_string(files.size()) + " files in their default programs?", "", {"Open", "Cancel"}) != 0) return;
         opened_.clear();
         for (auto& p : files) {
@@ -2424,7 +2426,7 @@ void App::registerCommands() {
     add("deleteFile", "Move File to " + words::kTrash, [this] {
         auto all = fileTargets();
         const bool one = all.size() == 1;
-        if (all.empty() || platform_.confirm("Move " + (one ? nameOf(all[0]) : std::to_string(all.size()) + " items") + " to the " + words::kTrash + "?", "You can restore " + std::string(one ? "it" : "them") + " from the " + (remote::is(all[0]) ? "trash on " + remote::host(all[0]) : words::kTrash) + ".", {words::kMoveToTrash, "Cancel"}) != 0) return;
+        if (all.empty() || platform_.confirm("Move " + (one ? nameOf(all[0]) : std::to_string(all.size()) + " items") + " to the " + words::kTrash + "?", "You can restore " + std::string(one ? "it" : "them") + " from the " + (remote::is(all[0]) ? "trash on " + remote::shown(remote::host(all[0])) : words::kTrash) + ".", {words::kMoveToTrash, "Cancel"}) != 0) return;
         for (auto& p : all) if (trash(p)) closeTabsOf(p); else toast("Cannot move " + nameOf(p) + " to the " + words::kTrash, true);
         refreshTree(); reindex();
     });

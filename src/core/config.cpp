@@ -618,11 +618,13 @@ struct Reader {
             else if (k == "lint.chktexPath") { if (allow(k)) t(k, v, s.chktex); }
             else if (k == "notebook.python") { if (allow(k)) t(k, v, s.notebookPython); }
             else if (k == "ssh.program") { if (allow(k)) t(k, v, s.sshProgram); }
-            else if (k == "ssh.arguments") {
+            else if (k == "containers.program") { if (allow(k)) t(k, v, s.dockerProgram); }
+            else if (k == "ssh.arguments" || k == "containers.arguments") {
                 if (!allow(k)) continue;
-                s.sshArguments.clear();
-                for (auto& x : v.a) if (x.isString()) s.sshArguments.push_back(x.s);
-                if (!v.isArray() || s.sshArguments.size() != v.a.size()) bad(k, "a list of texts");
+                auto& to = k[0] == 's' ? s.sshArguments : s.dockerArguments;
+                to.clear();
+                for (auto& x : v.a) if (x.isString()) to.push_back(x.s);
+                if (!v.isArray() || to.size() != v.a.size()) bad(k, "a list of texts");
             }
             else if (k == "terminal.shell") { if (allow(k)) t(k, v, s.shell); }
             else if (k == "terminal.fontFamily") t(k, v, s.terminalFontFamily);

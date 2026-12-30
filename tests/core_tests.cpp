@@ -24,6 +24,7 @@
 #include "programs.h"
 #include "python.h"
 #include "remote.h"
+#include "devbox.h"
 #include "wire.h"
 #include "system.h"
 #include "terminal.h"
@@ -2046,6 +2047,62 @@ static void testRegexThreads() {  // several files are searched at once
     for (auto& t : pool) t.join();
     SAME(wrong.load(), 0);
 }
+static void testDevbox(const std::string& dir) {
+    std::string err;
+    const std::string p = dir + "/My Project";
+    std::filesystem::create_directories(sys::native(p + "/.devcontainer/other"));
+    devbox::Config c;
+    const std::string file = p + "/.devcontainer/devcontainer.json";
+    auto read = [&](const std::string& text) { CHECK(sys::saveFile(file, text, err)); err.clear(); return devbox::read(file, p, c, err); };
+    auto has = [](const devbox::Argv& a, const devbox::Argv& part) { return std::search(a.begin(), a.end(), part.begin(), part.end()) != a.end(); };
+    CHECK(devbox::find(p).empty());
+    CHECK(read("// what it is\n{\"image\": \"python:3\", \"forwardPorts\": [8000, \"9000\", \"db:5432\"], \"containerEnv\": {\"A\": \"${containerWorkspaceFolder}/x\", \"N\": 3, \"L\": \"${localEnv:NIB_NOT_THERE:else}\"},"
+               " \"mounts\": [\"type=volume,target=/v\", {\"type\": \"bind\", \"source\": \"/a,b\", \"target\": \"/c\"}], \"runArgs\": [\"--gpus\", \"all\"], \"init\": true, \"features\": {\"ghcr.io/x/node:1\": {}},"
+               " \"remoteEnv\": {\"PATH\": \"${containerEnv:PATH}:/more\", \"NONE\": null, \"D\": \"${containerEnv:NO:def}\"}, \"postCreateCommand\": \"echo a b\", \"postStartCommand\": [\"ls\", \"-l a\"],"
+               " \"postAttachCommand\": {\"one\": \"x\", \"two\": [\"y\", \"z\"]}, \"remoteUser\": \"me\",}"));
+    EQ(c.workspace, "/workspaces/My Project");
+    CHECK(startsWith(c.name, "nib-my-project-") && c.title == "My Project" && remote::validHost(remote::ofContainer(c.name)) && c.idle);
+    auto run = devbox::run(c);
+    CHECK(has(run, {"--name", c.name}) && has(run, {"-p", "127.0.0.1:8000:8000", "-p", "127.0.0.1:9000:9000"}) && has(run, {"-e", "A=/workspaces/My Project/x", "-e", "N=3", "-e", "L=else"}) && has(run, {"--gpus", "all", "--init"}));
+    CHECK(has(run, {"--mount", "type=bind,source=" + p + ",target=/workspaces/My Project"}) && has(run, {"--mount", "type=volume,target=/v", "--mount", "type=bind,\"source=/a,b\",target=/c"}) && has(run, {"--entrypoint", "/bin/sh", "python:3", "-c"}));
+    CHECK(has(run, {"--label", "dev.nib.folder=" + p}) && c.ignored.size() == 2 && c.ignored[1] == "the feature node:1");
+    auto v = devbox::toolVariables(c, Json::array({"PATH=/bin", "X=1"}));
+    CHECK(v.size() == 2 && v[0] == "PATH=/bin:/more" && v[1] == "D=def");
+    auto two = devbox::commands(c.postAttach);
+    CHECK(two.size() == 2 && two[0] == (devbox::Argv{"/bin/sh", "-c", "x"}) && two[1] == (devbox::Argv{"y", "z"}));
+    EQ(devbox::readable(devbox::commands(c.postCreate)[0]), "echo a b");
+    EQ(devbox::readable(devbox::commands(c.postStart)[0]), "ls \"-l a\"");
+    CHECK(devbox::commands(Json()).empty() && devbox::commands("  ").empty());
+    CHECK(devbox::inside("n", "me", "/w", {"A=1"}, {"ls"}) == (devbox::Argv{"exec", "-u", "me", "-w", "/w", "-e", "A=1", "n", "ls"}));
+    // What the image says about itself counts where the project says nothing
+    devbox::fromImage(c, "[{\"remoteUser\": \"vscode\", \"containerUser\": \"root\"}, {\"remoteEnv\": {\"D\": \"no\", \"E\": \"yes\"}}]");
+    CHECK(c.user == "me" && c.containerUser == "root" && devbox::toolVariables(c, Json()).back() == "E=yes" && devbox::toolVariables(c, Json()).size() == 3);
+    const std::string name = c.name, mark = c.mark;
+    CHECK(read("{\"image\": \"gcc\", \"workspaceMount\": \"source=${localWorkspaceFolder}/sub,target=/w,type=bind\", \"workspaceFolder\": \"/w/\", \"overrideCommand\": false}") && c.name == name && c.mark != mark && c.workspace == "/w" && !c.idle);
+    CHECK(has(devbox::run(c), {"--mount", "source=" + p + "/sub,target=/w,type=bind", "-w", "/w"}) && devbox::run(c).back() == "gcc" && c.user.empty());
+    // Dockerfiles
+    CHECK(!read("{\"build\": {\"dockerfile\": \"Dockerfile\", \"context\": \"..\", \"target\": \"dev\", \"args\": {\"V\": \"3\"}}}") && err.find("Cannot read") != err.npos);
+    CHECK(sys::saveFile(p + "/.devcontainer/Dockerfile", "FROM a\n", err) && devbox::read(file, p, c, err));
+    CHECK(devbox::build(c) == (devbox::Argv{"build", "-t", c.name, "-f", p + "/.devcontainer/Dockerfile", "--target", "dev", "--build-arg", "V=3", p}) && devbox::builtImage(c) == c.name);
+    const std::string before = c.mark;
+    CHECK(sys::saveFile(p + "/.devcontainer/Dockerfile", "FROM b\n", err) && devbox::read(file, p, c, err) && c.mark != before);
+    // Compose
+    CHECK(sys::saveFile(p + "/compose.yml", "services: {}\n", err));
+    CHECK(!read("{\"dockerComposeFile\": \"../compose.yml\"}") && err.find("\"service\"") != err.npos);
+    CHECK(read("{\"dockerComposeFile\": [\"../compose.yml\"], \"service\": \"app\", \"runServices\": [\"db\", \"app\"], \"workspaceFolder\": \"/src\", \"forwardPorts\": [80], \"containerEnv\": {\"P\": \"a$b\"}, \"overrideCommand\": true, \"runArgs\": [\"-x\"]}"));
+    CHECK(devbox::composeUp(c, "/x.yml", false) == (devbox::Argv{"compose", "-p", c.name, "-f", p + "/compose.yml", "-f", "/x.yml", "up", "-d", "app", "db"}) && c.ignored.size() == 1);
+    Json s = Json::parse(devbox::composeExtra(c))["services"]["app"];
+    CHECK(s["container_name"].str() == c.name && s["environment"].a[0].str() == "P=a$$b" && s["ports"].a[0].str() == "127.0.0.1:80:80" && s["entrypoint"].a.size() == 3 && s["labels"]["dev.nib.mark"].str() == c.mark);
+    // What is wrong is said
+    for (std::string t : {"[]", "{", "{}", "{\"image\": \"a\", \"workspaceMount\": \"x\"}", "{\"image\": \"a\", \"workspaceFolder\": \"w\"}"}) CHECK(!read(t) && !err.empty());
+    CHECK(Json::parse(devbox::fresh("a \"b\"", "x:1"))["name"].str() == "a \"b\"" && read(devbox::fresh("a", "x:1")) && devbox::commands(c.postCreate).empty());
+    CHECK(sys::saveFile(p + "/.devcontainer/other/devcontainer.json", "{\"image\": \"a\"}", err));
+    auto all = devbox::find(p);
+    CHECK(all.size() == 2 && all[0] == file && devbox::read(all[1], p, c, err) && c.name != name);
+    for (std::string h : {"container=web", "container=a.b_c-1"}) CHECK(remote::validHost(h) && remote::container(h) == remote::shown(h));
+    for (std::string h : {"container=", "container=-x", "container=a b", "container=a/b", "container=a;b"}) CHECK(!remote::validHost(h));
+    CHECK(remote::container("me@box").empty() && remote::shown("me@box") == "me@box");
+}
 #ifdef HELPERS
 static void testRemotePaths() {
     for (std::string p : {"nib-ssh://me@box:22/a b/\xc3\xbc#?.c", "nib-ssh://box/C:/x/y.py"}) EQ(uriToPath(pathToUri(p)), p);
@@ -2445,6 +2502,40 @@ static void testRemote(const std::string& dir) {
     CHECK(connect("box", why) && !first && remote::state("box") == remote::State::On && !remote::known(p + "/sub") && isDir(p + "/sub"));
     remote::disconnect("box");
     CHECK(remote::state("box") == remote::State::Off);
+    if (!sys::kWindows || !findProgram("sh").empty()) {
+        auto box = [&](const std::string& name) {
+            remote::Options o;
+            o.program = "NIB_FAKE_HOME=" + home;
+            o.arguments = {findProgram(sys::kWindows ? "python" : "python3"), FAKE_DOCKER};
+            o.user = "dev";
+            o.variables = {"HELLO=a b"};
+            o.helpers = HELPERS;
+            bool done = false, ok = false;
+            remote::connect(remote::ofContainer(name), o, [&](bool y, std::string w) { ok = y; why = w; done = true; });
+            CHECK(pump([&] { return done; }, 40000));
+            return ok;
+        };
+        CHECK(!box("nowhere") && why.find("No such container") != why.npos && remote::refused(why));
+        CHECK(!box("old") && why.find("is not running") != why.npos && remote::refused(why));
+        const bool ok = box("web");
+        CHECK(ok);
+        if (!ok) printf("%s\n", why.c_str());
+        const std::string w = remote::outer("container=web", sys::realPath(home));
+        std::string env;
+        bool ran = false;
+        if (ok) {
+            runAsync(sys::kWindows ? std::vector<std::string>{"cmd", "/c", "echo %BOX% %BOX_USER% %HELLO%"} : std::vector<std::string>{"sh", "-c", "echo $BOX $BOX_USER $HELLO"}, w, "", [&](int, std::string out) { env = trim(out); ran = true; });
+            CHECK(pump([&] { return ran; }, 9000));
+            EQ(env, "web dev a b");
+            CHECK(sys::saveFile(w + "/box.txt", "in\n", err) && sys::readFile(home + "/box.txt", text, err) && text == "in\n");
+        }
+        remote::disconnect("container=web");
+        CHECK(!sys::readFile(w + "/box.txt", text, err) && err == "not connected to web");
+    }
+    // Whoever leaves while Nib connects leaves nothing behind
+    runHere({findProgram(NIB_TESTS), "leaving"}, "", "", [&](int status, std::string out) { CHECK(status == 0); why = trim(out); first = false; }, 20000);
+    first = true;
+    CHECK(pump([&] { return !first; }, 20000) && !why.empty());
     // No folder with a question of ssh stays behind
     std::string left;
     CHECK(pump([&] {
@@ -2456,7 +2547,21 @@ static void testRemote(const std::string& dir) {
 }
 #endif
 // Usage: nib_tests [group...]. Groups are independent, so ctest -j runs them side by side.
+#ifdef HELPERS
+static int leaving() {
+    remote::Options o;
+    o.program = findProgram(sys::kWindows ? "python" : "python3");
+    o.arguments = {"-c", "import time; time.sleep(3)"};
+    o.helpers = HELPERS;
+    remote::connect("box", o, [](bool, std::string) {});
+    printf("left\n");
+    return 0;
+}
+#endif
 int main(int argc, char** argv) {
+#ifdef HELPERS
+    if (argc == 2 && !strcmp(argv[1], "leaving")) return leaving();
+#endif
 #ifdef SIGPIPE
     signal(SIGPIPE, SIG_IGN);
 #endif
@@ -2469,6 +2574,7 @@ int main(int argc, char** argv) {
         if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testRegexThreads(); testFStrings(); testRandomEdits(); testWrap(); testDiff(); testNotebook(dir); testTabOut(); testFolding(); testSnippets(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); testPatterns(); testGraph(); testMerge(); testInbox(dir); testUnsaved(dir); testReplaceInFiles(dir + "/replace"); testPlugins(dir); testVim(dir); testGuests(dir); }
         else if (g == "git") testGit(dir);
         else if (g == "shell") testShell(dir);
+        else if (g == "devbox") testDevbox(dir);
 #ifdef HELPERS
         else if (g == "remote") testRemote(dir);
         else if (g == "realssh") testRealSsh(dir);

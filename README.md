@@ -42,6 +42,8 @@ git config --global core.editor "nib --wait"
 
 `SSH: Connect to Host…` in the command palette opens a folder on another computer, with its files, terminals, commands, search, Git, language servers, notebooks, tests and debugger, and `nib ssh host:/folder` does the same from a terminal. It uses your `ssh` with its keys and settings, and works with Linux, Windows and Macs. [docs/ssh.md](docs/ssh.md) tells how it works and what Nib puts on the other computer.
 
+`Containers: Reopen Folder in Container` does the same in the container a project describes in its `devcontainer.json`, and `Containers: Attach to Container…` in any other. It takes Docker or Podman. [docs/containers.md](docs/containers.md) tells what is supported.
+
 ## Build and run
 
 You need Xcode's command line tools and CMake.
@@ -155,7 +157,7 @@ Right-click for the same and for new files and folders and duplicating. `Open in
 
 ## Settings
 
-`⌘,` opens `~/.config/nib/settings.json`. Comments and trailing commas are fine, and changes apply when you save. A project can override most settings in `.nib/settings.json`. It cannot set `commands`, `terminal.shell`, `ssh.program`, `ssh.arguments`, `notebook.python`, `lint.sbclPath`, `lint.chktexPath` or language `servers`, because a downloaded project could otherwise start programs on your Mac.
+`⌘,` opens `~/.config/nib/settings.json`. Comments and trailing commas are fine, and changes apply when you save. A project can override most settings in `.nib/settings.json`. It cannot set `commands`, `terminal.shell`, `ssh.program`, `ssh.arguments`, `containers.program`, `containers.arguments`, `notebook.python`, `lint.sbclPath`, `lint.chktexPath` or language `servers`, because a downloaded project could otherwise start programs on your Mac.
 
 | Setting | Default | Values |
 | --- | --- | --- |
@@ -192,6 +194,7 @@ Right-click for the same and for new files and folders and duplicating. `Open in
 | `terminal.mouseReporting` | `true` | Programs in the terminal can use the mouse |
 | `terminal.shell` | your login shell | |
 | `ssh.program`, `ssh.arguments` | `"ssh"`, `[]` | How [other computers](docs/ssh.md) are reached |
+| `containers.program`, `containers.arguments` | `"docker"`, `[]` | How [containers](docs/containers.md) are reached and made |
 | `notebook.python` | the project's Python | Runs the cells of notebooks |
 | `files.autoSave` | `"off"` | `"afterDelay"`, `"onFocusChange"` |
 | `files.autoSaveDelay` | `1000` | Milliseconds |

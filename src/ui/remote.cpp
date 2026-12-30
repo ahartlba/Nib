@@ -33,6 +33,7 @@ void App::registerRemote() {
         if (!remote::is(root_)) return chooseHost();
         chooseFolder(remote::host(root_), "");
     });
+    add("container.reconnect", "Containers: Connect Again", [this] { run("remote.reconnect"); });
     add("remote.reconnect", "SSH: Connect Again", [this] { if (remote::is(root_)) connectAgain(remote::host(root_), false); else toast("The open folder is on this computer"); });
     add("remote.disconnect", "SSH: Disconnect", [this] {
         const std::string h = remote::host(root_);
@@ -42,11 +43,19 @@ void App::registerRemote() {
         leaveFolder();
         again_.erase(h);
         remote::disconnect(h);
-        toast("Disconnected from " + h);
+        toast("Disconnected from " + remote::shown(h));
     });
     add("remote.menu", "", [this] {
-        std::vector<std::pair<std::string, std::string>> items = {{"Open Folder on This Host\u2026", "remote.openFolder"}, {"Connect to Another Host\u2026", "remote.connect"}, {"", ""}};
-        if (remote::state(remote::host(root_)) != remote::State::On) items.insert(items.begin(), {{"Connect Again", "remote.reconnect"}, {"", ""}});
+        const std::string h = remote::host(root_), box = remote::container(h);
+        std::vector<std::pair<std::string, std::string>> items = {{box.empty() ? "Open Folder on This Host\u2026" : "Open Folder in This Container\u2026", "remote.openFolder"}};
+        if (box.empty()) items.push_back({"Connect to Another Host\u2026", "remote.connect"});
+        else {
+            items.push_back({"Attach to Another Container\u2026", "container.attach"});
+            if (!boxFolder().empty()) items.insert(items.end(), {{"", ""}, {"Reopen Folder on This Computer", "container.local"}, {"Configure Dev Container", "container.configure"}, {"Rebuild Container", "container.rebuild"}});
+            items.push_back({"Stop Container", "container.stop"});
+        }
+        items.push_back({"", ""});
+        if (remote::state(h) != remote::State::On) items.insert(items.begin(), {{"Connect Again", "remote.reconnect"}, {"", ""}});
         items.push_back({"Disconnect", "remote.disconnect"});
         std::vector<std::string> titles;
         for (auto& i : items) titles.push_back(i.first);
@@ -78,6 +87,11 @@ void App::chooseHost() {
 // The answers of the person to what ssh wants to know
 void App::answerRemote(const std::string& host, const remote::Question& q, std::function<void(std::optional<std::string>)> reply) {
     if (q.kind == remote::Question::Install) {
+        if (const std::string box = remote::container(host); !box.empty()) {
+            // Whoever opened a project in its container was told before
+            const bool go = boxNotes()["made"][box].isObject() || platform_.confirm("Put the helper of Nib into " + box + "?", "To show files and start programs there, Nib copies a small program (less than 1 MB) into the folder .nib in the home folder of the container. It runs only while you are connected.", {"Copy and Connect", "Cancel"}) == 0;
+            return reply(go ? std::optional<std::string>("yes") : std::nullopt);
+        }
         const bool yes = platform_.confirm("Put the helper of Nib on " + host + "?", "To show files and start programs there, Nib copies a small program (less than 1 MB) into the folder .nib in your home folder on that computer, and starts it over SSH. It runs only while you are connected.", {"Copy and Connect", "Cancel"}) == 0;
         return reply(yes ? std::optional<std::string>("yes") : std::nullopt);
     }
@@ -93,10 +107,17 @@ void App::answerRemote(const std::string& host, const remote::Question& q, std::
     pal_.dismissed = [reply] { reply({}); };
 }
 void App::connectHost(const std::string& host, std::function<void()> then, std::function<void()> otherwise, bool quiet) {
+    const std::string box = remote::container(host);
+    if (box.empty() || quiet || remote::state(host) == remote::State::On) return reachHost(host, then, otherwise, quiet);
+    startContainer(box, [=, this](bool ok) { if (ok) reachHost(host, then, otherwise, quiet); else if (otherwise) otherwise(); });
+}
+void App::reachHost(const std::string& host, std::function<void()> then, std::function<void()> otherwise, bool quiet) {
     remote::Options o;
     o.quiet = quiet;
-    o.program = config_.settings.sshProgram;
-    o.arguments = config_.settings.sshArguments;
+    const std::string box = remote::container(host), shown = remote::shown(host);
+    o.program = box.empty() ? config_.settings.sshProgram : config_.settings.dockerProgram;
+    o.arguments = box.empty() ? config_.settings.sshArguments : config_.settings.dockerArguments;
+    if (!box.empty()) { o.user = boxes_[box].user; o.variables = boxes_[box].variables; }
     o.helpers = platform_.resource("helpers");
     o.ask = platform_.commands() + "/nib" + (sys::kWindows ? ".exe" : "");
     Json known = Json::parse(readTextFile(hostsFile(platform_)));
@@ -104,16 +125,16 @@ void App::connectHost(const std::string& host, std::function<void()> then, std::
     auto refused = std::make_shared<bool>(false);
     if (quiet) o.question = [refused](const remote::Question&, std::function<void(std::optional<std::string>)> reply) { *refused = true; reply({}); };
     else o.question = [this, host, a = alive()](const remote::Question& q, std::function<void(std::optional<std::string>)> reply) { if (a.expired()) reply({}); else answerRemote(host, q, reply); };
-    o.lost = [this, host, a = alive()] {
+    o.lost = [this, host, shown, a = alive()] {
         if (a.expired()) return;
-        toast("The connection to " + host + " is gone. What you type is kept here, and Nib tries to connect again", true);
+        toast("The connection to " + shown + " is gone. What you type is kept here, and Nib tries to connect again", true);
         again_[host] = {now_ + 1};
         if (search_.running) startSearch(true);  // it says why nothing more comes
         touch();
     };
     const bool there = remote::state(host) == remote::State::On;
-    if (!there && !quiet) { toast("Connecting to " + host + " \u2026"); toast_.until = now_ + 600; }
-    remote::connect(host, o, [this, host, there, then, otherwise, quiet, refused, a = alive()](bool ok, std::string why) {
+    if (!there && !quiet) { toast("Connecting to " + shown + " \u2026"); toast_.until = now_ + 600; }
+    remote::connect(host, o, [this, host, shown, box, there, then, otherwise, quiet, refused, a = alive()](bool ok, std::string why) {
         if (a.expired()) return;
         if (!there && !quiet) toast_.until = now_;
         touch();
@@ -124,18 +145,20 @@ void App::connectHost(const std::string& host, std::function<void()> then, std::
                 // Asking again and again for a password could lock the account
                 if (*refused || remote::refused(why)) {
                     again_.erase(it);
-                    if (quiet) toast("Nib cannot connect to " + host + " again without asking you. \"SSH: Connect Again\" goes on", true);
+                    if (quiet) toast("Nib cannot connect to " + shown + " again without asking you. \"" + (box.empty() ? "SSH" : "Containers") + ": Connect Again\" goes on", true);
                 }
             }
-            if (!why.empty() && !quiet) toast("Cannot connect to " + host + ": " + why, true);
+            if (!why.empty() && !quiet) toast("Cannot connect to " + shown + ": " + why, true);
             if (otherwise) otherwise();
             return;
         }
         again_.erase(host);
         // The hosts of the last time, newest first
+        if (box.empty()) {
         Json all = Json::parse(readTextFile(hostsFile(platform_))), now = Json::object({{host, Json::object({{"system", remote::about(host).system}})}});
         for (auto& [h, j] : all.o) if (h != host && now.o.size() < 20) now.set(h, j);
         writeTextFile(hostsFile(platform_), now.dump(1));
+        }
         if (then) then();
         if (there) return;
         // What ran for the files over there ended with the last connection
@@ -149,7 +172,7 @@ void App::chooseFolder(const std::string& host, const std::string& in) {
     remote::warm({path}, [this, host, dir, path, home = about.home, a = alive()] {
         if (a.expired()) return;
         if (std::string err; !remote::answers(host, err)) return toast(err, true);
-        if (!isDir(path)) return toast("There is no folder " + dir + " on " + host, true);
+        if (!isDir(path)) return toast("There is no folder " + dir + " on " + remote::shown(host), true);
         pal_.all.clear();
         pal_.all.push_back({"Open this folder", dir, "", {}, [this, path] { openFolder(path); }, nullptr});
         if (!sys::isRoot(path)) pal_.all.push_back({"..", "", "", {}, [this, host, up = remote::inner(dirName(path))] { chooseFolder(host, up); }, nullptr});
@@ -157,7 +180,7 @@ void App::chooseFolder(const std::string& host, const std::string& in) {
         auto all = listDir(path);
         for (bool hidden : {false, true}) for (auto& f : all) if (f.dir && (f.name[0] == '.') == hidden) pal_.all.push_back({f.name, "", "", {}, [this, host, to = remote::inner(path + "/" + f.name)] { chooseFolder(host, to); }, nullptr});
         openPalette(PMode::Places);
-        pal_.title = "Folder on " + host + ": " + dir;
+        pal_.title = "Folder on " + remote::shown(host) + ": " + dir;
         pal_.other = [this, host, home](const std::string& q) -> std::optional<PItem> {
             std::string p = trim(q);
             if (p == "~" || startsWith(p, "~/")) p = home + p.substr(1);
@@ -191,7 +214,7 @@ void App::connectAgain(const std::string& host, bool quiet) {
                 reindex();
                 refreshTree();
             }
-            toast("Connected to " + host + " again");
+            toast("Connected to " + remote::shown(host) + " again");
         });
     }, nullptr, quiet);
 }
@@ -216,7 +239,7 @@ void App::openAddress(const std::string& path) {
             if (std::string why; !remote::answers(h, why)) return toast(why, true);
             if (isDir(p)) openFolder(p);
             else if (std::any_of(want.begin(), want.end(), [](auto& w) { return fileExists(w); })) openPath(p, true);
-            else toast("There is no " + in + " on " + h, true);
+            else toast("There is no " + in + " on " + remote::shown(h), true);
         });
     });
 }
@@ -236,7 +259,7 @@ void App::openRemote(const std::string& path, std::function<void()> then, std::f
             if (turn != remoteTurn_) { if (otherwise) otherwise(); return; }  // another folder was opened in the meantime
             std::string err;
             if (!remote::answers(h, err)) { toast(err, true); if (otherwise) otherwise(); return; }
-            if (!isDir(path)) { toast("There is no folder " + remote::inner(path) + " on " + h, true); if (otherwise) otherwise(); return; }
+            if (!isDir(path)) { toast("There is no folder " + remote::inner(path) + " on " + remote::shown(h), true); if (otherwise) otherwise(); return; }
             then();
         });
     }, otherwise);
@@ -286,7 +309,7 @@ bool App::trash(const std::string& path) {
     std::string why, err;
     if (remote::change("trash", path, "", why)) return true;
     if (!remote::answers(remote::host(path), err)) return false;
-    if (platform_.confirm("Delete " + nameOf(path) + " for good?", "It cannot go to the trash on " + remote::host(path) + " (" + why + "). This cannot be undone.", {"Delete for Good", "Cancel"}) != 0) return false;
+    if (platform_.confirm("Delete " + nameOf(path) + " for good?", "It cannot go to the trash on " + remote::shown(remote::host(path)) + " (" + why + "). This cannot be undone.", {"Delete for Good", "Cancel"}) != 0) return false;
     if (remote::erase(path, err)) return true;
     toast(err, true);
     return false;

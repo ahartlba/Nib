@@ -36,7 +36,16 @@ std::string outer(const std::string& h, const std::string& path) {
     while (r.back() == '/') r.pop_back();
     return r;
 }
+static const std::string kContainer = "container=";  // no host of ssh can be called that
+std::string container(const std::string& h) { return startsWith(h, kContainer) ? h.substr(kContainer.size()) : ""; }
+std::string ofContainer(const std::string& name) { return kContainer + name; }
+std::string shown(const std::string& h) { auto c = container(h); return c.empty() ? h : c; }
+static std::string shownHost(const std::string& path) { return shown(host(path)); }
 bool validHost(const std::string& h) {
+    if (startsWith(h, kContainer)) {
+        const std::string c = h.substr(kContainer.size());
+        return !c.empty() && c.size() < 200 && isalnum((unsigned char)c[0]) && std::all_of(c.begin(), c.end(), [](unsigned char x) { return isalnum(x) || x == '_' || x == '.' || x == '-'; });
+    }
     if (h.empty() || h.size() > 255 || h[0] == '-' || h.find("@-") != h.npos) return false;
     return std::all_of(h.begin(), h.end(), [](unsigned char c) { return isalnum(c) || strchr("._-@:%[]\\", c); }) && h.find('\0') == h.npos;
 }
@@ -109,7 +118,7 @@ struct Link : std::enable_shared_from_this<Link> {
 
     bool on() { return state == State::On && std::chrono::duration<double>(Clock::now() - last).count() < kPatience; }
     void send(const Json& head, std::string_view data = {}) { if (ssh) ssh->write(packFrame(head, data)); }
-    std::string why() { return state == State::On ? host + " does not answer" : "not connected to " + host; }
+    std::string why() { return state == State::On ? shown(host) + " does not answer" : "not connected to " + shown(host); }
     bool ask(Json head, std::string_view data, Frame& got, std::string& error);
     void askLater(Json head, std::string_view data, std::function<void(Frame)> f);
     const Known* open(const std::string& folder, std::unique_lock<std::mutex>& l, bool again, std::string* error = nullptr);
@@ -120,6 +129,7 @@ struct Link : std::enable_shared_from_this<Link> {
     void ended(int status);
     void finish(bool ok, const std::string& why);
     void begin();
+    void start(const std::vector<std::string>& argv);
     void install(const std::string& name);
     void listen();
 };
@@ -127,6 +137,21 @@ std::mutex all;
 std::map<std::string, std::shared_ptr<Link>> links, attempts;  // attempts: until they are connected
 std::function<void()> changed;
 std::atomic<bool> changeKnown{false};
+
+// The folders with the questions of ssh. Those that are still there when Nib ends go with it.
+bool clear(const std::string& folder) {
+    for (auto& e : sys::here::entries(folder)) sys::here::removeFile(folder + "/" + e.name);
+    sys::here::removeEmptyFolder(folder);
+    return !sys::here::fileInfo(folder);
+}
+struct Left { std::mutex m; std::vector<std::string> folders; };
+Left& left() {
+    static Left* l = [] {  // never destroyed, because threads that are still running use it
+        std::atexit([] { std::lock_guard g(left().m); for (auto& f : left().folders) clear(f); });
+        return new Left;
+    }();
+    return *l;
+}
 
 std::shared_ptr<Link> find(const std::string& host) {
     std::lock_guard g(all);
@@ -254,12 +279,22 @@ std::string helperFor(const std::string& uname) {  // the file in the folder wit
 }
 }
 bool refused(const std::string& why) {
-    for (auto* s : {"Permission denied", "verification failed", "authentication failures"}) if (why.find(s) != why.npos) return true;
+    for (auto* s : {"Permission denied", "verification failed", "authentication failures", "is not running", "No such container", "no such container", "is paused"}) if (why.find(s) != why.npos) return true;
     return false;
 }
 
 void Link::begin() {
     std::vector<std::string> argv;
+    const std::string box = container(host);
+    if (!box.empty()) {
+        argv.push_back(o.program);
+        argv.insert(argv.end(), o.arguments.begin(), o.arguments.end());
+        argv.insert(argv.end(), {"exec", "-i"});
+        if (!o.user.empty()) argv.insert(argv.end(), {"-u", o.user});
+        for (auto& v : o.variables) argv.insert(argv.end(), {"-e", v});
+        argv.insert(argv.end(), {box, "sh", "-c", kBegin});
+        return start(argv);
+    }
     // Without a terminal ssh asks through a program
     if (!o.ask.empty()) argv = {"NIB_ASK=" + folder, "SSH_ASKPASS=" + o.ask, "SSH_ASKPASS_REQUIRE=force"};
     if (!o.ask.empty() && sys::kWindows) argv.push_back("DISPLAY=:0");  // the one older versions go by
@@ -275,15 +310,20 @@ void Link::begin() {
     }
     std::erase_if(name, [](char c) { return c == '[' || c == ']'; });
     argv.insert(argv.end(), {"--", name, windows ? beginWindows() : kBegin});
+    start(argv);
+}
+void Link::start(const std::vector<std::string>& argv) {
+    const bool box = !container(host).empty();
     step = Shell;
     heard.clear();
     std::weak_ptr<Link> weak = weak_from_this();
     std::string error;
     std::unique_lock l(m);  // what it says has to wait until there is a way to answer
     if (told) return;  // called off in the meantime
-    auto p = Process::startHere(argv, "", [weak](const char* s, size_t n) { if (auto l = weak.lock()) l->received(s, n); }, [weak](int status) { if (auto l = weak.lock()) l->ended(status); }, error);
+    auto p = Process::startHere(argv, "", [weak](const char* s, size_t n) { if (auto l = weak.lock()) l->received(s, n); }, [weak](int status) { if (auto l = weak.lock()) l->ended(status); }, error, box);
     if (p) { ssh = p; return; }
     l.unlock();
+    if (box) return finish(false, error);
     finish(false, "ssh cannot be started: " + error + (sys::kWindows && o.program == "ssh" ? ". It is the optional feature \"OpenSSH Client\" in the settings of Windows" : ""));
 }
 void Link::received(const char* p, size_t n) {
@@ -382,9 +422,10 @@ void Link::listen() {
                 });
             }
         }
-        // The helper of ssh sees that the folder is gone, and ends
-        for (auto& e : sys::here::entries(self->folder)) sys::here::removeFile(self->folder + "/" + e.name);
-        sys::here::removeEmptyFolder(self->folder);
+        // The helper of ssh sees that the folder is gone, and ends. Until ssh has ended as well, it can still write something there
+        for (int i = 0; i < 40 && !clear(self->folder); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        std::lock_guard g(left().m);
+        std::erase(left().folders, self->folder);
     }).detach();
 }
 void Link::finish(bool ok, const std::string& why) {
@@ -411,13 +452,14 @@ void Link::finish(bool ok, const std::string& why) {
 void Link::ended(int status) {
     if (step != Talking) {
         // Where sh is not known, it may be Windows. ssh itself ends with 255
-        const bool own = status == 255 || status == 255 << 8;
+        const bool box = !container(host).empty(), own = box || status == 255 || status == 255 << 8;
         std::string log, error, said;
-        sys::here::readFile(folder + "/log", log, error);
+        if (!box) sys::here::readFile(folder + "/log", log, error);
         bool again;
         { std::lock_guard g(m); again = step == Shell && !own && !told && !o.windows && !windows; if (again) { windows = true; earlier.swap(answers); } }
         if (again) return begin();
-        if (step == Sending || step == Greeting) said = trim(heard);
+        if (step == Sending || step == Greeting || box) said = trim(heard);
+        if (box && said.find("executable file not found") != said.npos) said = "there is no shell in this container, which Nib needs to start its helper";
         for (auto& l : split(log, '\n')) {
             std::string t = trim(l);
             if (t.empty() || t[0] == '@' || startsWith(t, "Warning: Permanently added")) continue;
@@ -425,7 +467,7 @@ void Link::ended(int status) {
         }
         if (said.size() > 400) said = said.substr(said.size() - 400);
         if (old && refused(said)) said += " This ssh is older than 8.4 and asks only in terminals. Connect once in a terminal, use a key that ssh-agent knows, or install a newer one";
-        return finish(false, said.empty() ? "ssh ended without saying why" : said);
+        return finish(false, said.empty() ? std::string(box ? o.program : "ssh") + " ended without saying why" : said);
     }
     std::map<int, std::function<void(Frame)>> l;
     std::map<int, std::shared_ptr<Stream>> s;
@@ -438,7 +480,7 @@ void Link::ended(int status) {
         s.swap(streams);
     }
     cv.notify_all();
-    for (auto& [id, f] : l) f({Json::object({{"error", "the connection to " + host + " ended"}}), ""});
+    for (auto& [id, f] : l) f({Json::object({{"error", "the connection to " + shown(host) + " ended"}}), ""});
     for (auto& [id, x] : s) if (x->exited) x->exited(-1, "");
     if (lost) postMain([self = shared_from_this()] { if (self->o.lost) self->o.lost(); });
 }
@@ -512,8 +554,13 @@ void connect(const std::string& h, Options o, std::function<void(bool, std::stri
     l->windows = o.windows;
     l->o = std::move(o);
     l->done = std::move(done);
+    if (!container(h).empty()) {  // nothing asks anything on the way there
+        { std::lock_guard g(all); attempts[h] = l; }
+        return l->begin();
+    }
     l->folder = sys::tempFolder("nib-ssh");
     if (l->folder.empty()) return l->done(false, "there is no folder for temporary files");
+    { std::lock_guard g(left().m); left().folders.push_back(l->folder); }
     { std::lock_guard g(all); attempts[h] = l; }
     l->listen();
     if (l->o.quiet || l->o.ask.empty()) return l->begin();
@@ -546,7 +593,7 @@ void disconnect(const std::string& h) {
 }
 bool answers(const std::string& h, std::string& error) {
     auto l = find(h);
-    if (!l) { error = "not connected to " + h; return false; }
+    if (!l) { error = "not connected to " + shown(h); return false; }
     std::lock_guard g(l->m);
     if (!l->on()) { error = l->why(); return false; }
     return true;
@@ -582,7 +629,7 @@ std::vector<sys::Entry> entries(const std::string& folder) {
 }
 bool look(const std::string& folder, std::string& error) {
     auto k = linkOf(folder);
-    if (!k) { error = "not connected to " + host(folder); return false; }
+    if (!k) { error = "not connected to " + shownHost(folder); return false; }
     std::unique_lock l(k->m);
     return k->open(inner(folder), l, true, &error) != nullptr;
 }
@@ -603,7 +650,7 @@ std::string realPath(const std::string& path) {
 }
 bool readFile(const std::string& path, std::string& out, std::string& error) {
     auto k = linkOf(path);
-    if (!k) { error = "not connected to " + host(path); return false; }
+    if (!k) { error = "not connected to " + shownHost(path); return false; }
     const std::string in = inner(path);
     auto info = fileInfo(path);
     {
@@ -628,13 +675,13 @@ bool readFile(const std::string& path, std::string& out, std::string& error) {
 }
 bool saveFile(const std::string& path, const std::string& text, std::string& error) {
     auto k = linkOf(path);
-    if (!k) { error = "not connected to " + host(path); return false; }
+    if (!k) { error = "not connected to " + shownHost(path); return false; }
     Frame f;
     return k->ask(Json::object({{"op", "save"}, {"path", inner(path)}}), text, f, error);
 }
 bool change(const char* op, const std::string& path, const std::string& to, std::string& error) {
     auto k = linkOf(path);
-    if (!k) { error = "not connected to " + host(path); return false; }
+    if (!k) { error = "not connected to " + shownHost(path); return false; }
     Json q = Json::object({{"op", op}, {"path", inner(path)}});
     if (!to.empty()) q.set("to", inner(to));
     Frame f;
@@ -720,7 +767,7 @@ struct FarShell : ::Shell {
 }
 std::shared_ptr<Process> start(const std::vector<std::string>& argv, const std::string& cwd, Output out, std::function<void(int)> exited, std::string& error, bool withErrors) {
     auto k = linkOf(cwd);
-    if (!k) { error = "not connected to " + host(cwd); return nullptr; }
+    if (!k) { error = "not connected to " + shownHost(cwd); return nullptr; }
     auto p = std::make_shared<Far>();
     p->link = k;
     auto s = std::make_shared<Stream>();
@@ -759,12 +806,12 @@ void run(std::vector<std::string> argv, std::string cwd, std::string input, std:
         postMain([done, status = failed ? -1 : f.head["status"].integer(-1), out = failed ? f.head["error"].str() : std::move(f.data)] { done(status, out); });
     };
     auto k = linkOf(cwd);
-    if (!k) return finish({Json::object({{"error", "not connected to " + host(cwd)}}), ""});
+    if (!k) return finish({Json::object({{"error", "not connected to " + shownHost(cwd)}}), ""});
     k->askLater(Json::object({{"op", "run"}, {"argv", list(innerArguments(k->host, std::move(argv)))}, {"cwd", inner(cwd)}, {"ms", timeoutMs}, {"errors", withErrors}}), input, finish);
 }
 bool question(const std::string& at, Json q, Json& answer, std::string& error) {
     auto k = linkOf(at);
-    if (!k) { error = "not connected to " + host(at); return false; }
+    if (!k) { error = "not connected to " + shownHost(at); return false; }
     { std::lock_guard g(k->m); q.set("exclude", list(k->excluded)); }
     Frame f;
     if (!k->ask(std::move(q), {}, f, error)) return false;
@@ -816,7 +863,7 @@ std::shared_ptr<SearchJob> search(const std::string& root, const std::vector<std
     auto job = std::make_shared<SearchJob>();
     auto finish = [job, batch](const std::string& error) { postMain([job, batch, error] { if (!job->cancel) { job->error = error; batch({}, true); } }); };
     auto k = linkOf(root);
-    if (!k) { finish("not connected to " + host(root)); return job; }
+    if (!k) { finish("not connected to " + shownHost(root)); return job; }
     std::vector<SearchHit> own;
     std::string skip;
     Finder f(query, opt);

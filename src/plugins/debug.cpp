@@ -280,7 +280,7 @@ struct Debug {
         python = config.python;
         if (!python) {
             Args a = lldb();
-            if (a.empty()) { idle(); return toast(systemOf(place) == "windows" ? "The debugger needs lldb-dap, which is part of LLVM" : "The debugger needs lldb-dap" + (remote::is(place) ? " on " + remote::host(place) : "") + ". " + toolHint(place, "llvm"), true); }
+            if (a.empty()) { idle(); return toast(systemOf(place) == "windows" ? "The debugger needs lldb-dap, which is part of LLVM" : "The debugger needs lldb-dap" + (remote::is(place) ? " on " + remote::shown(remote::host(place)) : "") + ". " + toolHint(place, "llvm"), true); }
             return connect(a);
         }
         if (Args a = found("debug.pythonAdapter"); !a.empty()) return connect(a);
@@ -295,7 +295,7 @@ struct Debug {
             if (status == 0) return connect({exe, "-m", "debugpy.adapter"});
             if (fileExists(own)) return connect({own, "-m", "debugpy.adapter"});
             idle();
-            std::string q = "Install debugpy to debug Python?", detail = std::string("It is the debugger that Python programs need. pip downloads it from pypi.org into a folder of Nib's own") + (remote::is(place) ? " on " + remote::host(place) : "") + ", so your project stays as it is.", b = "Install debugpy\nCancel";
+            std::string q = "Install debugpy to debug Python?", detail = std::string("It is the debugger that Python programs need. pip downloads it from pypi.org into a folder of Nib's own") + (remote::is(place) ? " on " + remote::shown(remote::host(place)) : "") + ", so your project stays as it is.", b = "Install debugpy\nCancel";
             asked[nextAsk] = [this, exe](int i, std::string) { if (i == 0) install(exe); };
             nib_ask(nextAsk++, q.data(), (uint32_t)q.size(), detail.data(), (uint32_t)detail.size(), b.data(), (uint32_t)b.size());
         });

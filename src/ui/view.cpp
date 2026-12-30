@@ -368,7 +368,7 @@ void App::drawWelcome(Canvas& c, Box b) {
     std::vector<std::pair<std::string, std::string>> rows = {{!sys::kMac ? "Open file" : "Open file or folder", "workbench.action.files.openFileFolder"}, {"Go to file", "workbench.action.quickOpen"}, {"All commands", "workbench.action.showCommands"}, {"New file", "workbench.action.files.newUntitledFile"}, {"Settings", "workbench.action.openSettings"}};
     if (!sys::kMac) rows.insert(rows.begin() + 1, {"Open folder", "workbench.action.files.openFolder"});
     if (!folders_.empty()) rows.insert(rows.begin() + 1 + !sys::kMac, {"Recent folders", "workbench.action.openRecent"});
-    rows.insert(rows.end() - 4, {"Connect over SSH", "remote.connect"});
+    rows.insert(rows.end() - 4, {{"Connect over SSH", "remote.connect"}, {"Attach to a container", "container.attach"}});
     for (auto& [label, id] : rows) {
         Box r{x - 12, y - 19, 324, 30};
         bool over = hot(r, [this, id = id](const Mouse&) { run(id); });
@@ -890,7 +890,7 @@ void App::drawTree(Canvas& c) {
         const bool over = hot(r, [this](const Mouse&) { run("remote.menu"); });
         if (over) c.rect(r, t.currentLine, 6);
         c.rect({b.x + 16, r.y + 7, 6, 6}, s == remote::State::On ? t.added : s == remote::State::Connecting ? t.warning : t.error, 3);
-        c.text(fontSmall_, b.x + 28, b.y + 46, fit(c, fontSmall_, "SSH: " + there + (s == remote::State::On ? "" : s == remote::State::Connecting ? " \u2026" : ", not connected"), b.w - 48), over ? t.text : t.muted);
+        c.text(fontSmall_, b.x + 28, b.y + 46, fit(c, fontSmall_, (remote::container(there).empty() ? "SSH: " : "Container: ") + remote::shown(there) + (s == remote::State::On ? "" : s == remote::State::Connecting ? " \u2026" : ", not connected"), b.w - 48), over ? t.text : t.muted);
     }
     Box plus{b.right() - 34, b.y + 9, 22, 22};
     bool po = hot(plus, [this](const Mouse&) { focus_ = Focus::Tree; run("explorer.newFile"); });
@@ -1257,7 +1257,7 @@ void App::drawPill(Canvas& c) {
     int errs = 0, warns = 0;
     for (auto& d : docs()) for (auto* g : d->allDiagnostics()) { errs += g->severity == Severity::Error; warns += g->severity == Severity::Warning; }
     if (!pending_.empty()) parts.push_back({keyLabel(pending_) + " \u2026", t.accent, ""});
-    if (std::string h = remote::host(e->doc->path); !h.empty()) parts.push_back({fit(c, fontSmall_, h, 120), remote::state(h) == remote::State::On ? t.muted : t.error, "remote.menu"});
+    if (std::string h = remote::host(e->doc->path); !h.empty()) parts.push_back({fit(c, fontSmall_, remote::shown(h), 120), remote::state(h) == remote::State::On ? t.muted : t.error, "remote.menu"});
     if (errs) parts.push_back({std::to_string(errs) + (errs == 1 ? " error" : " errors"), t.error, "workbench.actions.view.problems"});
     if (warns) parts.push_back({std::to_string(warns) + (warns == 1 ? " warning" : " warnings"), t.warning, "workbench.actions.view.problems"});
     for (auto& [plugin, text] : statuses_) {

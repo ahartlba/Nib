@@ -9,6 +9,7 @@
 #include <vector>
 #include "canvas.h"
 #include "config.h"
+#include "devbox.h"
 #include "editor.h"
 #include "grid.h"
 #include "inbox.h"
@@ -122,7 +123,7 @@ public:
     void mouseLeave();
     Box nameBox(const std::string& text) const { for (auto& b : nameBoxes_) if (b.text == text) return b.box; return {}; }  // for tests
     void modifiers(bool cmd);
-    std::string asked_;  // the last question of a plugin, for tests  // the key for links was pressed or released
+    std::string asked_;  // the last question of a plugin or about a container, for tests  // the key for links was pressed or released
     // Files dragged in from other apps
     bool dragOver(const Mouse& m);
     void dragExit();
@@ -325,6 +326,7 @@ private:
     void chooseHost();
     void chooseFolder(const std::string& host, const std::string& folder);  // empty: the home folder
     void answerRemote(const std::string& host, const remote::Question& q, std::function<void(std::optional<std::string>)> reply);
+    void reachHost(const std::string& host, std::function<void()> then, std::function<void()> otherwise, bool quiet);  // a container has to be running
     void connectHost(const std::string& host, std::function<void()> then, std::function<void()> otherwise = nullptr, bool quiet = false);
     std::vector<std::string> openOn(const std::string& host);  // files and folders that are shown
     void connectAgain(const std::string& host, bool quiet);
@@ -339,6 +341,29 @@ private:
     std::set<std::string> treeAsked_;   // folders of the tree that are being read
     std::string heldRoot_;              // the folder of the last time, while there is no connection yet
     std::vector<Unsaved::Item> heldItems_;   // and what was not saved in it
+
+    // ---- container.cpp: folders in containers
+    struct BoxStep { std::string title; std::vector<std::string> argv; std::string cwd; };
+    struct Making { std::shared_ptr<Process> now; bool stopped = false; };
+    struct BoxUser { std::string user, folder; std::vector<std::string> variables; };
+    void registerContainers();
+    Json boxNotes();
+    void noteBox(const std::string& kind, const std::string& key, Json v);
+    std::vector<std::string> docker(const std::vector<std::string>& arguments) const;
+    std::string dockerTrouble(int status, const std::string& said) const;
+    std::string boxFolder();
+    void runSteps(std::vector<BoxStep> steps, std::function<void(bool)> done);
+    void lookAtBox(const std::string& name, std::function<void(int status, std::string said, std::string state, Json config)> then);
+    void chooseContainer();
+    void startContainer(const std::string& name, std::function<void(bool)> then);
+    void offerContainer();
+    void chooseImage(const std::string& folder);
+    void reopenInContainer(bool again, const std::string& file = "");
+    void makeContainer(std::shared_ptr<devbox::Config> c, bool old);
+    void finishContainer(std::shared_ptr<devbox::Config> c);
+    std::shared_ptr<Making> making_;            // the steps that are being taken
+    std::string boxLog_;                        // and what they said
+    std::map<std::string, BoxUser> boxes_;      // by the name of the container: who to be there
 
     // ---- graph.cpp: points on lanes, and the sides of a merge
     struct GraphView { Panel side; int rev = -1, font = 0; float wide = 0; std::string told; };

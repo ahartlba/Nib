@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Work on other computers over SSH: `SSH: Connect to Host…` opens a folder on a Linux, Windows or Mac computer, with its files, terminals, commands, search, Git, language servers, notebooks, tests and debugger. A lost connection comes back by itself, and `nib ssh host:/folder` opens a folder from a terminal
+- Work in containers: `Containers: Reopen Folder in Container` builds and starts what a project describes in `devcontainer.json`, and `Containers: Attach to Container…` goes into any other, with everything that works over SSH
 - Debugger for C, C++ and Python: breakpoints, stepping, variables, expressions to watch and the call stack, with `F5`
 - Test panel for pytest, unittest and CTest
 - Markdown preview, beside the text or in its place
@@ -17,6 +18,7 @@
 - Plots further down a notebook no longer stay blank when they are scrolled to, and plots on the screen no longer flash after a while in another app
 - Search patterns such as `[\]x]` find what they should on macOS
 - New files are found by search and quick open also when they appear while the folder is being read
+- Leaving Nib while it connects over SSH no longer leaves an empty folder among the temporary files
 - Completion for C and C++ no longer stays with plain words when clangd takes long to start
 - Searching in files with a pattern no longer misses a result now and then on macOS
 - Word wrap with `⌥Z`, on Windows `Alt+Z`, and `editor.wordWrap`; Markdown wraps from the start

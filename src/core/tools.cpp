@@ -75,7 +75,7 @@ std::string toolHint(const std::string& at, const std::string& name) {
     if (!remote::is(at)) return sys::installHint(name);
     auto r = asked("hint", at, Json::object({{"name", name}}));
     std::string s = r ? (*r)["hint"].str() : "";
-    return startsWith(s, "Run: ") ? "Run on " + remote::host(at) + ": " + s.substr(5) : s;
+    return startsWith(s, "Run: ") ? "Run on " + remote::shown(remote::host(at)) + ": " + s.substr(5) : s;
 }
 std::string workFolder(const std::string& at, const std::string& prefix) {
     if (!remote::is(at)) return sys::tempFolder(prefix);

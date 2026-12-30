@@ -40,7 +40,7 @@ endif()
 
 add_library(nibcore STATIC ${NIB_SYSTEM}
   src/core/commands.cpp src/core/config.cpp src/core/document.cpp src/core/editor.cpp src/core/git.cpp src/core/graph.cpp src/core/grid.cpp src/core/inbox.cpp src/core/json.cpp
-  src/core/lisplint.cpp src/core/lsp.cpp src/core/notebook.cpp src/core/notefile.cpp src/core/search.cpp src/core/finder.cpp src/core/fold.cpp src/core/folders.cpp src/core/page.cpp src/core/plugins.cpp src/core/project.cpp src/core/python.cpp src/core/remote.cpp src/core/route.cpp src/core/wire.cpp
+  src/core/lisplint.cpp src/core/lsp.cpp src/core/notebook.cpp src/core/notefile.cpp src/core/search.cpp src/core/finder.cpp src/core/fold.cpp src/core/folders.cpp src/core/page.cpp src/core/plugins.cpp src/core/project.cpp src/core/python.cpp src/core/remote.cpp src/core/route.cpp src/core/wire.cpp src/core/devbox.cpp
   src/core/formula.cpp src/core/syntax.cpp src/core/terminal.cpp src/core/snippet.cpp src/core/texlint.cpp src/core/texpreview.cpp src/core/text.cpp src/core/tools.cpp src/core/wasm.cpp src/core/unsaved.cpp src/core/wrap.cpp
   src/plugins/bookmarks.c src/plugins/editorconfig.c src/plugins/todo.c src/plugins/git.cpp src/plugins/vim.cpp src/plugins/markdown.cpp src/plugins/tests.cpp src/plugins/debug.cpp)
 target_include_directories(nibcore PUBLIC src/core)
@@ -104,7 +104,7 @@ enable_testing()
 add_executable(nib_tests tests/core_tests.cpp)
 target_link_libraries(nib_tests nibcore)
 target_compile_definitions(nib_tests PRIVATE RES="${CMAKE_SOURCE_DIR}/resources" GUESTS="${CMAKE_SOURCE_DIR}/tests/guest" WASMTIME="${WASMTIME_LIB}")
-set(NIB_TESTS unit git shell tex formulas clangd pyright-langserver ruff)
+set(NIB_TESTS unit git shell devbox tex formulas clangd pyright-langserver ruff)
 if(APPLE)
   list(APPEND NIB_TESTS lisp)
 endif()
@@ -112,7 +112,7 @@ foreach(group ${NIB_TESTS})
   add_test(NAME ${group} COMMAND nib_tests ${group})
 endforeach()
 
-set(NIB_UI src/ui/app.cpp src/ui/assist.cpp src/ui/graph.cpp src/ui/kernel.cpp src/ui/lang.cpp src/ui/notebook.cpp src/ui/picture.cpp src/ui/remote.cpp src/ui/side.cpp src/ui/script.cpp src/ui/slash.cpp src/ui/view.cpp)
+set(NIB_UI src/ui/app.cpp src/ui/assist.cpp src/ui/container.cpp src/ui/graph.cpp src/ui/kernel.cpp src/ui/lang.cpp src/ui/notebook.cpp src/ui/picture.cpp src/ui/remote.cpp src/ui/side.cpp src/ui/script.cpp src/ui/slash.cpp src/ui/view.cpp)
 
 # The nib command, inside of the app
 add_executable(nibcli src/cli/main.cpp)
@@ -195,7 +195,7 @@ if(NIB_ZIG)
     configure_file(${zig_lib}/lib/${from} ${CMAKE_BINARY_DIR}/helper-licenses/${to}.txt COPYONLY)
   endforeach()
   add_custom_target(helpers DEPENDS ${NIB_HELPER_FILES})
-  target_compile_definitions(nib_tests PRIVATE HELPERS="${CMAKE_BINARY_DIR}/helpers" FAKE_SSH="${CMAKE_SOURCE_DIR}/tests/fake_ssh.py" NIB_PROGRAM="$<TARGET_FILE:nibcli>")
+  target_compile_definitions(nib_tests PRIVATE HELPERS="${CMAKE_BINARY_DIR}/helpers" FAKE_SSH="${CMAKE_SOURCE_DIR}/tests/fake_ssh.py" FAKE_DOCKER="${CMAKE_SOURCE_DIR}/tests/fake_docker.py" NIB_TESTS="$<TARGET_FILE:nib_tests>" NIB_PROGRAM="$<TARGET_FILE:nibcli>")
   add_dependencies(nib_tests helpers nibcli)
   add_test(NAME remote COMMAND nib_tests remote)
   add_test(NAME realssh COMMAND nib_tests realssh)

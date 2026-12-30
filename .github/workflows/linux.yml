@@ -77,6 +77,8 @@ jobs:
           pip install --quiet ruff pillow
           tar -xzf out/Nib.tar.gz
       - name: Interface tests
+        env:
+          NIB_DOCKER_IMAGE: alpine:3  # small, and without most of what others bring along
         run: python tests/ci.py Interface xvfb-run -a python tests/ui_tests.py Nib/Nib --shots shots --part ${{ matrix.part }}/3
       - name: Real window
         if: ${{ !cancelled() && matrix.part == 1 }}

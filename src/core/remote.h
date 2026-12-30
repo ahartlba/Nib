@@ -23,6 +23,10 @@ bool is(const std::string& path);
 std::string host(const std::string& path);                             // as given to ssh: [user@]name[:port]
 std::string inner(const std::string& path);                            // what the other computer calls it; others stay as they are
 std::string outer(const std::string& host, const std::string& path);   // and back
+// Containers of Docker are hosts as well, called container=name and reached with "docker exec" in place of ssh.
+std::string container(const std::string& host);                        // its name, or "" for a computer
+std::string ofContainer(const std::string& name);                      // and back
+std::string shown(const std::string& host);                            // what to call it in front of people
 bool validHost(const std::string& host);                               // nothing ssh could take for an option
 // What people write, [user@]name[:port][:folder] or ssh://name/folder, as a path, or "" if it is none. The home folder over
 // there is not known before there is a connection: such a path starts with /~, and is /? where no folder was given.
@@ -40,6 +44,8 @@ struct Question {
 struct Options {
     std::string program = "ssh";
     std::vector<std::string> arguments = {};
+    std::string user;                          // containers only: who to be there, and what to add to the environment
+    std::vector<std::string> variables = {};
     std::string helpers;                       // the folder with the helpers
     std::string ask;                           // the nib command, which hands on what ssh asks for
     bool windows = false;                      // it was Windows the last time

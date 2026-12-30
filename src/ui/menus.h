@@ -9,7 +9,7 @@ inline std::vector<MenuGroup> appMenus() {
     return {
         {"File", {
             {"New File", "workbench.action.files.newUntitledFile"}, {"New Jupyter Notebook", "ipynb.newUntitledIpynb"}, {"New Window", "workbench.action.newWindow"}, {"", ""},
-            {"Open\u2026", "workbench.action.files.openFileFolder"}, {"Open Recent Folder\u2026", "workbench.action.openRecent"}, {"Connect over SSH\u2026", "remote.connect"}, {"", ""},
+            {"Open\u2026", "workbench.action.files.openFileFolder"}, {"Open Recent Folder\u2026", "workbench.action.openRecent"}, {"Connect over SSH\u2026", "remote.connect"}, {"Attach to Container\u2026", "container.attach"}, {"Reopen Folder in Container", "container.reopen"}, {"", ""},
             {"Save", "workbench.action.files.save"}, {"Save As\u2026", "workbench.action.files.saveAs"}, {"Save All", "workbench.action.files.saveAll"},
             {"", ""}, {"Close Tab", "workbench.action.closeActiveEditor"}, {"Close Window", "workbench.action.closeWindow"},
         }},
