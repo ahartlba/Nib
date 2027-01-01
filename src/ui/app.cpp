@@ -1854,6 +1854,7 @@ void App::tick(double now) {
     for (auto& [h, a] : again_) if (now >= a.at) due.push_back(h);
     for (auto& h : due) connectAgain(h, true);
     if (now >= keepNext_) { keepNext_ = now + 1; keepUnsaved(); }
+    pauseUnseen();
     if (!active_ || now - lastFileCheck_ < 1.5) return;
     lastFileCheck_ = now;
     if (config_.filesChanged()) reloadConfig();
@@ -2693,6 +2694,8 @@ std::string App::debugState() const {
         if (e->doc->notebook) {
             j.set("cells", notebookState(*e));
             j.set("plots", plotsShown(*e));
+            j.set("videos", videoState(*e));
+            j.set("browsed", browsed_.substr(0, 400));
             j.set("cell", cellIndex(*e) + 1);
             j.set("mode", e->note.command ? "cells" : "text");
             j.set("kernel", kernelState(*e->doc));

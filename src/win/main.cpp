@@ -7,6 +7,7 @@
 #include <io.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <wrl/client.h>
 #include <clocale>
 #include <cstdio>
@@ -18,6 +19,7 @@
 #include "../ui/menus.h"
 #include "../ui/script.h"
 #include "nib_version.h"
+#include "html.h"
 #include "pictures.h"
 #include "programs.h"
 #include "renderer.h"
@@ -343,6 +345,13 @@ public:
         INT_PTR r = (INT_PTR)ShellExecuteW(window, nullptr, file.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
         if (r == SE_ERR_NOASSOC) r = (INT_PTR)ShellExecuteW(window, L"openas", file.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
         return r > 32;
+    }
+    bool browse(const std::string& file) override {  // not what opens .html files, which can be an editor
+        if (headless) return true;
+        wchar_t browser[1024];
+        DWORD n = 1024;
+        if (AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, L"https", L"open", browser, &n) != S_OK) return openOutside(file);
+        return (INT_PTR)ShellExecuteW(window, L"open", browser, wide(fileAddress(file)).c_str(), nullptr, SW_SHOWNORMAL) > 32 || openOutside(file);
     }
     void openUrl(const std::string& url) override {
         if (!headless && (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0)) ShellExecuteW(nullptr, L"open", wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);

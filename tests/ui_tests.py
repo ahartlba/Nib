@@ -3,7 +3,7 @@
 
 Usage: ui_tests.py path/to/Nib [--shots DIR] [--part 1/3] [--repeat 20] [scenario...]
 """
-import base64, concurrent.futures, json, math, os, shutil, struct, subprocess, sys, tempfile, time, zlib
+import base64, concurrent.futures, json, math, os, pathlib, shutil, struct, subprocess, sys, tempfile, time, zlib
 
 WINDOWS = os.name == "nt"
 CTRL = sys.platform != "darwin" or "NIB_CTRL" in os.environ  # shortcuts with Ctrl, as on Windows and Linux
@@ -158,6 +158,23 @@ S = {
         ["scroll", 0, 9000], ["until", "\"plots\": 1", 3000], ["away", 40], ["expect", "plots", 1], ["away", 400], ["expect", "plots", 1],
         ["scroll", 0, -9000], ["wait", 1000], ["away", 400], ["wait", 300], ["expect", "plots", 0], ["scroll", 0, 9000], ["until", "\"plots\": 1", 3000]]),
     # Formulas are typeset, in the text and on their own; what LaTeX does not know stays as it is written
+    # Videos in outputs play where the system has what it takes, and everything else goes to the browser
+    "notebookfilm": ("nb/film.ipynb", [], [
+        ["until", "\"videos\": \"paused 0.0 of 3.0, 160x120\"", 8000], ["wait", 200], ["shot", "film-1"], ["click", 300, 260], ["until", "\"videos\": \"playing 0.5", 4000], ["until", "playing 2.5", 4000], ["until", "playing 0.3", 4000],
+        ["click", 300, 260], ["until", "\"videos\": \"paused", 1000], ["same", "videos"], ["wait", 300], ["same", "videos"], ["shot", "film-2"],
+        # The slider, held and let go
+        ["grab", 200, 388], ["over", 290, 388], ["wait", 400], ["shot", "film-green"], ["over", 365, 388], ["wait", 400], ["release", 365, 388], ["until", "\"videos\": \"paused 2.", 1000], ["shot", "film-blue"],
+        ["click", 164, 388], ["until", "\"videos\": \"playing", 1000], ["until", "playing 0.3", 4000]]),
+    # One that a cell has just made starts by itself, and waits while it is out of sight
+    "notebookfilmrun": ("nb/small.ipynb", [], [
+        ["key", "cmd+down"], ["key", "enter"], ["key", "cmd+a"], ["text", "import base64\nfilm = base64.b64encode(open('colours.mp4', 'rb').read()).decode()\n"],
+        ["text", "display({'text/plain': '<HTML object>', 'text/html': '<video width=320 height=240 autoplay loop><source src=\"data:video/mp4;base64,' + film + '\"></video>'"], ["key", "delete"], ["text", "})"], ["key", "ctrl+enter"],
+        ["until", "\"videos\": \"playing 0.5", 25000], ["until", "playing 0.1", 4000]]),
+    "notebookfilmfile": ("nb/filmfile.ipynb", [], [
+        ["until", "paused 0.0 of 3.0, 160x120", 8000], ["until", "failed", 8000], ["wait", 200], ["shot", "film-file"]]),
+    "notebookpage": ("nb/page.ipynb", [], [
+        ["wait", 300], ["shot", "page-1"], ["expect", "browsed", ""], ["run", "notebook.cellOutput.openInBrowser"], ["until", "<script>draw(", 1000], ["until", "<title>page.ipynb</title><base href=", 1000],
+        ["run", "notebook.cellOutput.copy"], ["expect", "clip", "Loading\u2026"], ["click", 205, 357], ["until", "https://example.com/film.mp4", 1000], ["expect", "videos", ""]]),
     "notebookmaths": ("nb/maths.ipynb", [], [
         ["until", "\"formulas\": \"9 shown, 1 failed, 0 busy", 20000], ["wait", 200], ["shot", "maths-1"], ["key", "down"], ["key", "enter"], ["wait", 100], ["shot", "maths-2"],
         ["key", "cmd+up"], ["key", "down"]] + [["key", "right"]] * 15 + [["key", "cmd+k"], ["key", "cmd+i"], ["until", "\"preview\": \"shown", 15000], ["wait", 100], ["shot", "maths-3"], ["key", "escape"], ["key", "escape"], ["expect", "dirty", False],
@@ -733,7 +750,7 @@ AGAIN = {"sshoffline": [
 # ---- Windows and Linux: the scenarios are written with the Mac's shortcuts.
 KEYS = {"alt+cmd+[": "ctrl+shift+[", "alt+cmd+]": "ctrl+shift+]", "ctrl+1": "alt+1", "ctrl+2": "alt+2", "ctrl+3": "alt+3", "ctrl+4": "alt+4", "cmd+up": "ctrl+home", "cmd+down": "ctrl+end", "cmd+backspace": "delete", "ctrl+-": "alt+left", "ctrl+shift+-": "alt+right", "alt+cmd+f": "ctrl+h", "alt+cmd+c": "alt+c", "alt+cmd+w": "alt+w", "alt+cmd+r": "alt+r", "ctrl+cmd+left": "ctrl+alt+left"}
 # Need programs or a sandbox that are not there.
-MAC_ONLY = {"lisp", "latex", "texpreview", "notebookmaths", "notebookmathsmd"} | ({"terminalmouse", "terminalmarked", "debuglldb"} if WINDOWS else set())
+MAC_ONLY = {"notebookfilm", "notebookfilmfile", "notebookfilmrun", "lisp", "latex", "texpreview", "notebookmaths", "notebookmathsmd"} | ({"terminalmouse", "terminalmarked", "debuglldb"} if WINDOWS else set())
 # What a scenario cannot do without, where not everything is installed
 NEEDS = {"debuglldb": "c++", "lisp": "sbcl", "latex": "chktex", "texpairs": "digestif", "texpreview": "pdflatex", "notebookmaths": "pdflatex", "notebookmathsmd": "pdflatex"}
 # Steps that differ, by scenario: what is there, what takes its place.
@@ -907,6 +924,11 @@ def notebooks(proj):
     wave = lambda x, y: (66, 133, 244, 255) if abs(y - 100 - 70 * math.sin(x / 40)) < 2.5 else (90, 90, 90, 255) if x in (20, 21) or y in (180, 181) else (0, 0, 0, 0)
     plot = base64.b64encode(png_bytes(400, 200, wave)).decode()
     os.makedirs(proj + "/nb")
+    # A second each of red, green and blue
+    film = pathlib.Path(__file__).with_name("data").joinpath("colours.mp4").read_bytes()
+    pathlib.Path(proj, "nb/colours.mp4").write_bytes(film)
+    film = base64.b64encode(film).decode()
+    html = lambda text, plain="<IPython.core.display.HTML object>": {"data": {"text/html": text.splitlines(True), "text/plain": plain.splitlines(True)}, "execution_count": 1, "metadata": {}, "output_type": "execute_result"}
     files = {
         "report": [("markdown", INTRO), ("code", "import os\nimport sys", 1), ("code", "for i in range(60):\n    print('line', i)", 2, [{"name": "stdout", "output_type": "stream", "text": [f"line {i}\n" for i in range(60)]}]),
                    ("code", "plot(waves)", 3, [{"data": {"image/png": plot, "text/plain": ["<Figure size 400x200 with 1 Axes>"]}, "metadata": {}, "output_type": "display_data"}]),
@@ -914,6 +936,11 @@ def notebooks(proj):
                    ("markdown", "## The end\nNothing *more*."), ("raw", "raw text")],
         "maths": [("markdown", "$$\n\\newcommand{\\vect}[1]{\\mathbf{#1}}\n$$"), ("markdown", MATHS), ("code", "solve(x)", 1, [{"data": {"text/latex": ["$\\displaystyle \\frac{\\sqrt{2}}{2}$"], "text/plain": ["sqrt(2)/2"]}, "execution_count": 1, "metadata": {}, "output_type": "execute_result"}])],
         "later": [("code", "\n".join(f"x{i} = {i}" for i in range(120)), 1), ("code", "plot(waves)", 2, [{"data": {"image/png": plot, "text/plain": ["<Figure size 400x200 with 1 Axes>"]}, "metadata": {}, "output_type": "display_data"}])],
+        "film": [("code", "show_video()", 1, [html('<video width="320" height="240" controls autoplay loop>\n  <source type="video/mp4" src="data:video/mp4;base64,' + film + '">\n  Your browser does not support the video tag.\n</video>')])],
+        "filmfile": [("code", "Video('colours.mp4')", 1, [html('<video src="colours.mp4" controls>\n Your browser does not support the <code>video</code> element.\n</video>')]),
+                     ("code", "broken", 2, [html('<video controls><source type="video/mp4" src="data:video/mp4;base64,QUJDREVGRw=="></video>')])],
+        "page": [("code", "HTML(chart)", 1, [html('<div id="c">Loading\u2026</div><script>draw("c")</script>')]), ("code", "table", 2, [html("<style>td { x }</style><table><tr><td>1</td></tr></table>", "   a\n0  1")]),
+                 ("code", "far", 3, [html('<video src="https://example.com/film.mp4" controls></video>')])],
         "small": [("markdown", "# Title\ntext"), ("code", "x = 20\nprint('hi')", 7), ("code", "x + 1"), ("code", "import json\nundefined_name\nx")],
     }
     for name, cells in files.items():

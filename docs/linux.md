@@ -56,5 +56,6 @@ Lisp checks run code from the open file, so they need `bubblewrap`, which confin
 ## Not on Linux
 
 - Typeset LaTeX: previews of formulas and drawings, and formulas in Markdown, which show as their source. `\includegraphics` shows pictures, but not PDFs.
+- Videos in the outputs of notebooks. A button opens them in the browser.
 - TIFF, AVIF, HEIC and PSD pictures. WebP needs the package `libwebp7`, which most systems have.
 - Emoji fonts that consist of vector drawings instead of pictures, such as those of recent Fedora versions, show as empty places.

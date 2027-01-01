@@ -68,4 +68,5 @@ It works as in the [README](../README.md#the-nib-command). `Install the nib Comm
 ## Not on Windows
 
 - Checks for Common Lisp, and typeset LaTeX: previews of formulas and drawings, and formulas in Markdown, which show as their source. Both run code from the open file, and Nib does not yet have a safe way to confine that on Windows. `\includegraphics` still shows pictures, but not PDFs.
+- Videos in the outputs of notebooks. A button opens them in the browser.
 - HEIC, AVIF and WebP pictures may need a free extension from the Microsoft Store. Nib says which one.

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Notebooks play videos in the cell on a Mac, such as `HTML(animation.to_html5_video())` and `Video("film.mp4")`, with a slider. Until now only `<IPython.core.display.HTML object>` showed
+- HTML outputs that Nib cannot show have a button that opens them in the browser, on all systems
+
 ## 0.2.0
 
 Work on other computers and in containers, a debugger, a commit graph, plugins, and a version for Linux. Shortcuts are those of macOS; on Windows and Linux it is `Ctrl` in place of `⌘` unless another one is named.

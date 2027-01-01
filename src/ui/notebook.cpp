@@ -1,24 +1,27 @@
 // Notebooks: where cells are, their outputs, formatted Markdown and the commands. The text itself is drawn by drawPane.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include "app.h"
+#include "html.h"
 #include "system.h"
 #include "text.h"
 
-static const float kGapCells = 16, kPad = 8;
+static const float kGapCells = 16, kPad = 8, kVideoBar = 28;
 
 // Colours are looked up when drawing, so that a change of theme needs no new layout.
 enum Ink { kText, kMuted, kFaint, kAccent, kError, kPanel, kLine, kAnsi = 16, kSyntax = 512, kExact = 0x1000000 };
 
 struct Part {
-    enum Kind { Text, Grid, Rect, Rule, Image, Link, More, Formula } kind;
+    enum Kind { Text, Grid, Rect, Rule, Image, Link, More, Formula, Video, Browse } kind;
     Box box;  // Text and Grid: x and the baseline
     int font = 0, ink = kText;
     std::string text;
-    size_t image = 0;
+    size_t image = 0;   // or a video; Browse: which output
     // Text, Grid and Formula: the width and height of the line are in the box, up is from its top to the baseline
     float up = 0;
     size_t at = 0;             // where it is in the text to copy
@@ -41,8 +44,23 @@ struct NoteImage : LoadedPicture {
     float pixels = 0;
     double used = 0;
 };
+struct NoteVideo {
+    std::shared_ptr<std::string> data;
+    std::string path, type, error;
+    float w = 0, h = 0, wishW = 0, wishH = 0;
+    bool loop = false, starts = false, busy = false;
+    bool on = false;   // it plays, or would if it could be seen
+    double at = 0, used = 0;  // at: where it was when it was closed
+    std::unique_ptr<VideoPlayer> player;
+    std::pair<float, float> size() const {
+        const float ratio = w > 0 && h > 0 ? h / w : 9.f / 16;
+        if (wishW > 0 || wishH > 0) return {wishW > 0 ? wishW : wishH / ratio, wishH > 0 ? wishH : wishW * ratio};
+        return w > 0 ? std::pair{w, h} : std::pair{320.f, 180.f};
+    }
+};
 
 struct App::Note {
+    std::map<size_t, NoteVideo> videos;
     std::map<std::string, Drawn> drawn;  // by cell, kind and width
     std::map<size_t, NoteImage> images;
     std::set<std::string> expanded, folded;
@@ -81,15 +99,6 @@ static std::string withoutColours(std::string_view s) {
     }
     return r;
 }
-static std::string withoutTags(const std::string& s) {
-    std::string r;
-    for (size_t i = 0; i < s.size(); i++) {
-        if (s[i] == '<') { size_t e = s.find('>', i); if (e != s.npos) { if (startsWith(s.substr(i), "</tr") || startsWith(s.substr(i), "<br") || startsWith(s.substr(i), "</p") || startsWith(s.substr(i), "</div")) r += '\n'; i = e; continue; } }
-        r += s[i];
-    }
-    return trim(r);
-}
-
 // ---------------------------------------------------------------- building what is drawn
 
 struct Flow {
@@ -677,7 +686,7 @@ void App::trimNotes(bool lost) {
     for (auto& [d, n] : notes_) {
         // Pictures that a cell still shows, even if it was never scrolled to. Their parts keep only the number.
         std::set<size_t> shown;
-        for (auto& [key, x] : n->drawn) for (auto& p : x.parts) if (p.kind == Part::Image) shown.insert(p.image);
+        for (auto& [key, x] : n->drawn) for (auto& p : x.parts) if (p.kind == Part::Image || p.kind == Part::Video) shown.insert(p.image);
         std::erase_if(n->images, [&](auto& x) {
             auto& v = x.second;
             if (lost) v.image = 0;
@@ -685,6 +694,12 @@ void App::trimNotes(bool lost) {
             if (v.image) platform_.dropImage(v.image);
             v.image = 0;
             return !shown.count(x.first) && now_ - v.used > 300;  // left over from an output that is gone
+        });
+        std::erase_if(n->videos, [&](auto& x) {
+            auto& v = x.second;
+            if (v.busy || !unused(v.used, 30)) return false;
+            if (v.player) { v.at = v.player->at(); v.player.reset(); }
+            return !shown.count(x.first) && now_ - v.used > 300;
         });
         std::erase_if(n->drawn, [&](auto& x) { return unused(x.second.used, 30); });
     }
@@ -704,6 +719,22 @@ static size_t addImage(std::map<size_t, NoteImage>& all, const std::string& mime
         if (!(v.w > 0 && v.h > 0 && v.w < 1e5f && v.h < 1e5f)) v.w = v.h = 0;
     }
     all[id] = std::move(v);
+    return id;
+}
+static size_t addVideo(std::map<size_t, NoteVideo>& all, const HtmlVideo& q, const std::string& folder) {
+    std::string path = q.source;
+    if (q.base64.empty()) {
+        if (path.find("://") != path.npos) return 0;  // on the network: only the browser goes there
+        if (!sys::isAbsolute(path)) { if (folder.empty()) return 0; path = folder + "/" + path; }
+    }
+    const size_t id = std::hash<std::string>{}(q.base64.empty() ? "file:" + path : q.base64) | 1;
+    auto& v = all[id];
+    if (!v.data && v.path.empty()) {
+        if (q.base64.empty()) v.path = path; else v.data = std::make_shared<std::string>(base64(q.base64));
+        v.starts = q.starts;
+    }
+    v.type = q.type; v.loop = q.loop;
+    v.wishW = q.w; v.wishH = q.h;
     return id;
 }
 static size_t stampOf(std::initializer_list<double> v) {
@@ -1026,6 +1057,27 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
                         const Json* pic = nullptr;
                         std::string mime;
                         for (auto* k : {"image/svg+xml", "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"}) if (!pic && (pic = data.find(k))) mime = k;
+                        const std::string html = !pic && data.find("text/html") ? whole(data["text/html"]) : "";
+                        std::string plain = data.find("text/plain") ? whole(data["text/plain"]) : "";
+                        bool video = false;
+                        if (auto film = html.empty() ? std::nullopt : videoIn(html)) {
+                            video = true;
+                            const size_t id = platform_.playsVideos() ? addVideo(n.videos, *film, d.path.empty() ? "" : dirName(d.path)) : 0;
+                            if (id && n.videos[id].error.empty()) {
+                                auto& v = n.videos[id];
+                                if (v.starts && !v.player && !v.used && ranNow(d, cell.key) && !platform_.reduceMotion()) v.on = true;
+                                v.starts = false;
+                                auto [w, h] = v.size();
+                                float k = std::min(1.f, width / w);
+                                Part q{Part::Video, {0, f.y + 2, w * k, h * k + kVideoBar}};
+                                q.image = id;
+                                f.parts.push_back(q);
+                                f.y += h * k + kVideoBar + 6;
+                                continue;
+                            }
+                            if (id) f.output(n.videos[id].error, kMuted, open);
+                        }
+                        if (!html.empty() && isStandIn(plain)) { plain = withoutTags(html); if (video) plain.clear(); }
                         if (pic) {
                             size_t id = addImage(n.images, mime, whole(*pic));
                             auto& v = n.images[id];
@@ -1039,10 +1091,18 @@ void App::layoutCells(Canvas& c, Pane& p, Editor& e) {
                             f.y += h * k + 6;
                         } else if (data.find("text/markdown")) f.markdown(::split(whole(data["text/markdown"]), '\n'), 0, width);
                         else if (const Json* tex = data.find("text/latex"); math && tex && startsWith(trim(whole(*tex)), "$")) f.markdown(::split(whole(*tex), '\n'), 0, width);  // as SymPy gives it
-                        else if (data.find("text/plain")) f.output(whole(data["text/plain"]), kText, open);
+                        else if (data.find("text/plain")) { if (!trim(plain).empty()) f.output(plain, kText, open); }
                         else if (data.find("text/latex")) f.output(whole(data["text/latex"]), kText, open);
                         else if (data.find("text/html")) f.output(withoutTags(whole(data["text/html"])), kText, open);
                         else if (!data.o.empty()) f.output("[" + data.o[0].first + " cannot be shown here]", kFaint, open);
+                        if (!html.empty() && needsBrowser(html, data.find("text/plain") ? whole(data["text/plain"]) : "")) {
+                            if (f.y > 0) f.y += 4;
+                            Part q{Part::Browse, {0, f.y, width, lh + 6}};
+                            q.text = video ? "Play in Browser" : "Open in Browser";
+                            q.image = &o - outs.data();
+                            f.parts.push_back(q);
+                            f.y += lh + 6;
+                        }
                     }
                 }
                 v->parts = std::move(f.parts);
@@ -1222,6 +1282,15 @@ void App::drawParts(Canvas& c, Document& d, const std::string& key, bool output,
             bool over = hot(seen(r), [this, raw = &d, key](const Mouse&) { if (!notes_.count(raw)) return; auto& n = noteOf(*raw); if (!n.folded.erase(key)) n.expanded.insert(key); });
             c.rect(r, over ? t.selection : t.currentLine, 6);
             c.text(fontSmall_, r.x + 10, r.y + (r.h + sm.ascent - sm.descent) / 2, p.text, t.muted);
+        } else if (p.kind == Part::Browse) {
+            Box r{b.x, b.y + 2, c.measure(fontSmall_, p.text) + 20, b.h - 4};
+            auto menu = hots_.back().menu;  // of the output this is on
+            bool over = hot(seen(r), [this, raw = &d, key, i = (int)p.image](const Mouse&) { if (notes_.count(raw)) browseOutput(*raw, key, i); });
+            if (output) hots_.back().menu = menu;
+            c.rect(r, over ? t.selection : t.currentLine, 6);
+            c.text(fontSmall_, r.x + 10, r.y + (r.h + sm.ascent - sm.descent) / 2, p.text, t.muted);
+        } else if (p.kind == Part::Video) {
+            drawVideo(c, d, key, p.image, b, clip);
         } else if (p.kind == Part::Image) {
             auto it = n.images.find(p.image);
             if (it == n.images.end()) continue;
@@ -1253,6 +1322,137 @@ void App::drawParts(Canvas& c, Document& d, const std::string& key, bool output,
             } else if (!v.error.empty()) c.text(fontSmall_, b.x, b.y + 16, v.error, t.muted);
         }
     }
+}
+// The picture, and below it a button, a slider and the time.
+void App::drawVideo(Canvas& c, Document& d, const std::string& key, size_t id, Box b, const Box& clip) {
+    auto& t = theme();
+    auto& n = noteOf(d);
+    auto it = n.videos.find(id);
+    if (it == n.videos.end()) return;
+    auto& v = it->second;
+    v.used = now_;
+    if (!v.player && !v.busy && v.error.empty()) {
+        if (std::string why; !v.data && remote::is(v.path)) {  // from the other computer, without holding up the window
+            v.busy = true;
+            std::thread([this, path = v.path, id, w = std::weak_ptr<Note>(notes_[&d]), a = alive()] {
+                auto data = std::make_shared<std::string>();
+                std::string why;
+                auto info = sys::fileInfo(path);
+                if (info && info->size > 200LL << 20) why = "it is larger than 200 MB";
+                else sys::readFile(path, *data, why);
+                postMain([this, data, why, id, w, a] {
+                    if (a.expired()) return;
+                    auto n = w.lock();
+                    auto it = n ? n->videos.find(id) : decltype(n->videos.begin()){};
+                    if (!n || it == n->videos.end()) return;
+                    it->second.busy = false;
+                    if (why.empty()) it->second.data = data; else { it->second.error = "The video cannot be read: " + why; n->sizes++; }
+                    touch();
+                });
+            }).detach();
+        } else {
+            v.player = platform_.openVideo({v.path, v.type, v.data, v.loop});
+            if (v.player && v.at > 0) v.player->seek(v.at);
+        }
+    }
+    const bool held = drag_ == Drag::Video && slide_.doc == &d && slide_.id == id;
+    auto* p = v.player.get();
+    if (p) {
+        if (const bool on = v.on && !held; on != p->playing()) p->play(on);
+        if (p->update()) moving_ = true;
+        if (v.on && !held && !p->playing()) v.on = false;  // it came to its end
+        if (!p->error.empty()) { v.error = p->error; v.player.reset(); n.sizes++; touch(); return; }
+        if (p->ready && (v.w != p->w || v.h != p->h)) { v.w = p->w; v.h = p->h; n.sizes++; touch(); }
+    }
+    auto seen = [&](Box b) { Box r{std::max(b.x, clip.x), std::max(b.y, clip.y), 0, 0}; r.w = std::min(b.right(), clip.right()) - r.x; r.h = std::min(b.bottom(), clip.bottom()) - r.y; return r; };
+    const auto menu = hots_.empty() ? nullptr : hots_.back().menu;  // of the output this is on
+    auto press = [this, raw = &d, id](const Mouse&) {
+        if (!notes_.count(raw)) return;
+        auto& all = noteOf(*raw).videos;
+        if (auto it = all.find(id); it != all.end()) it->second.on = !it->second.on;
+        touch();
+    };
+    Box film{b.x, b.y, b.w, b.h - kVideoBar}, bar{b.x, film.bottom(), std::max(b.w, std::min(240.f, clip.right() - 24 - b.x)), kVideoBar};
+    if (p && p->image()) c.image(p->image(), film); else c.rect(film, t.panel, 4);
+    const bool over = hot(seen(film), press);
+    hots_.back().menu = menu;
+    if (!v.on && !held && p && p->image()) {
+        const float r = std::min({22.f, film.w / 4, film.h / 4}), x = film.x + film.w / 2, y = film.y + film.h / 2;
+        c.rect({x - r, y - r, 2 * r, 2 * r}, Color{0, 0, 0, over ? 0.7f : 0.5f}, r);
+        triangle(c, x - r * 0.3f, y, r * 0.8f, {1, 1, 1, 1});
+    }
+    const float mid = bar.y + bar.h / 2;
+    Box button{bar.x, mid - 11, 24, 22};
+    const bool on = hot(seen(button), press);
+    hots_.back().menu = menu;
+    if (on) c.rect(button, t.currentLine, 6);
+    const Color ink = on ? t.text : t.muted;
+    if (v.on) { c.rect({button.x + 8, mid - 5, 3, 10}, ink, 1); c.rect({button.x + 14, mid - 5, 3, 10}, ink, 1); } else triangle(c, button.x + 9, mid, 9, ink);
+    const double length = p ? p->length : 0, at = p ? std::min(p->at(), length) : 0;
+    auto clock = [](double s) { char r[32]; snprintf(r, sizeof r, "%d:%02d", int(s) / 60, int(s) % 60); return std::string(r); };
+    const std::string time = clock(at) + " / " + clock(length);
+    auto m = c.metrics(fontSmall_);
+    const float wide = c.measure(fontSmall_, clock(length) + " / " + clock(length));
+    c.text(fontSmall_, bar.right() - wide, mid + (m.ascent - m.descent) / 2, time, t.muted);
+    Box track{bar.x + 34, mid - 1.5f, bar.w - wide - 48, 3};
+    const float done = length > 0 ? float(at / length) * track.w : 0;
+    c.rect(track, t.border, 1.5f);
+    if (done > 1) c.rect({track.x, track.y, done, track.h}, t.accent, 1.5f);
+    const bool grip = hot(seen({track.x - 6, mid - 10, track.w + 12, 20}), [this, raw = &d, id, track](const Mouse& m) {
+        if (!notes_.count(raw)) return;
+        slide_ = {raw, id, track};
+        drag_ = Drag::Video;
+        slideVideo(m.x);
+    });
+    hots_.back().menu = menu;
+    const float r = grip || held ? 6 : 4;
+    c.rect({track.x + done - r, mid - r, 2 * r, 2 * r}, t.accent, r);
+}
+void App::slideVideo(float x) {
+    auto n = notes_.find(slide_.doc);
+    if (n == notes_.end()) return;
+    auto it = n->second->videos.find(slide_.id);
+    if (it == n->second->videos.end() || !it->second.player) return;
+    auto& p = *it->second.player;
+    p.seek(std::clamp((x - slide_.track.x) / std::max(1.f, slide_.track.w), 0.f, 1.f) * p.length);
+    touch();
+}
+// What was scrolled out of sight waits there, and so does everything while the window is covered.
+void App::pauseUnseen() {
+    for (auto& [d, n] : notes_) for (auto& [id, v] : n->videos)
+        if (v.player && v.player->playing() && (v.used < last_ || now_ - last_ > 1)) v.player->play(false);
+}
+std::string App::videoState(const Editor& e) const {
+    std::string r;
+    auto it = notes_.find(e.doc.get());
+    if (it == notes_.end()) return r;
+    for (auto& [id, v] : it->second->videos) {
+        char s[120];
+        auto* p = v.player.get();
+        if (!p) snprintf(s, sizeof s, "%s", v.error.empty() ? "closed" : "failed");
+        else snprintf(s, sizeof s, "%s %.1f of %.1f, %dx%d", !p->image() ? "loading" : p->playing() ? "playing" : "paused", p->at(), p->length, (int)p->w, (int)p->h);
+        r += (r.empty() ? "" : " | ") + std::string(s);
+    }
+    return r;
+}
+// The pages stay for a day, so that the browser can load them again.
+void App::browseOutput(Document& d, const std::string& key, int output) {
+    std::string html;
+    auto& all = d.notebook->record(key).json["outputs"].a;
+    for (size_t i = 0; i < all.size(); i++) if ((output < 0 || output == (int)i) && all[i]["data"].find("text/html")) html += whole(all[i]["data"]["text/html"]) + "\n";
+    if (html.empty()) return toast("This cell has no output for the browser");
+    const std::string page = browserPage(html, d.name(), d.path.empty() || remote::is(d.path) ? "" : dirName(d.path)), dir = platform_.stateDir() + "/pages";
+    sys::here::makeFolders(dir);
+    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    for (auto& x : sys::here::entries(dir)) {
+        auto info = sys::here::fileInfo(dir + "/" + x.name);
+        if (endsWith(x.name, ".html") && info && now - info->modified > 86400LL * 1000000000) sys::here::removeFile(dir + "/" + x.name);
+    }
+    char name[40];
+    snprintf(name, sizeof name, "/%016llx.html", (unsigned long long)std::hash<std::string>{}(page));
+    if (std::string why; !sys::here::saveFile(dir + name, page, why)) return toast("Could not write the page: " + why, true);
+    browsed_ = page;
+    if (!platform_.browse(dir + name)) toast("No browser could open the page", true);
 }
 void App::drawCells(Canvas& c, int pi, double sy) {
     auto& p = panes_[pi];
@@ -1437,6 +1637,7 @@ void App::cellMenu(bool output) {
     if (type == 'c' && !e->doc->notebook->record(e->doc->cells()[cellIndex(*e)].key).json["outputs"].a.empty())
     {
         std::vector<std::pair<std::string, std::string>> o = {{"Copy Output", "notebook.cellOutput.copy"}, {"Show or Hide Output", "notebook.cell.toggleOutputs"}, {"Clear Output", "notebook.cell.clearOutputs"}};
+        for (auto& x : e->doc->notebook->record(e->doc->cells()[cellIndex(*e)].key).json["outputs"].a) if (x["data"].find("text/html")) { o.insert(o.begin() + 1, {"Open Output in Browser", "notebook.cellOutput.openInBrowser"}); break; }
         if (output) first.insert(first.end(), o.begin(), o.end());
         else { m.push_back({"", ""}); m.insert(m.end(), o.begin(), o.end()); }
     }
@@ -1452,6 +1653,7 @@ std::string App::outputText(Document& d, const std::string& key) const {
         std::string s = o.find("text") ? whole(o["text"]) : o.find("traceback") ? "" : whole(o["data"]["text/plain"]);
         if (s.empty() && o.find("data")) for (auto* k : {"text/markdown", "text/latex", "text/html"}) if (s.empty() && o["data"].find(k)) s = k == std::string("text/html") ? withoutTags(whole(o["data"][k])) : whole(o["data"][k]);
         for (auto& x : o["traceback"].a) s += x.str() + "\n";
+        if (o.find("data") && o["data"].find("text/html") && isStandIn(s)) if (std::string t = withoutTags(whole(o["data"]["text/html"])); !t.empty()) s = t;
         if (!r.empty() && r.back() != '\n') r += '\n';
         r += withoutColours(s);
     }
@@ -1507,6 +1709,7 @@ void App::registerNotebooks() {
     cell("notebook.clearAllCellsOutputs", "Clear All Outputs", [this](Editor& e, int) { for (auto& c : e.doc->cells()) if (c.type == 'c') clearOutputs(*e.doc, c.key); });
     cell("notebook.cell.clearOutputs", "Clear Cell Output", [this](Editor& e, int i) { clearOutputs(*e.doc, e.doc->cells()[i].key); });
     cell("notebook.cell.toggleOutputs", "Show or Hide Cell Output", [this](Editor& e, int i) { auto& n = noteOf(*e.doc); auto& k = e.doc->cells()[i].key; if (!n.folded.erase(k)) n.folded.insert(k); });
+    cell("notebook.cellOutput.openInBrowser", "Open Cell Output in Browser", [this](Editor& e, int i) { browseOutput(*e.doc, e.doc->cells()[i].key, -1); });
     cell("notebook.cellOutput.copy", "Copy Cell Output", [this](Editor& e, int i) { platform_.setClipboard(outputText(*e.doc, e.doc->cells()[i].key)); });
     add("notebook.cellOutput.copySelection", "Notebook: Copy Selected Output", [this] { if (std::string s = partText(); !s.empty()) platform_.setClipboard(s); });
     cell("notebook.cell.insertCodeCellAbove", "Insert Code Cell Above", [](Editor& e, int i) { insertCell(e, i, 'c'); e.note.command = false; });

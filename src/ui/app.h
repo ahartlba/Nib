@@ -40,6 +40,27 @@ struct LoadedPicture {
 };
 bool isSvg(const std::string& path);
 
+struct VideoRequest {
+    std::string path, type;             // type: such as video/mp4, may be missing
+    std::shared_ptr<std::string> data;  // instead of the path
+    bool loop = false;
+};
+// A video that is open. Everything happens on the main thread, and nothing waits.
+class VideoPlayer {
+public:
+    virtual ~VideoPlayer() = default;
+    bool ready = false, sound = false;
+    float w = 0, h = 0;  // known once it is ready, as the length in seconds
+    double length = 0;
+    std::string error;
+    virtual bool update() = 0;  // once for each frame: fetches the newest picture. False if nothing will change by itself
+    virtual void play(bool on) = 0;
+    virtual bool playing() const = 0;  // or about to
+    virtual void seek(double seconds) = 0;
+    virtual double at() const = 0;
+    virtual int image() const = 0;  // for Canvas::image, 0 as long as there is none
+};
+
 // Services the operating system provides.
 class Platform {
 public:
@@ -60,6 +81,9 @@ public:
     virtual void reveal(const std::string& path) = 0;
     virtual bool openOutside(const std::string& path) = 0;  // in the program the system has for this kind of file
     virtual void openUrl(const std::string& url) = 0;  // http and https only
+    virtual bool browse(const std::string& file) = 0;  // a page on this computer, in the browser
+    virtual bool playsVideos() { return false; }
+    virtual std::unique_ptr<VideoPlayer> openVideo(const VideoRequest& q) { return nullptr; }
     virtual bool trash(const std::string& path) = 0;
     virtual void windowTitle(const std::string& title, const std::string& path, bool edited) = 0;
     virtual void fullScreen() = 0;
@@ -462,6 +486,14 @@ private:
     void runCells(Document& d, int from, int to);
     void runNext(Document& d);
     void interruptKernel(Document& d);
+    bool ranNow(const Document& d, const std::string& key) const;  // the cell runs, or did since the kernel started
+    std::string videoState(const Editor& e) const;
+    void drawVideo(Canvas& c, Document& d, const std::string& key, size_t id, Box b, const Box& clip);
+    void pauseUnseen();
+    void browseOutput(Document& d, const std::string& key, int output);  // -1: all of the cell
+    std::string browsed_;  // the last page that went to the browser, for tests
+    struct { Document* doc = nullptr; size_t id = 0; Box track; bool played = false; } slide_;  // the slider of a video that is held
+    void slideVideo(float x);
     void listOutputs(Document& d, const std::string& key);
     void outputsChanged(Document& d, const std::string& key);
     void clearOutputs(Document& d, const std::string& key);
@@ -678,7 +710,7 @@ private:
     int layer_ = 0;
     Mouse mouse_;
     bool mouseIn_ = false, hand_ = false, overText_ = false, active_ = true;
-    enum class Drag { None, Text, Word, Line, Column, Scrollbar, Terminal, Field, Item, Divider, Picture, Panel, Part, Report } drag_ = Drag::None;
+    enum class Drag { None, Text, Word, Line, Column, Scrollbar, Terminal, Field, Item, Divider, Picture, Panel, Part, Report, Video } drag_ = Drag::None;
     Pos dragAnchor_;
     Range dragRange_;
     double dragCell_ = 0;

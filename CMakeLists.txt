@@ -39,7 +39,7 @@ elseif(NOT LINUX)
 endif()
 
 add_library(nibcore STATIC ${NIB_SYSTEM}
-  src/core/commands.cpp src/core/config.cpp src/core/document.cpp src/core/editor.cpp src/core/git.cpp src/core/graph.cpp src/core/grid.cpp src/core/inbox.cpp src/core/json.cpp
+  src/core/commands.cpp src/core/config.cpp src/core/document.cpp src/core/editor.cpp src/core/git.cpp src/core/graph.cpp src/core/grid.cpp src/core/html.cpp src/core/inbox.cpp src/core/json.cpp
   src/core/lisplint.cpp src/core/lsp.cpp src/core/notebook.cpp src/core/notefile.cpp src/core/search.cpp src/core/finder.cpp src/core/fold.cpp src/core/folders.cpp src/core/page.cpp src/core/plugins.cpp src/core/project.cpp src/core/python.cpp src/core/remote.cpp src/core/route.cpp src/core/wire.cpp src/core/devbox.cpp
   src/core/formula.cpp src/core/syntax.cpp src/core/terminal.cpp src/core/snippet.cpp src/core/texlint.cpp src/core/texpreview.cpp src/core/text.cpp src/core/tools.cpp src/core/wasm.cpp src/core/unsaved.cpp src/core/wrap.cpp
   src/plugins/bookmarks.c src/plugins/editorconfig.c src/plugins/todo.c src/plugins/git.cpp src/plugins/vim.cpp src/plugins/markdown.cpp src/plugins/tests.cpp src/plugins/debug.cpp)
@@ -203,11 +203,11 @@ endif()
 
 # The window. Another system adds its own block here.
 if(APPLE)
-  add_executable(Nib MACOSX_BUNDLE src/mac/main.mm src/mac/renderer.mm ${NIB_UI})
+  add_executable(Nib MACOSX_BUNDLE src/mac/main.mm src/mac/renderer.mm src/mac/video.mm ${NIB_UI})
   target_include_directories(Nib PRIVATE ${CMAKE_BINARY_DIR}/generated)
   target_compile_options(Nib PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
   target_link_libraries(Nib PRIVATE nibcore "-framework AppKit" "-framework Metal" "-framework QuartzCore"
-    "-framework CoreText" "-framework ImageIO" "-framework UniformTypeIdentifiers" "-framework Carbon")
+    "-framework CoreText" "-framework ImageIO" "-framework UniformTypeIdentifiers" "-framework Carbon" "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo")
   if(NIB_WASM)
     set(BUNDLE_WASMTIME COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Frameworks $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Resources/licenses
       COMMAND ${CMAKE_COMMAND} -E copy ${WASMTIME_LIB} $<TARGET_BUNDLE_CONTENT_DIR:Nib>/Frameworks/libwasmtime.dylib
@@ -254,7 +254,7 @@ else()
     target_link_options(nibcore PUBLIC -static-libstdc++ -static-libgcc)  # runs on systems with older ones
   else()
     set(NIB_WINDOW WIN32 src/win/main.cpp src/win/pictures.cpp src/win/renderer.cpp src/win/Nib.rc src/win/Nib.manifest)
-    set(NIB_WINDOW_LIBS d3d11 dxgi d3dcompiler dwrite windowscodecs dwmapi comctl32 dbghelp imm32 propsys uuid gdi32 advapi32)
+    set(NIB_WINDOW_LIBS d3d11 dxgi d3dcompiler dwrite windowscodecs dwmapi comctl32 dbghelp imm32 propsys uuid gdi32 advapi32 shlwapi)
     set(WASMTIME_AS wasmtime.dll)
   endif()
   add_executable(Nib ${NIB_WINDOW} ${NIB_UI})

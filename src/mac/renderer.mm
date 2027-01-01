@@ -231,6 +231,7 @@ public:
         images_[++lastImage_] = t;
         return lastImage_;
     }
+    int showTexture(int old, id<MTLTexture> t) override { if (!old) old = ++lastImage_; images_[old] = t; return old; }
     void dropImage(int id) override { images_.erase(id); }
     bool hasImage(int id) const override { return images_.count(id) > 0; }
 

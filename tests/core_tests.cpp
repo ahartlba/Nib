@@ -26,6 +26,7 @@
 #include "git.h"
 #include "graph.h"
 #include "grid.h"
+#include "html.h"
 #include "plugins.h"
 #include "project.h"
 #include "programs.h"
@@ -238,6 +239,29 @@ static void testTabOut() {
     EQ(tab("f(a|)\ng(b|)"), "f(a)|\ng(b)|"); EQ(tab("f(a|)\ng|"), "f(a |)\ng   |");
     EQ(tab("$x|$", "latex"), "$x$|"); EQ(tab("\\left(x|\\right)", "latex"), "\\left(x\\right)|"); EQ(tab("\\left\\{x|\\right\\} y", "latex"), "\\left\\{x\\right\\}| y"); EQ(tab("\\[x|\\]", "latex"), "\\[x\\]|"); EQ(tab("a|\\alpha", "latex"), "a   |\\alpha");
     Ed off("f(a|)"); off->opt.tabOut = false; off->tab(); EQ(off.show(), "f(a |)");
+}
+static void testHtml() {
+    // As Matplotlib writes it, and IPython
+    auto v = videoIn("<video width=\"400\" height=\"300\" controls autoplay loop>\n  <source type=\"video/mp4\" src=\"data:video/mp4;base64,AAAA\nBBBB\">\n  Your browser does not support the video tag.\n</video>");
+    CHECK(v && v->type == "video/mp4" && v->base64 == "AAAA\nBBBB" && v->source.empty() && v->w == 400 && v->h == 300 && v->loop && v->starts);
+    v = videoIn("<VIDEO controls  >\n <SOURCE SRC='data:video/webm;codecs=vp9;base64,QUJD' type=video/webm></VIDEO>");
+    CHECK(v && v->type == "video/webm" && v->base64 == "QUJD" && v->w == 0 && !v->loop && !v->starts);
+    v = videoIn("<b>x</b><video src=\"a&amp;b c.mp4\" width='50%' height=90px />");
+    CHECK(v && v->source == "a&b c.mp4" && v->base64.empty() && v->w == 0 && v->h == 90);
+    v = videoIn("<video><source src=one.mp4><source src=two.mp4></video>");
+    CHECK(v && v->source == "one.mp4");
+    CHECK(!videoIn("<video controls></video><source src=\"late.mp4\">"));
+    CHECK(!videoIn("<videos src=x>") && !videoIn("no <b>film</b>") && !videoIn("<video src=\"data:video/mp4,abc\">") && !videoIn("<video"));
+    for (std::string all = "<video width=\"4\" loop><source type='a' src=\"data:video/mp4;base64,AA\"></video>", part; part.size() < all.size();) { part = all.substr(0, part.size() + 1); videoIn(part); withoutTags(part); }  // cut anywhere
+
+    CHECK(withoutTags("<p>a</p><div>b<br>c</div>") == "a\nb\nc");
+    CHECK(withoutTags("<style scoped>td { x }</style><b>t</b><script>if (a < b) c();</script>u") == "tu" && withoutTags("<script>never ends") == "" && withoutTags("1 < 2") == "1 < 2");
+    CHECK(isStandIn("<IPython.core.display.HTML object>") && isStandIn("<folium.Map at 0x10>\n") && !isStandIn("   a  b\n0  1  2") && !isStandIn("<xarray.Dataset>\nx: 3") && !isStandIn(""));
+    CHECK(needsBrowser("<b>x</b>", "<IPython.core.display.HTML object>") && needsBrowser("<div><SCRIPT>x</SCRIPT></div>", "text") && !needsBrowser("<style></style><table><tr><td>1</table>", "  a\n0 1"));
+    CHECK(fileAddress("/a b/\xC3\xBC#?%.html") == "file:///a%20b/%C3%BC%23%3F%25.html" && fileAddress("C:/x/y.html") == "file:///C:/x/y.html");
+    std::string page = browserPage("<b>\xC3\xBC</b>", "a<b&c.ipynb", "/my files");
+    CHECK(startsWith(page, "\xEF\xBB\xBF<!DOCTYPE html>") && page.find("<title>a&lt;b&amp;c.ipynb</title><base href=\"file:///my%20files/\">") != page.npos && page.find("<b>\xC3\xBC</b>") != page.npos);
+    CHECK(browserPage("<HTML><body>x</body></HTML>", "t", "/x") == "\xEF\xBB\xBF<HTML><body>x</body></HTML>" && browserPage("x", "t", "").find("<base") == std::string::npos);
 }
 static void testGrid() {
     Grid g;
@@ -2610,7 +2634,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> groups(argv + 1, argv + argc);
     if (groups.empty()) groups = {"unit", "git", "shell", "lisp", "tex", "clangd", "pyright-langserver", "ruff", "bench"};
     for (auto& g : groups) {
-        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testRegexThreads(); testFStrings(); testRandomEdits(); testWrap(); testDiff(); testNotebook(dir); testTabOut(); testFolding(); testSnippets(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); testPatterns(); testGraph(); testMerge(); testInbox(dir); testUnsaved(dir); testReplaceInFiles(dir + "/replace"); testPlugins(dir); testVim(dir); testGuests(dir); }
+        if (g == "unit") { testJson(); testText(); testEditing(); testFind(); testRegexThreads(); testFStrings(); testRandomEdits(); testWrap(); testDiff(); testNotebook(dir); testTabOut(); testFolding(); testSnippets(); testHtml(); testGrid(); testFiles(dir); testConfig(dir); testScreen(); testProject(dir + "/evil"); testPrograms(dir); testPatterns(); testGraph(); testMerge(); testInbox(dir); testUnsaved(dir); testReplaceInFiles(dir + "/replace"); testPlugins(dir); testVim(dir); testGuests(dir); }
         else if (g == "git") testGit(dir);
         else if (g == "shell") testShell(dir);
         else if (g == "devbox") testDevbox(dir);

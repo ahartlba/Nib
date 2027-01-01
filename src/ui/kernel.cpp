@@ -224,6 +224,10 @@ void App::kernelEvent(Document& d, const Json& j) {
     }
     touch();
 }
+bool App::ranNow(const Document& d, const std::string& key) const {
+    auto* k = kernelOf(d);
+    return k && (k->running == key || k->last.count(key));
+}
 void App::runNext(Document& d) {
     auto& k = kernel(d);
     if (k.state != Kernel::Idle || !k.running.empty()) return;

@@ -220,6 +220,7 @@ public:
     std::string stateDir() override { return state; }
     void reveal(const std::string& p) override { if (!headless) desktop::reveal(p); }
     bool openOutside(const std::string& p) override { return headless || desktop::start({"xdg-open", p}); }
+    bool browse(const std::string& file) override { return openOutside(file); }
     void openUrl(const std::string& url) override { if (!headless && (startsWith(url, "http://") || startsWith(url, "https://"))) desktop::start({"xdg-open", url}); }
     bool trash(const std::string& p) override { return desktop::trash(p); }
     int loadImage(const std::string& file, float zoom, bool, float& w, float& h) override {

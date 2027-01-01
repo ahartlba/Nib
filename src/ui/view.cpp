@@ -1776,6 +1776,7 @@ void App::mouseDrag(const Mouse& m) {
         if (!dnd_.on && std::hypot(m.x - dnd_.x, m.y - dnd_.y) > 5 && (!dnd_.items.empty() || !dnd_.path.empty() || !dnd_.name.empty() || !dnd_.tab.expired() || !dnd_.term.expired())) { dnd_.on = true; hover_.open = false; closeSuggest(); }
         return;
     }
+    if (drag_ == Drag::Video) return slideVideo(m.x);
     if (drag_ == Drag::Divider) return grid_.moveDivider(divider_, [&] {
         std::vector<Grid::Divider> lines;
         grid_.place({work_.x, work_.y, work_.w, work_.h}, &lines);
@@ -1842,6 +1843,7 @@ void App::mouseUp(const Mouse& m) {
         report_.button = 3;
     }
     drag_ = Drag::None;
+    slide_ = {};
     auto d = std::move(dnd_);
     dnd_ = {};
     touch();

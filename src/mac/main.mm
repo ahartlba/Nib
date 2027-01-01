@@ -11,6 +11,7 @@
 #include "programs.h"
 #import <ImageIO/ImageIO.h>
 #import "renderer.h"
+#include "video.h"
 #include "text.h"
 
 static NSString* ns(const std::string& s) { return [NSString stringWithUTF8String:s.c_str()] ?: @""; }
@@ -319,6 +320,15 @@ public:
         });
     }
     void dropImage(int id) override { renderer->dropImage(id); }
+    bool playsVideos() override { return true; }
+    std::unique_ptr<VideoPlayer> openVideo(const VideoRequest& q) override { return openMacVideo(*renderer, q); }
+    bool browse(const std::string& file) override {  // not what opens .html files, which can be an editor
+        if (headless) return true;
+        NSURL* app = [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.com"]];
+        if (!app) return openOutside(file);
+        [NSWorkspace.sharedWorkspace openURLs:@[[NSURL fileURLWithPath:ns(file)]] withApplicationAtURL:app configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
+        return true;
+    }
     bool openOutside(const std::string& p) override { return headless || [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:ns(p)]]; }
     void openUrl(const std::string& url) override {
         NSURL* u = [NSURL URLWithString:ns(url)];
